@@ -24,14 +24,14 @@ M0 已验证（2026-11-30）：
 
 - **逻辑层**：`test/doctor.test.js` 用假 ctx 直接跑 `apply()`，6 条断言全过（定义形状、依赖探测、渲染输出）。
 - **集成层**：在真实会话里调用 `winch_doctor` 成功，返回值通过 schema 校验，`storageDomain` / `credentials` / `jobs` / `skills` / `subprocess` **五个服务全部就位**，bundle 路径正确解析到本仓库。
+- **开发循环**（探针法实测）：只改文件**不生效**；`remove_bundle` + `install_bundle` 后**立即生效**，不需要重启 DSH；同版本重复安装被拒。验证必须在**新会话**里做——当前会话的工具清单在请求组装时已固定。因此每次迭代约 2–3 秒（卸载 + 安装），不是分钟级，可以放心小步提交。
 
 M0 尚未验证：
 
 - Plugins 页的标题/图标/详情渲染（需人工确认一次）
-- 改完 `index.js` 后的开发循环：是 HMR 自动重载，还是必须重启 DSH 才能加载新的 JS 模块
-- 替换已安装包（`version` 变更后重装）的行为
+- 版本号变更后重装（`package.json` 的 `version` 改动）是否改变安装行为
 
-验证方法见 [README 的「验证」一节](../README.md)。
+验证方法见 [README 的「开发」与「验证」两节](../README.md)。
 
 ## 1. 规模与节奏
 
