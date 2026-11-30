@@ -9,6 +9,11 @@
  * 工具与路由共用 `host/machines-ops.js` 里的同一套操作，避免两套逻辑漂移。
  */
 
+import { execFile } from 'node:child_process'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { readBody, createMachinesApi } from './host/api.js'
 import { parseDocument } from './host/docs.js'
 import { extractBlockText, renderBlocks, searchSections, selectBlocks } from './host/docs-search.js'
@@ -16,6 +21,7 @@ import { DocUnavailableError, KNOWN_DOCS, createDocSource, resolveDocFile } from
 import { createSshExecutor } from './host/executor.js'
 import { renderTable } from './host/machines.js'
 import { createMachineOps } from './host/machines-ops.js'
+import { createBashSyntaxChecker, renderPlan, validatePlan } from './host/plan.js'
 import { renderFindings, runProbe, summarize } from './host/probe.js'
 import { createState, readSecret } from './host/state.js'
 
@@ -23,7 +29,32 @@ import { createState, readSecret } from './host/state.js'
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.5.0'
+const VERSION = '0.6.0'
+
+/**
+ * 用本机 `bash -n` 做语法检查：先把脚本写到临时文件再检查，避免 stdin 竞态。
+ * `execFile` 的 ENOENT 走 callback，所以把 `code` 一并交出去，由检查器判定"没有 bash"。
+ * Windows 上通常没有 bash，此时结果会标成 skipped 而不是失败。
+ */
+async function bashSyntaxRunner(code) {
+  const dir = await mkdtemp(join(tmpdir(), 'winch-syntax-'))
+  const file = join(dir, 'check.sh')
+  try {
+    await writeFile(file, code, 'utf8')
+    return await new Promise((resolve) => {
+      execFile('bash', ['-n', file], { timeout: 5_000 }, (error, _stdout, stderr) => {
+        resolve({
+          ok: error === null,
+          code: error?.code,
+          stderr: stderr ?? '',
+          message: error?.message ?? '',
+        })
+      })
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+}
 
 /** 设置页 UI 使用的同源路由。 */
 export const API_PATH = '/winch/api/machines'
@@ -227,6 +258,80 @@ function renderSearch(_args, value) {
     ? ''
     : ['', '| 节 | 标题 | 硬件 | 块数 | 形态 | block id |', '|---|---|---|---|---|---|', ...rows].join('\n')
   return [{ type: 'text', text: [head, status, value.note, table].filter((part) => part.length > 0).join('\n') }]
+}
+
+/** 方案渲染的对外形状。 */
+const PLAN_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string' },
+    errors: { type: 'array', items: { type: 'string' } },
+    warnings: { type: 'array', items: { type: 'string' } },
+    missing: { type: 'array', items: { type: 'string' } },
+    unusedBindings: { type: 'array', items: { type: 'string' } },
+    syntax: { type: 'string' },
+    syntaxDetail: { type: 'string' },
+    source: { type: 'string' },
+    scripts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          tab: { type: 'string' },
+          lang: { type: 'string' },
+          changed: { type: 'number' },
+          code: { type: 'string' },
+        },
+        required: ['id', 'tab', 'lang', 'changed', 'code'],
+      },
+    },
+    changes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          blockId: { type: 'string' },
+          line: { type: 'number' },
+          before: { type: 'string' },
+          after: { type: 'string' },
+        },
+        required: ['blockId', 'line', 'before', 'after'],
+      },
+    },
+  },
+  required: ['status', 'errors', 'warnings', 'missing', 'unusedBindings', 'syntax', 'syntaxDetail', 'source', 'scripts', 'changes'],
+}
+
+/** 渲染方案：脚本正文 + 改动清单 + 校验结论。 */
+function renderPlanOutput(_args, value) {
+  const statusLine = {
+    ok: '状态：可执行（占位符已全部绑定）',
+    invalid: '状态：不可执行（见下面的错误）',
+  }[value.status] ?? `状态：${value.status}`
+  const parts = [`来源：${value.source}`, statusLine]
+
+  if (value.errors.length > 0) parts.push(`❌ ${value.errors.join('\n❌ ')}`)
+  if (value.warnings.length > 0) parts.push(`⚠️ ${value.warnings.join('\n⚠️ ')}`)
+  parts.push(`语法检查：${{ ok: '通过', skipped: '跳过', failed: '失败' }[value.syntax] ?? value.syntax}${value.syntaxDetail ? `（${value.syntaxDetail}）` : ''}`)
+
+  for (const script of value.scripts) {
+    parts.push(`\n### ${script.id}${script.tab ? ` · ${script.tab}` : ''}（${script.lang || 'text'}，改动 ${script.changed} 行）\n\`\`\`${script.lang || ''}\n${script.code}\n\`\`\``)
+  }
+
+  if (value.changes.length > 0) {
+    parts.push([
+      '',
+      '改动（只有这些行，其余与原文一致）：',
+      '| 块 | 行 | 原文 | 渲染后 |',
+      '|---|---|---|---|',
+      ...value.changes.map((change) => `| ${change.blockId} | ${change.line} | ${change.before.trim()} | ${change.after.trim()} |`),
+    ].join('\n'))
+  }
+  return [{ type: 'text', text: parts.join('\n') }]
 }
 
 /**
@@ -539,6 +644,88 @@ export function apply(ctx) {
           return { status: 'unavailable', blocks: 0, truncated: false, text: '', note: `无法检索：${error.message}` }
         }
         throw error
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'plan_render',
+    description:
+      '用选中的文档块 + 参数绑定渲染出可执行脚本，并验证"只有参数行变了"：残留占位符直接判失败，语法用本机 bash -n 检查（没有 bash 时如实标为跳过）。渲染结果不会重新生成代码，只替换绑定。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        model: { type: 'string', description: '模型名，用于定位文档。' },
+        block_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要渲染的块 id，来自 docs_search 的候选。',
+        },
+        bindings: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: '参数绑定表：变量名 → 值。例如 {"MODEL_PATH":"/data/models/GLM-5.3-w8a8c8","P0_IP":"10.0.1.5","vllm_ascend_version":"0.30.0"}。',
+        },
+        hardware: { type: 'string', description: '配合节 id 使用时限定硬件 tab。' },
+        tag: { type: 'string', description: '文档版本，默认 main。' },
+        check_syntax: { type: 'boolean', description: '是否跑 bash -n，默认 true。' },
+      },
+      required: ['model', 'block_ids'],
+    },
+    output: { schema: PLAN_OUTPUT, render: renderPlanOutput },
+    async execute(args) {
+      const model = String(args.model ?? '').trim()
+      const file = resolveDocFile(model)
+      if (file === undefined) throw new Error(`还没有收录「${model}」的文档，先用 docs_search 确认`)
+
+      const source = createDocSource({ tag: args.tag })
+      const doc = await source.load(file)
+      const index = parseDocument(doc.text, { file, tag: doc.tag })
+      const ids = Array.isArray(args.block_ids) ? args.block_ids : []
+      if (ids.length === 0) throw new Error('需要 block_ids')
+
+      const selection = selectBlocks(index, { blockIds: ids, hardware: args.hardware })
+      if (selection.blocks.length === 0) {
+        throw new Error(`没有取到任何块（未找到：${selection.missing.join('、')}），先用 docs_search 取候选`)
+      }
+
+      const bindings = {}
+      for (const [key, value] of Object.entries(args.bindings ?? {})) bindings[key] = String(value)
+
+      const rendered = renderPlan(extractBlockText(doc.text, selection.blocks), bindings)
+      const { errors, warnings } = validatePlan({ ...rendered, bindings })
+
+      // 语法检查只在没有结构性错误时才有意义。
+      let syntax = { status: 'skipped', detail: '' }
+      if ((args.check_syntax ?? true) && errors.length === 0 && rendered.scripts.length > 0) {
+        const check = createBashSyntaxChecker(bashSyntaxRunner)
+        const results = []
+        for (const script of rendered.scripts) results.push(await check(script.code))
+        const failed = results.find((result) => result.status === 'failed')
+        syntax = failed ?? (results.every((result) => result.status === 'skipped')
+          ? { status: 'skipped', detail: results[0]?.detail ?? '' }
+          : { status: 'ok', detail: '' })
+        if (failed !== undefined) errors.push(`bash -n 不通过：${failed.detail}`)
+      }
+
+      return {
+        status: errors.length === 0 ? 'ok' : 'invalid',
+        errors,
+        warnings,
+        missing: rendered.missing,
+        unusedBindings: rendered.unusedBindings,
+        syntax: syntax.status,
+        syntaxDetail: syntax.detail,
+        source: `${file} @ ${doc.tag}（sha ${doc.sha256.slice(0, 12)}${doc.stale ? '，缓存副本' : ''}）`,
+        scripts: rendered.scripts.map((script) => ({
+          id: script.id,
+          tab: script.tab,
+          lang: script.lang,
+          changed: script.changed,
+          code: script.code,
+        })),
+        changes: rendered.changes,
       }
     },
   })
