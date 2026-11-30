@@ -8,7 +8,7 @@
 
 | 里程碑 | 状态 | 说明 |
 |---|---|---|
-| S0 | ⬜ 未开始 | 等待 `GLM5.2.md`（v0.30.0）样本，没有样本不开工 |
+| S0 | ✅ 完成 | 真实文档可解析、确定性成立；结论见 [s0-spike.md](s0-spike.md) |
 | M0 | 🟡 进行中 | 骨架 + 状态层 + 机器登记已完成；执行器缝与体检未实现 |
 | M1–M6 | ⬜ 未开始 | |
 
@@ -30,6 +30,11 @@ M0 已验证（2026-11-30）：
   - 域记录里**没有任何密钥字段**（只有 `authMethod` 标签），工具返回值同样不含；
   - 重复登记是覆盖而不是新增，并保留首次的 `addedAt`；
   - `drop` 同时清掉记录与凭据，重复 drop 幂等。
+- **S0 文档索引**（用 `vllm-ascend` 仓库的 `GLM5.2.md` 真实跑过，见 [s0-spike.md](s0-spike.md)）：
+  - 5,087 行 / 89 节 / 95 个代码块 / 3 个硬件 tab（`950DT products`、`A3 series`、`A2 series`）；
+  - **确定性成立**：同一份输入连跑两次，索引逐字节一致；
+  - 关键形态：代码块与子标题都**缩进在 `=== "..."` tab 内**，朴素的 `^``` ` / `^#` 只能抓到 6 块 / 31 节（真实 95 / 89）；
+  - 镜像 tag 规则是**三元**的（A3 → `-a3`、950DT → `-a5`、**A2 无后缀**），不是二元。
 - **执行器缝**：23 条断言全过（转义、截断、结果规范化、错误归因、假执行器）。`ssh2@1.17.0` 装进工作区 `node_modules` 后 CJS/ESM 均解析成功；`install_bundle` 依旧正常——pnpm 不为 `link:` 包装依赖，所以声明 `ssh2` 既不会让安装失败，也不会把它带上，必须在仓库目录自己装一次。
 - **`machine_probe`（体检）**：47 条断言全过（含 15 条体检用例：健康、NPU 不可见、Docker 权限不足、路径不可写、空间不足、单条命令超时不影响其余、路径转义）。真 DSH 里跑过一次真实调用：`ssh2` 在 Host 进程内**动态 import 成功**（无 `ERR_MODULE_NOT_FOUND`），凭据读取与连接错误归因都生效，返回的是人话结论「连接超时：网络不可达或防火墙拦截」而不是底层异常。
 
@@ -57,7 +62,7 @@ M0 尚未验证：
 | **M0** | 骨架 + 状态 + 机器 + 安装链路 | bundle 可装、`machine` / `machine_probe` | 阶段 1–2；`ssh2` 装上且能连真机；远端四件套写入成功 | 4 天 |
 | **M1** | 资产准备 | `assets_prepare`（镜像 + 权重） | 阶段 3–4，杀进程后续传成功 | 4 天 |
 | **M2** | 文档检索 | 拉取 + 缓存 + `docs_search` | 阶段 5 分支 A/B 都能给出；离线回退可用 | 4 天 |
-| **M3** | 方案与预检 | `plan_render` / `plan_preflight` | 阶段 5–6，`bash -n` 通过、diff 只有参数行、无残留占位符 | 3 天 |
+| **M3** | 方案与预检 | `plan_render` / `plan_preflight` | 阶段 5–6，`bash -n` 通过、diff 只有参数行、无残留占位符 | 4 天 |
 | **M4** | 启动与状态 | `deploy_start` / `deploy_status` / `deploy_stop` + L1 时间线 | 阶段 7–8，真机起服务；关掉 DSH 再打开能接管 | 5 天 |
 | **M5** | 故障诊断 | 证据包 + 脱敏 + 规则引擎 + 故障卡 | 阶段 9 的故障分支 | 4 天 |
 | **M6** | 收尾 | skill 定稿、卡片打磨、展示元数据、打包发布 | 全流程走一遍 | 3 天 |
@@ -140,7 +145,7 @@ M0 ──▶ M1 ─────────┘
 2. ✅ **状态层**（已完成，且**没有引入 zod**——见 [design-review.md](design-review.md) 第 4 条发现）：`host/state.js` 定义 `storageDomain` 域 v1（当前只有 `machines` 一张表），`machine` 工具支持 add / list / drop，密码与私钥走 `credentials`。验收：登记的机器在新会话里仍然存在。
 3. ✅ **执行器缝**（2026-11-30 完成）：`host/executor.js` 定义契约（`exec` / `upload` / `tail` / `exists` / `dispose`）并提供 `ssh2` 实现，附 `shellQuote`、输出截断、连接错误归因；`test/fake-executor.js` 让编排层不碰真机即可测。`ssh2` 装在工作区 `node_modules`（`npm install --ignore-scripts --cache .npm-cache`），**不由 profile 安装带入**——profile 对 `link:` 包不装依赖。
 4. 🟡 **接真机**：`machine_probe` 已实现并测通（命令集 + 解析 + 结论渲染），`ssh2` 在 Host 进程内加载已验证；**缺一台真机校准 `npu-smi` / `df` 的真实输出**。这一步需要用户提供一台可连的机器。
-5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。
+5. ✅ **S0 spike**（2026-11-30 完成）：用 `GLM5.2.md`（main，214 KB）跑通解析器 `host/docs.js`，产出 89 节 / 95 块 / 3 个硬件 tab 的索引。结论与计划影响见 [s0-spike.md](s0-spike.md)：**M3 要支持"直接命令"与"脚本模板"两种渲染形态**，预估从 3 天调到 4 天。
 6. ✅ **设置页机器管理**（2026-11-30 完成，插在第 3、4 步之间）：`client.js` 注册 `settings.section`，页面通过 Host 同源路由 `/winch/api/machines` 读写；工具与页面共用 `host/machines-ops.js`。这一步同时把客户端半的链路（ModuleLoader、主题 token、`dsh.client` 声明、重装+刷新）打通，右侧栏面板因此不再有未知。
    - 为什么不是右侧栏：右侧栏按会话存布局，**没有会话就不显示**；管理机器随时可做，放设置页更自然。
    - 为什么不用 `ctx.remote.commands`：设置页没有会话，命令要 agent；手写 bundle 也没有 Typert 代码生成的 Remote 描述符。
