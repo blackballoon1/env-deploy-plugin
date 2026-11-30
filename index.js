@@ -33,6 +33,7 @@ import { createSshExecutor, shellQuote } from './host/executor.js'
 import { renderTable } from './host/machines.js'
 import { createMachineOps } from './host/machines-ops.js'
 import { createBashSyntaxChecker, renderPlan, validatePlan } from './host/plan.js'
+import { assessConsistency, assessMachine, buildImageIdCommand, buildPathCommand, buildPeerCommand, buildPortCommand, gate as preflightGate, normalizePort, parseImageId, parsePortState } from './host/preflight.js'
 import { parseDf, renderFindings, runProbe, summarize } from './host/probe.js'
 import { createState, readSecret } from './host/state.js'
 
@@ -40,7 +41,7 @@ import { createState, readSecret } from './host/state.js'
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.7.0'
+const VERSION = '0.8.0'
 
 /**
  * 用本机 `bash -n` 做语法检查：先把脚本写到临时文件再检查，避免 stdin 竞态。
@@ -357,6 +358,32 @@ const ASSETS_OUTPUT = {
     machines: { type: 'array', items: { type: 'string' } },
   },
   required: ['job_id', 'kind', 'message', 'machines'],
+}
+
+/** 预检的对外形状。 */
+const PREFLIGHT_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    ready: { type: 'boolean' },
+    verdict: { type: 'string' },
+    image: { type: 'string' },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          status: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['id', 'label', 'status', 'detail'],
+      },
+    },
+  },
+  required: ['ready', 'verdict', 'image', 'findings'],
 }
 
 /**
@@ -929,6 +956,116 @@ export function apply(ctx) {
         message: `已在后台开始${args.action === 'image' ? '拉取镜像' : '下载权重'}，共 ${targets.length} 台。`,
         ...image === undefined ? {} : { image },
         machines: targets.map((item) => item.machine.id),
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'plan_preflight',
+    description:
+      '启动前预检：同组机器镜像是否一致、权重路径是否可读、服务端口是否空闲、数据网是否可达。任何红项都不应进入启动阶段。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        machine_ids: { type: 'array', items: { type: 'string' }, description: '目标机器 id，先用 machine list 查。' },
+        image: { type: 'string', description: '完整镜像名。与 version + hardware 二选一。' },
+        version: { type: 'string', description: '版本号，例如 0.30.0；配合 hardware 推导镜像名。' },
+        hardware: { type: 'string', description: '硬件型号：A3 / 950DT / A2。' },
+        storage_path: {
+          type: 'string',
+          description: '权重目录在目标机上的路径，例如 /data/models/GLM-5.3-w8a8c8。共享盘模式下是挂载后的路径。',
+        },
+        port: { type: 'number', description: '服务端口，默认 8000。' },
+        data_ips: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description: '机器 id → 数据网 IP，用于互通检查；不给就跳过这项。',
+        },
+      },
+      required: ['machine_ids'],
+    },
+    output: {
+      schema: PREFLIGHT_OUTPUT,
+      render: (_args, value) => {
+        const rows = value.findings.map((finding) => {
+          const icon = finding.status === 'ok' ? '✅' : finding.status === 'warn' ? '⚠️' : '❌'
+          return `| ${icon} | ${finding.label} | ${finding.detail} |`
+        })
+        return [{
+          type: 'text',
+          text: [
+            `预检：${value.image || '(未指定镜像)'}`,
+            value.verdict,
+            '',
+            '| 结果 | 检查项 | 说明 |',
+            '|---|---|---|',
+            ...rows,
+          ].join('\n'),
+        }]
+      },
+    },
+    async execute(args) {
+      const ids = Array.isArray(args.machine_ids) ? args.machine_ids : []
+      if (ids.length === 0) throw new Error('需要 machine_ids')
+      const port = normalizePort(args.port)
+      const image = typeof args.image === 'string' && args.image.length > 0
+        ? args.image
+        : deriveImage({ version: args.version, hardware: args.hardware })
+
+      const targets = []
+      for (const id of ids) {
+        const machine = await ops.get(id)
+        if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
+        const secret = await readSecret(ctx, machine.id)
+        if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
+        targets.push({ machine, secret })
+      }
+
+      const dataIps = args.data_ips ?? {}
+      const results = []
+
+      for (const { machine, secret } of targets) {
+        let executor
+        try {
+          executor = await createSshExecutor({ host: machine.host, port: machine.port, user: machine.user, auth: secret })
+          const imageId = parseImageId((await executor.exec(buildImageIdCommand(image), { timeoutMs: 20_000 })).stdout)
+          const pathOk = args.storage_path === undefined
+            ? undefined
+            : (await executor.exec(buildPathCommand(args.storage_path), { timeoutMs: 20_000 })).stdout.trim() === 'yes'
+          const portState = parsePortState((await executor.exec(buildPortCommand(port), { timeoutMs: 20_000 })).stdout)
+
+          const peers = []
+          for (const [peerId, ip] of Object.entries(dataIps)) {
+            if (peerId === machine.id) continue
+            const ok = (await executor.exec(buildPeerCommand(ip), { timeoutMs: 15_000 })).stdout.trim() === 'ok'
+            peers.push({ ip, ok })
+          }
+
+          results.push({ machineId: machine.id, image, imageId, pathOk, portState, peers, storagePath: args.storage_path })
+        } catch (error) {
+          results.push({ machineId: machine.id, error: error instanceof Error ? error.message : String(error) })
+        } finally {
+          await executor?.dispose().catch(() => {})
+        }
+      }
+
+      const findings = []
+      for (const result of results) {
+        if (result.error !== undefined) {
+          findings.push({ id: 'connect', label: `${result.machineId} 连接`, status: 'fail', detail: result.error })
+          continue
+        }
+        findings.push(...assessMachine(result))
+      }
+      findings.push(...assessConsistency(results.filter((result) => result.error === undefined)))
+      const verdict = preflightGate(findings)
+
+      return {
+        ready: verdict.ready,
+        verdict: verdict.verdict,
+        image,
+        findings,
       }
     },
   })

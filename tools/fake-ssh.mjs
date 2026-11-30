@@ -88,9 +88,19 @@ function respond(command, state) {
   const plain = String(command).trim()
 
   if (/^docker image inspect /.test(plain)) {
-    const image = plain.match(/'([^']+)'/)?.[1] ?? ''
+    // 命令里可能先出现 --format '{{.Id}}'，所以取**看起来像镜像**的那个引号片段。
+    const quoted = [...plain.matchAll(/'([^']+)'/g)].map((match) => match[1])
+    const image = quoted.find((token) => token.includes('/') || token.includes(':')) ?? quoted[0] ?? ''
+    // 预检用 --format '{{.Id}}' 取 ID；取不到就回 missing。
+    if (plain.includes('--format')) {
+      return { stdout: state.images.has(image) ? 'sha256:0000fakeimageiddddd\n' : 'missing\n', stderr: '', code: 0 }
+    }
     return { stdout: state.images.has(image) ? 'yes\n' : 'no\n', stderr: '', code: 0 }
   }
+
+  if (/test -d /.test(plain)) return { stdout: 'yes\n', stderr: '', code: 0 }
+  if (/ss -ltn/.test(plain)) return { stdout: 'free\n', stderr: '', code: 0 }
+  if (/^ping /.test(plain)) return { stdout: 'ok\n', stderr: '', code: 0 }
 
   if (/^docker pull /.test(plain)) {
     const image = plain.match(/'([^']+)'/)?.[1] ?? plain.split(/\s+/).pop()
