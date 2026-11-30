@@ -77,6 +77,8 @@
 3. **开发循环用"卸载 + 重装"，不是热更新**。探针法实测：改 `index.js` 后不重装，运行中的插件仍是旧代码（输出里没有新加的标记）；`remove_bundle` + `install_bundle` 后立即生效，无需重启 DSH；同版本重复安装报 `already-installed`。另外**当前会话看不到新注册的工具**——工具清单在请求组装时固定，验证必须开新会话（或让 agent 派子 agent）。这条对 4–5 周的迭代节奏影响很大：一次循环 2–3 秒，不需要为"少重装"做任何设计妥协。
 4. **不能依赖 zod，尽管 `storageDomain` 的 spec 要求 ZodType**。两个事实叠加：`storageDomain` 只在 open 时调 `valueSchema.parse(raw)`（`dsh-storage-domain/src/index.ts:126`）；而本插件的 realpath 在 workspace，`require.resolve('zod')` 从那里 `MODULE_NOT_FOUND`（profile 里有 zod 4.6.7，但 pnpm 装在 profile 的 `node_modules`，与链接目录的解析路径不同）。因此 `host/schema.js` 自带一个只实现 `parse` / `safeParse` 的校验器：**零依赖成立，也不依赖解析路径的运气**。真 DSH 里 add → list → drop 已验证。
 5. **运行时依赖必须装在工作区，不能指望 profile**。`profile` 用 pnpm 的 `link:` 引用本目录，pnpm **不会为链接包安装依赖**，所以 `package.json` 里声明 `ssh2` 既不报错也不生效。正确做法是在仓库目录执行 `npm install`；默认缓存目录在沙箱外会 `EPERM`，需加 `--cache .npm-cache`，并用 `--ignore-scripts` 跳过可选原生构建。实测 `ssh2@1.17.0` 装好后 CJS 与 ESM 都能从真实路径解析，`install_bundle` 不受影响。这条也给分发包定了调子：**发布时必须带上依赖或写清安装步骤**。
+6. **动态 import 在 Host 进程里确实可用**。`machine_probe` 在真 DSH 里调过一次：`await import('ssh2')` 成功（没有 `ERR_MODULE_NOT_FOUND`），凭据读取、连接、错误归因全部生效，返回给模型的是「连接超时：网络不可达或防火墙拦截」这种可行动结论。也就是说，第 5 条指出的解析路径问题，用工作区 `node_modules` 就彻底解决了，不需要任何打包技巧。
+7. **设置页没有会话**，因此 `ctx.remote.commands` 那条官方推荐的 UI→Host 通道在这里用不了（命令需要 agent）；手写 bundle 也没有 Typert 代码生成，拿不到自己的 Remote 命名空间。可行路径是插件自注册同源 HTTP 路由（`ctx.webServer.register`），实测 `GET /winch/api/machines` 返回 200。注意 `resource` 形式只接 GET/HEAD，增删必须用 `handler`。
 
 ## 6. 仍未核实（开工前/开工中补）
 

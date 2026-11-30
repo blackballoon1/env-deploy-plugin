@@ -31,11 +31,13 @@ M0 已验证（2026-11-30）：
   - 重复登记是覆盖而不是新增，并保留首次的 `addedAt`；
   - `drop` 同时清掉记录与凭据，重复 drop 幂等。
 - **执行器缝**：23 条断言全过（转义、截断、结果规范化、错误归因、假执行器）。`ssh2@1.17.0` 装进工作区 `node_modules` 后 CJS/ESM 均解析成功；`install_bundle` 依旧正常——pnpm 不为 `link:` 包装依赖，所以声明 `ssh2` 既不会让安装失败，也不会把它带上，必须在仓库目录自己装一次。
+- **`machine_probe`（体检）**：47 条断言全过（含 15 条体检用例：健康、NPU 不可见、Docker 权限不足、路径不可写、空间不足、单条命令超时不影响其余、路径转义）。真 DSH 里跑过一次真实调用：`ssh2` 在 Host 进程内**动态 import 成功**（无 `ERR_MODULE_NOT_FOUND`），凭据读取与连接错误归因都生效，返回的是人话结论「连接超时：网络不可达或防火墙拦截」而不是底层异常。
 
 M0 尚未验证：
 
 - Plugins 页的标题/图标/详情渲染（需人工确认一次）
-- 版本号变更后重装（`package.json` 的 `version` 改动）是否改变安装行为
+- 设置页「部署机器」在浏览器里的渲染（客户端半）
+- **体检的成功路径**：`npu-smi` / `df -P` 的真实输出格式在不同机型上可能不同，解析只在假数据上验过，需要一台真机校准
 
 验证方法见 [README 的「开发」与「验证」两节](../README.md)。
 
@@ -137,7 +139,7 @@ M0 ──▶ M1 ─────────┘
 1. ✅ **零依赖骨架**（2026-11-30 完成）：`package.json` + `cordis.patch.yml` + `index.js` + `locale/{en,zh}.json` + `icon.svg` + `docs/DETAIL.md`，装进 profile 后能激活、能出现在插件列表、`winch_doctor` 能被模型看见。
 2. ✅ **状态层**（已完成，且**没有引入 zod**——见 [design-review.md](design-review.md) 第 4 条发现）：`host/state.js` 定义 `storageDomain` 域 v1（当前只有 `machines` 一张表），`machine` 工具支持 add / list / drop，密码与私钥走 `credentials`。验收：登记的机器在新会话里仍然存在。
 3. ✅ **执行器缝**（2026-11-30 完成）：`host/executor.js` 定义契约（`exec` / `upload` / `tail` / `exists` / `dispose`）并提供 `ssh2` 实现，附 `shellQuote`、输出截断、连接错误归因；`test/fake-executor.js` 让编排层不碰真机即可测。`ssh2` 装在工作区 `node_modules`（`npm install --ignore-scripts --cache .npm-cache`），**不由 profile 安装带入**——profile 对 `link:` 包不装依赖。
-4. ⬜ **接真机**：加 `ssh2` 依赖（注意 `pendingBuilds` 需要批准），实现 `machine_probe`，一台机器冒烟。这一步需要用户提供一台可连的机器。
+4. 🟡 **接真机**：`machine_probe` 已实现并测通（命令集 + 解析 + 结论渲染），`ssh2` 在 Host 进程内加载已验证；**缺一台真机校准 `npu-smi` / `df` 的真实输出**。这一步需要用户提供一台可连的机器。
 5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。
 6. ✅ **设置页机器管理**（2026-11-30 完成，插在第 3、4 步之间）：`client.js` 注册 `settings.section`，页面通过 Host 同源路由 `/winch/api/machines` 读写；工具与页面共用 `host/machines-ops.js`。这一步同时把客户端半的链路（ModuleLoader、主题 token、`dsh.client` 声明、重装+刷新）打通，右侧栏面板因此不再有未知。
    - 为什么不是右侧栏：右侧栏按会话存布局，**没有会话就不显示**；管理机器随时可做，放设置页更自然。
