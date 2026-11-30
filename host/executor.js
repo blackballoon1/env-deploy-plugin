@@ -112,9 +112,13 @@ function withTimeout(promise, timeoutMs, message) {
  */
 export async function createSshExecutor(options) {
   // 动态引入：未安装 ssh2 时插件仍能加载，只有真要连机器时才失败。
+  // ssh2 是 CommonJS 包，具名导出是否可用取决于打包方式，所以两种形态都兼容。
   let ssh2
   try {
-    ssh2 = await import('ssh2')
+    const loaded = await import('ssh2')
+    const Client = loaded.Client ?? loaded.default?.Client
+    if (typeof Client !== 'function') throw new Error('ssh2 里没有 Client')
+    ssh2 = { Client }
   } catch {
     throw new Error('缺少 ssh2 依赖：在本目录执行 `npm install --ignore-scripts --cache .npm-cache ssh2` 后重新安装插件')
   }
