@@ -10,6 +10,9 @@
  */
 
 import { readBody, createMachinesApi } from './host/api.js'
+import { parseDocument } from './host/docs.js'
+import { extractBlockText, renderBlocks, searchSections, selectBlocks } from './host/docs-search.js'
+import { DocUnavailableError, KNOWN_DOCS, createDocSource, resolveDocFile } from './host/docs-source.js'
 import { createSshExecutor } from './host/executor.js'
 import { renderTable } from './host/machines.js'
 import { createMachineOps } from './host/machines-ops.js'
@@ -20,7 +23,7 @@ import { createState, readSecret } from './host/state.js'
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.4.0'
+const VERSION = '0.5.0'
 
 /** 设置页 UI 使用的同源路由。 */
 export const API_PATH = '/winch/api/machines'
@@ -144,6 +147,86 @@ function renderMachine(_args, value) {
     parts.push('', renderTable(value.machines))
   }
   return [{ type: 'text', text: parts.join('\n') }]
+}
+
+/** 检索结果的对外形状。status 区分"匹配到""没这一节""拉不到文档"三种情况。 */
+const SEARCH_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string' },
+    model: { type: 'string' },
+    hardware: { type: 'string' },
+    source: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        file: { type: 'string' },
+        title: { type: 'string' },
+        tag: { type: 'string' },
+        sha256: { type: 'string' },
+        stale: { type: 'boolean' },
+      },
+      required: ['file', 'title', 'tag', 'sha256', 'stale'],
+    },
+    note: { type: 'string' },
+    candidates: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sectionId: { type: 'string' },
+          title: { type: 'string' },
+          subtitle: { type: 'string' },
+          tab: { type: 'string' },
+          blockCount: { type: 'number' },
+          kind: { type: 'string' },
+          scripts: { type: 'array', items: { type: 'string' } },
+          blockIds: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['sectionId', 'title', 'subtitle', 'tab', 'blockCount', 'kind', 'scripts', 'blockIds'],
+      },
+    },
+  },
+  required: ['status', 'model', 'note', 'candidates'],
+}
+
+/** 取原文的对外形状。 */
+const SECTION_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string' },
+    blocks: { type: 'number' },
+    truncated: { type: 'boolean' },
+    text: { type: 'string' },
+    note: { type: 'string' },
+  },
+  required: ['status', 'blocks', 'truncated', 'text', 'note'],
+}
+
+/** 检索结果渲染：状态 + 候选表 + 结论。块 id 必须显式列出，否则下一步取不到原文。 */
+function renderSearch(_args, value) {
+  const head = value.source === undefined
+    ? `文档：${value.model}（未取到）`
+    : `文档：${value.source.file}${value.source.title ? `《${value.source.title}》` : ''} @ ${value.source.tag}（sha ${value.source.sha256}${value.source.stale ? '，缓存副本' : ''}）`
+  const status = {
+    ok: `状态：匹配到 ${value.candidates.length} 个候选`,
+    'no-match': '状态：文档里没有精确匹配',
+    unavailable: '状态：无法检索',
+    'unknown-model': '状态：未收录该模型',
+  }[value.status] ?? `状态：${value.status}`
+  const rows = value.candidates.map((candidate) => {
+    const ids = candidate.blockIds.length <= 3
+      ? candidate.blockIds.join(' ')
+      : `${candidate.blockIds.slice(0, 3).join(' ')} …（共 ${candidate.blockIds.length} 个）`
+    return `| ${candidate.sectionId} | ${candidate.title} | ${candidate.tab || '—'} | ${candidate.blockCount} | ${candidate.kind === 'script' ? '脚本' : candidate.kind === 'mixed' ? '混合' : '命令'} | ${ids || '—'} |`
+  })
+  const table = value.candidates.length === 0
+    ? ''
+    : ['', '| 节 | 标题 | 硬件 | 块数 | 形态 | block id |', '|---|---|---|---|---|---|', ...rows].join('\n')
+  return [{ type: 'text', text: [head, status, value.note, table].filter((part) => part.length > 0).join('\n') }]
 }
 
 /**
@@ -308,6 +391,154 @@ export function apply(ctx) {
         }
       } finally {
         await executor.dispose().catch(() => {})
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'docs_search',
+    description:
+      '在 vLLM-Ascend 社区部署文档里，按「模型 + 拓扑 + 台数 + 硬件」查候选章节。返回候选节、可用 block id、脚本清单与形态（命令/脚本）。文档里没有精确匹配时返回最接近的两个选项——此时不要把候选拼成一份"看起来像"的方案，交给用户选。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        model: { type: 'string', description: '模型名，例如 GLM-5.3、GLM-5.2、DeepSeek-V3.2。' },
+        topology: {
+          type: 'string',
+          description: '部署方式：single（单机）、multi（多机/PP）、pd（Prefill-Decode 分离）、memcache（KV 缓存池）。',
+        },
+        nodes: { type: 'number', description: '机器台数；1 表示单机，大于 1 表示多机。' },
+        hardware: { type: 'string', description: '硬件型号，例如 A3、950DT、A2，或文档里的 tab 名。' },
+        tag: { type: 'string', description: '文档版本（git tag 或分支），默认 main。' },
+      },
+      required: ['model'],
+    },
+    output: { schema: SEARCH_OUTPUT, render: renderSearch },
+    async execute(args) {
+      const model = String(args.model ?? '').trim()
+      if (model.length === 0) throw new Error('需要 model')
+      const file = resolveDocFile(model)
+      if (file === undefined) {
+        return {
+          status: 'unknown-model',
+          model,
+          note: `还没有收录「${model}」的部署文档。已收录：${[...new Set(KNOWN_DOCS.map((entry) => entry.file))].join('、')}。不要凭空编造方案。`,
+          candidates: [],
+        }
+      }
+      try {
+        const source = createDocSource({ tag: args.tag })
+        const doc = await source.load(file)
+        const index = parseDocument(doc.text, { file, tag: doc.tag })
+        const result = searchSections(index, {
+          topology: args.topology,
+          nodes: args.nodes,
+          hardware: args.hardware,
+        })
+        return {
+          status: result.matched ? 'ok' : 'no-match',
+          model,
+          hardware: result.hardware ?? '',
+          source: {
+            file,
+            // 一份文档可能覆盖多个模型（GLM5.2.md 同时讲 5.2 与 5.3），把标题带出来省得误会。
+            title: index.sections.find((section) => section.level === 1)?.title ?? '',
+            tag: doc.tag,
+            sha256: doc.sha256.slice(0, 12),
+            stale: doc.stale,
+          },
+          note: result.note,
+          candidates: result.candidates.map((candidate) => ({
+            sectionId: candidate.sectionId,
+            title: candidate.title,
+            subtitle: candidate.subtitle,
+            tab: candidate.tab,
+            blockCount: candidate.blockCount,
+            kind: candidate.kind,
+            scripts: candidate.scripts,
+            blockIds: candidate.blockIds,
+          })),
+        }
+      } catch (error) {
+        if (error instanceof DocUnavailableError) {
+          return {
+            status: 'unavailable',
+            model,
+            note: `无法检索：${error.message}。这不代表文档里没有这个组合——请先解决出网，或提供离线副本后再查。`,
+            candidates: [],
+          }
+        }
+        throw error
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'docs_section',
+    description:
+      '按 block id（或按节 + 硬件）取部署文档里的代码原文，用于生成方案前的核对。返回的代码已去掉 tab 缩进，并标出仍需绑定的占位符。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        model: { type: 'string', description: '模型名，用于定位文档。' },
+        block_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要取的块 id，来自 docs_search 的候选。与 section 二选一。',
+        },
+        section: { type: 'string', description: '节 id（例如 5.1.2），取该节全部代码块。与 block_ids 二选一。' },
+        hardware: { type: 'string', description: '配合 section 使用，只取该硬件 tab 的块。' },
+        tag: { type: 'string', description: '文档版本，默认 main。' },
+        max_chars: { type: 'number', description: '返回文本上限，默认 24000 字符。' },
+      },
+      required: ['model'],
+    },
+    output: { schema: SECTION_OUTPUT, render: (_args, value) => [{ type: 'text', text: [value.text, value.note].filter((part) => part.length > 0).join('\n\n') }] },
+    async execute(args) {
+      const model = String(args.model ?? '').trim()
+      const file = resolveDocFile(model)
+      if (file === undefined) {
+        return { status: 'unknown-model', blocks: 0, truncated: false, text: '', note: `还没有收录「${model}」的文档。` }
+      }
+      try {
+        const source = createDocSource({ tag: args.tag })
+        const doc = await source.load(file)
+        const index = parseDocument(doc.text, { file, tag: doc.tag })
+
+        const wanted = Array.isArray(args.block_ids) ? args.block_ids : []
+        const sectionId = typeof args.section === 'string' && args.section.length > 0 ? args.section : undefined
+        if (wanted.length === 0 && sectionId === undefined) {
+          throw new Error('需要 block_ids 或 section 之一')
+        }
+
+        // 同时接受块 id 与节 id：模型常把候选表里的节 id 当块 id 传回来。
+        const selection = selectBlocks(index, { blockIds: wanted, sectionId, hardware: args.hardware })
+        if (selection.blocks.length === 0) {
+          return {
+            status: 'not-found',
+            blocks: 0,
+            truncated: false,
+            text: '',
+            note: `没有这些 id：${selection.missing.join('、')}。先用 docs_search 取候选（注意用表里 block id 那一列）。`,
+          }
+        }
+
+        const rendered = renderBlocks(extractBlockText(doc.text, selection.blocks), { maxChars: args.max_chars })
+        const partial = selection.missing.length > 0 ? `（未找到：${selection.missing.join('、')}）` : ''
+        return {
+          status: 'ok',
+          blocks: selection.blocks.length,
+          truncated: rendered.truncated,
+          text: rendered.text,
+          note: `来源：${file} @ ${doc.tag}（sha ${doc.sha256.slice(0, 12)}${doc.stale ? '，缓存副本' : ''}）${partial}`,
+        }
+      } catch (error) {
+        if (error instanceof DocUnavailableError) {
+          return { status: 'unavailable', blocks: 0, truncated: false, text: '', note: `无法检索：${error.message}` }
+        }
+        throw error
       }
     },
   })
