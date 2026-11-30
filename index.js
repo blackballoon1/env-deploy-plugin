@@ -102,8 +102,11 @@ const DOCTOR_OUTPUT = {
         required: ['name', 'present', 'purpose'],
       },
     },
+    // 界面自查：客户端半是否已被 Host 收进模块图。
+    uiRegistered: { type: 'boolean' },
+    uiNote: { type: 'string' },
   },
-  required: ['version', 'bundle', 'capabilities'],
+  required: ['version', 'bundle', 'capabilities', 'uiRegistered', 'uiNote'],
 }
 
 /** `machine` 的对外机器视图。刻意不含任何密钥字段。 */
@@ -178,6 +181,7 @@ function renderDoctor(_args, value) {
       rows,
       '',
       footer,
+      `界面：${value.uiRegistered ? '✅ 已注册' : '❌ 未注册'} — ${value.uiNote}`,
       `bundle: ${value.bundle}`,
     ].join('\n'),
   }]
@@ -432,7 +436,22 @@ export function apply(ctx) {
         present: ctx.get(service.name) !== undefined,
         purpose: service.purpose,
       }))
-      return { version: VERSION, bundle: import.meta.url, capabilities }
+      // 直接问 Host 的客户端模块图：界面到底注册上没有，不靠猜。
+      let uiRegistered = false
+      let uiNote = '当前 profile 没有 clientModules 服务'
+      try {
+        const graph = ctx.get('clientModules')?.graph?.()
+        const serialized = graph === undefined ? '' : JSON.stringify(graph)
+        uiRegistered = serialized.includes('@local/winch')
+        uiNote = graph === undefined
+          ? '读不到模块图'
+          : uiRegistered
+            ? `客户端半已在模块图中（${graph.entries?.length ?? 0} 个条目）`
+            : '客户端半不在模块图里：检查 dsh.client 声明与 client.js 是否可加载'
+      } catch (error) {
+        uiNote = `读取模块图失败：${error instanceof Error ? error.message : String(error)}`
+      }
+      return { version: VERSION, bundle: import.meta.url, capabilities, uiRegistered, uiNote }
     },
   })
 

@@ -24,7 +24,9 @@ test('参数与输出 schema 是原始 JSON Schema 的 object 根', () => {
   assert.equal(doctor.parameters.type, 'object')
   assert.equal(doctor.output.schema.type, 'object')
   assert.equal(doctor.output.schema.additionalProperties, false)
-  assert.deepEqual(doctor.output.schema.required, ['version', 'bundle', 'capabilities'])
+  assert.deepEqual(doctor.output.schema.required, ['version', 'bundle', 'capabilities', 'uiRegistered', 'uiNote'])
+  // 界面自查字段：没有 clientModules 服务时必须报 false，而不是假装注册成功。
+  assert.equal(doctor.output.schema.properties.uiRegistered.type, 'boolean')
 })
 
 test('execute 的返回值满足自己的输出 schema', async () => {
