@@ -30,6 +30,7 @@ M0 已验证（2026-11-30）：
   - 域记录里**没有任何密钥字段**（只有 `authMethod` 标签），工具返回值同样不含；
   - 重复登记是覆盖而不是新增，并保留首次的 `addedAt`；
   - `drop` 同时清掉记录与凭据，重复 drop 幂等。
+- **执行器缝**：23 条断言全过（转义、截断、结果规范化、错误归因、假执行器）。`ssh2@1.17.0` 装进工作区 `node_modules` 后 CJS/ESM 均解析成功；`install_bundle` 依旧正常——pnpm 不为 `link:` 包装依赖，所以声明 `ssh2` 既不会让安装失败，也不会把它带上，必须在仓库目录自己装一次。
 
 M0 尚未验证：
 
@@ -135,6 +136,6 @@ M0 ──▶ M1 ─────────┘
 
 1. ✅ **零依赖骨架**（2026-11-30 完成）：`package.json` + `cordis.patch.yml` + `index.js` + `locale/{en,zh}.json` + `icon.svg` + `docs/DETAIL.md`，装进 profile 后能激活、能出现在插件列表、`winch_doctor` 能被模型看见。
 2. ✅ **状态层**（已完成，且**没有引入 zod**——见 [design-review.md](design-review.md) 第 4 条发现）：`host/state.js` 定义 `storageDomain` 域 v1（当前只有 `machines` 一张表），`machine` 工具支持 add / list / drop，密码与私钥走 `credentials`。验收：登记的机器在新会话里仍然存在。
-3. ⬜ **执行器缝**：`host/executor.js` 接口 + `fake-executor.js`，先把编排逻辑做成可单测的。
+3. ✅ **执行器缝**（2026-11-30 完成）：`host/executor.js` 定义契约（`exec` / `upload` / `tail` / `exists` / `dispose`）并提供 `ssh2` 实现，附 `shellQuote`、输出截断、连接错误归因；`test/fake-executor.js` 让编排层不碰真机即可测。`ssh2` 装在工作区 `node_modules`（`npm install --ignore-scripts --cache .npm-cache`），**不由 profile 安装带入**——profile 对 `link:` 包不装依赖。
 4. ⬜ **接真机**：加 `ssh2` 依赖（注意 `pendingBuilds` 需要批准），实现 `machine_probe`，一台机器冒烟。这一步需要用户提供一台可连的机器。
 5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。

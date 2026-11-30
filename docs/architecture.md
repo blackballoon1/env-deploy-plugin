@@ -157,9 +157,9 @@ env-deploy-plugin/
 ├── index.js                  # 组装：注册工具 + skill provider + 状态域
 ├── host/
 │   ├── state.js              # storageDomain 域定义（version 1）
-│   ├── executor.js           # 执行器接口 + ssh2 实现
-│   ├── fake-executor.js      # 测试用实现
-│   ├── machines.js
+│   ├── schema.js             # 极简记录校验器（替代 zod，见 §3.1）
+│   ├── executor.js           # 执行器契约 + ssh2 实现 + 转义/截断/错误归因
+│   ├── machines.js           # 机器领域逻辑（纯函数）
 │   ├── probe.js
 │   ├── assets.js             # 拉镜像、下权重
 │   ├── docs.js               # 拉取、缓存、索引、检索、取节
@@ -173,8 +173,12 @@ env-deploy-plugin/
 ├── locale/{en,zh}.json       # meta.title / meta.description / meta.detail
 ├── docs/DETAIL.md            # 插件详情页
 ├── icon.svg
-└── test/                     # fixture 文档、日志片段、fake executor
+└── test/                     # fixture 文档、日志片段、fake-ctx、fake-executor
 ```
+
+`test/fake-executor.js` 放在 `test/` 而不是 `host/`：它只服务测试，不该进发布包。
+
+**运行时依赖**要单独说明：profile 用 `link:` 引用本目录，不会为链接包安装依赖，所以 `ssh2` 必须在**本目录**执行一次 `npm install` 才解析得到（`node_modules/` 与 `.npm-cache/` 都已 gitignore，`package-lock.json` 入库）。
 
 `locale/*.json`、`icon.svg`、`docs/DETAIL.md` 是 DSH 的展示要求；缺了插件在 Plugins 页会显示包名与默认图。
 
