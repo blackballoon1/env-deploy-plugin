@@ -36,11 +36,16 @@ function createTable() {
 export function createFakeStorage() {
   const tables = new Map()
   const specs = []
+  // 真实设施对同名域只允许打开一次（already-open），这里也照做，
+  // 免得测试放过了"重复打开同一个域"这类问题。
+  const opened = new Set()
   return {
     specs,
     tables,
     facility: {
       async open(spec) {
+        if (opened.has(spec.name)) throw new Error(`domain '${spec.name}' is already open`)
+        opened.add(spec.name)
         specs.push(spec)
         for (const name of Object.keys(spec.tables)) {
           if (!tables.has(name)) tables.set(name, createTable())
@@ -52,7 +57,9 @@ export function createFakeStorage() {
             if (table === undefined) throw new Error(`no table ${name}`)
             return table
           },
-          async close() {},
+          async close() {
+            opened.delete(spec.name)
+          },
         }
       },
     },
@@ -85,9 +92,11 @@ export function createFakeCredentials() {
 export function createFakeContext(services = {}) {
   const tools = []
   const effects = []
+  const routes = []
   return {
     tools,
     effects,
+    routes,
     ctx: {
       tools: {
         register(definition) {
@@ -95,12 +104,22 @@ export function createFakeContext(services = {}) {
           return () => {}
         },
       },
+      // 真实的 ctx.effect 会立刻执行回调，并把它返回的函数当作清理器；
+      // 这里照做，否则"注册路由"这种写在 effect 里的动作永远不会发生。
       effect(setup) {
         effects.push(setup)
-        return () => {}
+        const dispose = setup()
+        return typeof dispose === 'function' ? dispose : () => {}
       },
       get(name) {
         return services[name]
+      },
+      // 插件会往这里注册同源路由；测试只关心注册了什么。
+      webServer: {
+        register(route) {
+          routes.push(route)
+          return () => {}
+        },
       },
       logger: { debug() {}, warn() {}, info() {} },
     },

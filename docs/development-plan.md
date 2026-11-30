@@ -139,3 +139,6 @@ M0 ──▶ M1 ─────────┘
 3. ✅ **执行器缝**（2026-11-30 完成）：`host/executor.js` 定义契约（`exec` / `upload` / `tail` / `exists` / `dispose`）并提供 `ssh2` 实现，附 `shellQuote`、输出截断、连接错误归因；`test/fake-executor.js` 让编排层不碰真机即可测。`ssh2` 装在工作区 `node_modules`（`npm install --ignore-scripts --cache .npm-cache`），**不由 profile 安装带入**——profile 对 `link:` 包不装依赖。
 4. ⬜ **接真机**：加 `ssh2` 依赖（注意 `pendingBuilds` 需要批准），实现 `machine_probe`，一台机器冒烟。这一步需要用户提供一台可连的机器。
 5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。
+6. ✅ **设置页机器管理**（2026-11-30 完成，插在第 3、4 步之间）：`client.js` 注册 `settings.section`，页面通过 Host 同源路由 `/winch/api/machines` 读写；工具与页面共用 `host/machines-ops.js`。这一步同时把客户端半的链路（ModuleLoader、主题 token、`dsh.client` 声明、重装+刷新）打通，右侧栏面板因此不再有未知。
+   - 为什么不是右侧栏：右侧栏按会话存布局，**没有会话就不显示**；管理机器随时可做，放设置页更自然。
+   - 为什么不用 `ctx.remote.commands`：设置页没有会话，命令要 agent；手写 bundle 也没有 Typert 代码生成的 Remote 描述符。

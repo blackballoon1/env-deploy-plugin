@@ -85,6 +85,20 @@ assets/docs/<tag>/index.json          # 块、硬件 tab、角色、推断文件
 
 `ctx.skills.registerProvider()`，正文放 `skills/winch/SKILL.md`，`source: 'bundled'`、`rank: 600`，名字 kebab-case 且与 `actionCards` 无关。
 
+### 3.6 界面数据通道
+
+设置页在浏览器里，拿不到 `ctx.storageDomain`；设置页又**没有会话**，`ctx.remote.commands` 那条路走不通；手写 bundle 也没有 Typert 生成的 Remote 描述符。所以界面读数据走**插件自己的同源路由**：
+
+```
+Host:  ctx.webServer.register({ kind: 'exact', path: '/winch/api/machines', handler })
+Client: fetch('/winch/api/machines')          // GET 列表，POST 增删
+```
+
+- `resource` 形式只接收 GET/HEAD，所以增删必须用 `handler`（自己管响应）。
+- webserver 本身没有鉴权，路由只绑在回环地址上；插件再加一层**同源判断**（带 `Origin` 时必须与 `Host` 一致），挡掉跨站页面。
+- 响应里永不含凭据；请求体上限 64 KiB。
+- 操作逻辑只有一份（`host/machines-ops.js`），工具与路由共用——即 DSH 文档说的"一个操作，两个调用方"。
+
 ### 3.6 规则引擎
 
 `host/diagnose.js` 导出纯函数：`(evidence) => Diagnosis | null`。不碰网络、不碰状态，输入证据包、输出结论，保证可单测。
@@ -105,6 +119,8 @@ skill 里**不要写实现细节**（命令、API），那些会漂移；写判�
 | L0 | 工具结果 Markdown（`output.render`） | 零 | 体检表、方案参数表、预检表、验收命令、状态摘要 |
 | L1 | `tool.call.toolview`，key = 工具名 | 中 | 进度时间线、故障卡（折叠 + 红项高亮 + 一键复制） |
 | L2 | `uiConversation.events.register()` + `conversation.chat.node` | 高（要先注册新 kind） | v1 不做 |
+
+另有一类**不属于对话流**的面，单独记：**设置页**（`settings.section`，一页一个 id）。它不受"没有会话就没有界面"的限制，适合放**管理型**操作——机器清单的增删就在这里（`client.js`）。右侧栏（`sidebar.right.pane.tab`）留给"当前部署的实时状态"，但它按会话存布局，无会话不显示，且要等 M4 有真实状态才有意义。
 
 - **v1 只做 2 个 L1 卡片**：`deploy_start`/`assets_prepare` 的进度时间线、`deploy_status` 的故障卡。其余全部 L0。
 - 数据通过 `output.presentationMeta` 下发，卡片据此渲染；不自己订阅会话事件、不写 DOM。
