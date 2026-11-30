@@ -1,14 +1,14 @@
 /**
  * Winch 的浏览器半。
  *
- * 两个面：
- *   1. **右侧栏面板**（主界面）：`sidebarRightTabs` 注册一个 tab 类型 + guide 卡片，
- *      内容在 `sidebar.right.pane.tab` 里渲染。写法照抄已验证的形态
- *      （`ctx.inject(['sidebarRightTabs'], …)` + guide 条目）。
- *   2. **设置页**（备用入口）：`settings.section` 下的一页，右侧栏不可用时仍能管理机器。
+ * 视觉层用**组件内样式表**（一张 <style>），而不是满地内联 style：
+ * 内联样式没有 :hover / :focus / 过渡，做不出宿主的质感。
+ * 所有颜色走 `--dsw-alias-*` 主题 token，跟随深浅色。
  *
- * 数据都来自 Host 的同源路由 `/winch/api/machines`：浏览器半拿不到 `ctx.storageDomain`，
- * 而设置页/面板都没有会话可用来走命令通道。
+ * 两个面：
+ *   1. 右侧栏「机队」面板（主界面）
+ *   2. 设置 → 部署机器（备用入口）
+ * 数据都来自 Host 同源路由 `/winch/api/machines`。
  */
 
 window.__ModuleLoader__.load({
@@ -22,67 +22,51 @@ window.__ModuleLoader__.load({
     const TAB_ID = '@local/winch/fleet'
     const TAB_KIND = 'winch'
 
-    /** 只用主题 token，跟随界面深浅色。 */
-    const style = {
-      root: { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, height: '100%', boxSizing: 'border-box' },
-      header: { display: 'flex', alignItems: 'baseline', gap: 8 },
-      title: { fontSize: 13, fontWeight: 600, margin: 0, color: 'var(--dsw-alias-label-primary)' },
-      count: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' },
-      hint: { fontSize: 11, lineHeight: 1.5, margin: 0, color: 'var(--dsw-alias-label-secondary)' },
-      list: { display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto' },
-      card: {
-        padding: '8px 10px', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 2,
-        background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l1)',
-      },
-      row: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-      host: { fontSize: 12, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--dsw-alias-label-primary)' },
-      meta: { fontSize: 11, color: 'var(--dsw-alias-label-secondary)' },
-      form: { display: 'flex', flexDirection: 'column', gap: 6 },
-      field: { display: 'flex', flexDirection: 'column', gap: 2 },
-      input: {
-        fontSize: 12, padding: '4px 7px', borderRadius: 6, fontFamily: 'inherit', width: '100%', boxSizing: 'border-box',
-        color: 'var(--dsw-alias-label-primary)',
-        background: 'var(--dsw-alias-bg-base)',
-        border: '1px solid var(--dsw-alias-border-l1)',
-      },
-      primary: {
-        fontSize: 12, padding: '5px 10px', borderRadius: 6, cursor: 'pointer',
-        color: '#fff', background: 'var(--dsw-alias-brand-primary)',
-        border: '1px solid var(--dsw-alias-brand-primary)',
-      },
-      ghost: {
-        fontSize: 11, padding: '3px 8px', borderRadius: 6, cursor: 'pointer',
-        color: 'var(--dsw-alias-label-secondary)', background: 'transparent',
-        border: '1px solid var(--dsw-alias-border-l1)',
-      },
-      danger: {
-        fontSize: 11, padding: '2px 6px', borderRadius: 6, cursor: 'pointer',
-        color: 'var(--dsw-alias-state-error-primary)', background: 'transparent',
-        border: '1px solid var(--dsw-alias-border-l1)',
-      },
-      error: {
-        fontSize: 11, margin: 0, padding: '6px 8px', borderRadius: 6,
-        color: 'var(--dsw-alias-state-error-primary)',
-        background: 'var(--dsw-alias-bg-layer-1)',
-        border: '1px solid var(--dsw-alias-state-error-primary)',
-      },
-      empty: { fontSize: 12, padding: '12px 0', color: 'var(--dsw-alias-label-secondary)' },
-      table: { width: '100%', borderCollapse: 'collapse', fontSize: 13 },
-      th: {
-        textAlign: 'left', fontWeight: 500, fontSize: 12, padding: '6px 8px',
-        color: 'var(--dsw-alias-label-secondary)',
-        borderBottom: '1px solid var(--dsw-alias-border-l1)',
-      },
-      td: {
-        padding: '8px', color: 'var(--dsw-alias-label-primary)',
-        borderBottom: '1px solid var(--dsw-alias-border-l1)',
-      },
-      page: { padding: '4px 2px' },
-    }
+    const CSS = `
+.winch-root { display:flex; flex-direction:column; height:100%; min-height:0; font-size:13px; color:var(--dsw-alias-label-primary); }
+.winch-hd { display:flex; align-items:center; gap:8px; padding:12px 12px 6px; }
+.winch-hd-title { margin:0; font-size:13px; font-weight:600; }
+.winch-badge { font-size:11px; line-height:1; padding:2px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); }
+.winch-tools { margin-left:auto; display:flex; gap:2px; }
+.winch-btn { font:inherit; font-size:12px; line-height:1; padding:5px 8px; border:0; border-radius:6px; cursor:pointer; background:transparent; color:var(--dsw-alias-label-secondary); transition:background .12s, color .12s; }
+.winch-btn:hover { background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); }
+.winch-btn:disabled { opacity:.45; cursor:default; }
+.winch-body { flex:1; min-height:0; overflow-y:auto; padding:2px 12px 12px; display:flex; flex-direction:column; gap:6px; }
+.winch-card { padding:9px 11px; border-radius:8px; background:var(--dsw-alias-bg-layer-1); transition:background .12s; }
+.winch-card:hover { background:var(--dsw-alias-bg-layer-2); }
+.winch-line { display:flex; align-items:center; gap:7px; }
+.winch-dot { width:6px; height:6px; border-radius:50%; flex:none; background:var(--dsw-alias-state-success-primary); }
+.winch-host { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; }
+.winch-del { margin-left:auto; opacity:0; transition:opacity .12s; }
+.winch-card:hover .winch-del, .winch-del:focus-visible { opacity:1; }
+.winch-meta { margin-top:3px; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--dsw-alias-label-secondary); }
+.winch-sep { color:var(--dsw-alias-border-l2); }
+.winch-form { margin:2px 12px 10px; padding:12px; border-radius:10px; background:var(--dsw-alias-bg-layer-1); display:flex; flex-direction:column; gap:9px; }
+.winch-field { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.winch-label { font-size:11px; color:var(--dsw-alias-label-secondary); }
+.winch-input { font:inherit; font-size:12.5px; width:100%; box-sizing:border-box; padding:6px 8px; border-radius:6px; border:1px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); transition:border-color .12s; }
+.winch-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
+.winch-input::placeholder { color:var(--dsw-alias-state-idle-primary); }
+.winch-row { display:flex; gap:8px; }
+.winch-primary { font:inherit; font-size:12.5px; padding:7px 12px; border:0; border-radius:6px; cursor:pointer; background:var(--dsw-alias-brand-primary); color:#fff; transition:opacity .12s; }
+.winch-primary:hover { opacity:.9; }
+.winch-primary:disabled { opacity:.55; cursor:default; }
+.winch-empty { padding:22px 12px; text-align:center; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary); }
+.winch-error { margin:0 12px 8px; padding:8px 10px; border-radius:8px; font-size:11.5px; line-height:1.5; color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); border-left:2px solid var(--dsw-alias-state-error-primary); }
+.winch-page { padding:2px; max-width:820px; }
+.winch-page-hd { display:flex; align-items:baseline; gap:10px; margin-bottom:2px; }
+.winch-page-title { margin:0; font-size:15px; font-weight:600; }
+.winch-page-hint { margin:4px 0 16px; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary); }
+.winch-page-form { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; padding:14px; margin-bottom:18px; border-radius:10px; background:var(--dsw-alias-bg-layer-1); }
+.winch-table { width:100%; border-collapse:collapse; font-size:13px; }
+.winch-table th { text-align:left; font-weight:500; font-size:11.5px; letter-spacing:.02em; padding:6px 10px; color:var(--dsw-alias-label-secondary); border-bottom:1px solid var(--dsw-alias-border-l1); }
+.winch-table td { padding:10px; border-bottom:1px solid var(--dsw-alias-border-l1); }
+.winch-table tr:hover td { background:var(--dsw-alias-bg-layer-1); }
+.winch-mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; }
+`
 
     const EMPTY_FORM = { host: '', user: 'root', port: '22', password: '', label: '' }
 
-    /** 一次请求；失败时把后端给的 error 文本抛出来。 */
     async function call(payload) {
       const response = await fetch(API, payload === undefined
         ? { headers: { accept: 'application/json' } }
@@ -96,7 +80,7 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    /** 机器清单的共享逻辑：面板与设置页各渲染一份，数据同一来源。 */
+    /** 机器清单的共享状态：两个面各渲染一份，数据同一来源。 */
     function useMachines() {
       const [machines, setMachines] = useState([])
       const [error, setError] = useState('')
@@ -131,12 +115,14 @@ window.__ModuleLoader__.load({
       return { machines, error, busy, reload, run }
     }
 
+    const stylesheet = () => h('style', { key: 'winch-css' }, CSS)
+
     // ---------- 右侧栏面板 ----------
 
     function FleetPanel() {
       const { machines, error, busy, reload, run } = useMachines()
       const [form, setForm] = useState(EMPTY_FORM)
-      const [expanded, setExpanded] = useState(false)
+      const [open, setOpen] = useState(false)
 
       const update = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }))
 
@@ -152,57 +138,75 @@ window.__ModuleLoader__.load({
         })
         if (ok) {
           setForm({ ...EMPTY_FORM, user: form.user })
-          setExpanded(false)
+          setOpen(false)
         }
       }
 
-      return h('div', { style: style.root },
-        h('div', { style: style.header },
-          h('h3', { style: style.title }, '机队'),
-          h('span', { style: style.count }, `${machines.length} 台`),
-          h('span', { style: { flex: 1 } }),
-          h('button', { type: 'button', style: style.ghost, onClick: () => { void reload() }, disabled: busy }, '刷新'),
-          h('button', {
-            type: 'button', style: style.ghost,
-            onClick: () => setExpanded((value) => !value),
-          }, expanded ? '收起' : '登记')),
+      return h('div', { className: 'winch-root' },
+        stylesheet(),
 
-        error.length > 0 ? h('p', { style: style.error }, error) : null,
+        h('div', { className: 'winch-hd' },
+          h('h3', { className: 'winch-hd-title' }, '机队'),
+          h('span', { className: 'winch-badge' }, `${machines.length} 台`),
+          h('div', { className: 'winch-tools' },
+            h('button', {
+              type: 'button', className: 'winch-btn', disabled: busy,
+              onClick: () => setOpen((value) => !value),
+            }, open ? '取消' : '登记'),
+            h('button', {
+              type: 'button', className: 'winch-btn', disabled: busy,
+              onClick: () => { void reload() },
+            }, '刷新'))),
 
-        expanded
-          ? h('form', { style: style.form, onSubmit: submit },
-              h('label', { style: style.field }, h('span', { style: style.meta }, '地址'),
-                h('input', { style: style.input, value: form.host, placeholder: '10.0.0.5', onChange: update('host') })),
-              h('div', { style: { display: 'flex', gap: 6 } },
-                h('label', { style: { ...style.field, flex: 2 } }, h('span', { style: style.meta }, '用户'),
-                  h('input', { style: style.input, value: form.user, onChange: update('user') })),
-                h('label', { style: { ...style.field, flex: 1 } }, h('span', { style: style.meta }, '端口'),
-                  h('input', { style: style.input, type: 'number', value: form.port, onChange: update('port') }))),
-              h('label', { style: style.field }, h('span', { style: style.meta }, '密码'),
-                h('input', { style: style.input, type: 'password', value: form.password, onChange: update('password') })),
-              h('label', { style: style.field }, h('span', { style: style.meta }, '备注'),
-                h('input', { style: style.input, value: form.label, placeholder: 'A3 节点1', onChange: update('label') })),
-              h('button', { type: 'submit', style: style.primary, disabled: busy }, busy ? '处理中…' : '登记'))
+        error.length > 0 ? h('p', { className: 'winch-error' }, error) : null,
+
+        open
+          ? h('form', { className: 'winch-form', onSubmit: submit },
+              h('label', { className: 'winch-field' },
+                h('span', { className: 'winch-label' }, '地址'),
+                h('input', {
+                  className: 'winch-input', value: form.host, placeholder: '10.0.0.5',
+                  autoFocus: true, onChange: update('host'),
+                })),
+              h('div', { className: 'winch-row' },
+                h('label', { className: 'winch-field', style: { flex: 2 } },
+                  h('span', { className: 'winch-label' }, '用户'),
+                  h('input', { className: 'winch-input', value: form.user, onChange: update('user') })),
+                h('label', { className: 'winch-field', style: { flex: 1 } },
+                  h('span', { className: 'winch-label' }, '端口'),
+                  h('input', { className: 'winch-input', type: 'number', value: form.port, onChange: update('port') }))),
+              h('label', { className: 'winch-field' },
+                h('span', { className: 'winch-label' }, '密码'),
+                h('input', { className: 'winch-input', type: 'password', value: form.password, onChange: update('password') })),
+              h('label', { className: 'winch-field' },
+                h('span', { className: 'winch-label' }, '备注'),
+                h('input', { className: 'winch-input', value: form.label, placeholder: 'A3 节点1', onChange: update('label') })),
+              h('button', { type: 'submit', className: 'winch-primary', disabled: busy },
+                busy ? '处理中…' : '登记'))
           : null,
 
-        machines.length === 0
-          ? h('p', { style: style.empty }, '还没有登记机器。点「登记」加一台，或在对话里让 agent 加。')
-          : h('div', { style: style.list }, machines.map((machine) => h('div', { key: machine.id, style: style.card },
-              h('div', { style: style.row },
-                h('span', { style: style.host }, `${machine.host}:${machine.port}`),
-                h('button', {
-                  type: 'button', style: style.danger, disabled: busy,
-                  onClick: () => { void run({ action: 'drop', id: machine.id }) },
-                }, '移除')),
-              h('span', { style: style.meta },
-                `${machine.user} · ${machine.authMethod === 'password' ? '密码' : '私钥'} · ${machine.label || '无备注'}`)))),
-
-        h('p', { style: style.hint },
-          '这里只登记与查看；体检、拉镜像、预检都在对话里进行，与这里共享同一份数据。'),
+        h('div', { className: 'winch-body' },
+          machines.length === 0
+            ? h('div', { className: 'winch-empty' },
+                '还没有机器。', h('br'), '点右上「登记」，或在对话里说「登记 10.0.0.5，root，密码 …」。')
+            : machines.map((machine) => h('div', { key: machine.id, className: 'winch-card' },
+                h('div', { className: 'winch-line' },
+                  h('span', { className: 'winch-dot' }),
+                  h('span', { className: 'winch-host' }, `${machine.host}:${machine.port}`),
+                  h('button', {
+                    type: 'button', className: 'winch-btn winch-del', disabled: busy, title: '移除',
+                    onClick: () => { void run({ action: 'drop', id: machine.id }) },
+                  }, '移除')),
+                h('div', { className: 'winch-meta' },
+                  h('span', null, machine.user),
+                  h('span', { className: 'winch-sep' }, '·'),
+                  h('span', null, machine.authMethod === 'password' ? '密码' : '私钥'),
+                  machine.label ? h('span', { className: 'winch-sep' }, '·') : null,
+                  machine.label ? h('span', null, machine.label) : null)))),
       )
     }
 
-    /** tab 标题槽：与 tab 类型同 key，显示在胶囊上。 */
+    /** tab 胶囊上的标题。 */
     function FleetTitle() {
       return h('span', null, '机队')
     }
@@ -227,57 +231,56 @@ window.__ModuleLoader__.load({
         if (ok) setForm({ ...EMPTY_FORM, user: form.user })
       }
 
-      const field = (key, label, options = {}) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-        h('span', { style: style.meta }, label),
+      const field = (key, label, options = {}) => h('label', {
+        className: 'winch-field',
+        style: { width: options.width ?? 140 },
+      },
+        h('span', { className: 'winch-label' }, label),
         h('input', {
-          style: { ...style.input, width: options.width ?? 140, fontFamily: 'inherit' },
-          type: options.type ?? 'text', value: form[key],
-          placeholder: options.placeholder ?? '', onChange: update(key),
+          className: 'winch-input', type: options.type ?? 'text',
+          value: form[key], placeholder: options.placeholder ?? '', onChange: update(key),
         }))
 
-      return h('div', { style: style.page },
-        h('div', { style: style.header },
-          h('h2', { style: { ...style.title, fontSize: 15 } }, '部署目标机器'),
-          h('span', { style: style.count }, `共 ${machines.length} 台`)),
-        h('p', { style: { ...style.hint, margin: '4px 0 12px' } },
-          '机器清单与凭据保存在本机 profile，重启 DSH 不会丢失。密码与私钥只进凭据存储，不会显示在任何地方。'),
-        error.length > 0 ? h('p', { style: style.error }, error) : null,
-        h('form', {
-          style: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', padding: 12, marginBottom: 16, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1)', border: '1px solid var(--dsw-alias-border-l1)' },
-          onSubmit: submit,
-        },
-          field('host', '地址', { width: 160, placeholder: '10.0.0.5' }),
-          field('user', '用户', { width: 100 }),
-          field('port', '端口', { width: 70, type: 'number' }),
-          field('password', '密码', { width: 150, type: 'password' }),
-          field('label', '备注', { width: 150, placeholder: 'A3 节点1' }),
-          h('button', { type: 'submit', style: style.primary, disabled: busy }, busy ? '处理中…' : '登记'),
-          h('button', { type: 'button', style: style.ghost, onClick: () => { void reload() }, disabled: busy }, '刷新')),
-        machines.length === 0
-          ? h('p', { style: style.empty }, '还没有登记任何机器。')
-          : h('table', { style: style.table },
-              h('thead', null, h('tr', null,
-                h('th', { style: style.th }, 'id'),
-                h('th', { style: style.th }, '地址'),
-                h('th', { style: style.th }, '用户'),
-                h('th', { style: style.th }, '认证'),
-                h('th', { style: style.th }, '备注'),
-                h('th', { style: style.th }, ''))),
-              h('tbody', null, machines.map((machine) => h('tr', { key: machine.id },
-                h('td', { style: { ...style.td, ...style.host } }, machine.id),
-                h('td', { style: { ...style.td, ...style.host } }, `${machine.host}:${machine.port}`),
-                h('td', { style: style.td }, machine.user),
-                h('td', { style: style.td }, machine.authMethod === 'password' ? '密码' : '私钥'),
-                h('td', { style: style.td }, machine.label || '—'),
-                h('td', { style: { ...style.td, textAlign: 'right' } },
-                  h('button', { type: 'button', style: style.danger, disabled: busy, onClick: () => { void run({ action: 'drop', id: machine.id }) } }, '移除')))))),
-      )
+      return h('div', { className: 'winch-root', style: { height: 'auto' } },
+        stylesheet(),
+        h('div', { className: 'winch-page' },
+          h('div', { className: 'winch-page-hd' },
+            h('h2', { className: 'winch-page-title' }, '部署目标机器'),
+            h('span', { className: 'winch-badge' }, `共 ${machines.length} 台`)),
+          h('p', { className: 'winch-page-hint' },
+            '机器清单与凭据保存在本机 profile，重启 DSH 不会丢失。密码与私钥只进凭据存储，不会显示在任何地方。'),
+          error.length > 0 ? h('p', { className: 'winch-error', style: { margin: '0 0 12px' } }, error) : null,
+          h('form', { className: 'winch-page-form', onSubmit: submit },
+            field('host', '地址', { width: 170, placeholder: '10.0.0.5' }),
+            field('user', '用户', { width: 110 }),
+            field('port', '端口', { width: 80, type: 'number' }),
+            field('password', '密码', { width: 160, type: 'password' }),
+            field('label', '备注', { width: 160, placeholder: 'A3 节点1' }),
+            h('button', { type: 'submit', className: 'winch-primary', disabled: busy }, busy ? '处理中…' : '登记'),
+            h('button', { type: 'button', className: 'winch-btn', disabled: busy, onClick: () => { void reload() } }, '刷新')),
+
+          machines.length === 0
+            ? h('div', { className: 'winch-empty' }, '还没有登记任何机器。')
+            : h('table', { className: 'winch-table' },
+                h('thead', null, h('tr', null,
+                  h('th', null, 'id'), h('th', null, '地址'), h('th', null, '用户'),
+                  h('th', null, '认证'), h('th', null, '备注'), h('th', null, ''))),
+                h('tbody', null, machines.map((machine) => h('tr', { key: machine.id },
+                  h('td', { className: 'winch-mono' }, machine.id),
+                  h('td', { className: 'winch-mono' }, `${machine.host}:${machine.port}`),
+                  h('td', null, machine.user),
+                  h('td', null, machine.authMethod === 'password' ? '密码' : '私钥'),
+                  h('td', null, machine.label || '—'),
+                  h('td', { style: { textAlign: 'right' } },
+                    h('button', {
+                      type: 'button', className: 'winch-btn', disabled: busy,
+                      onClick: () => { void run({ action: 'drop', id: machine.id }) },
+                    }, '移除'))))))))
     }
 
     return {
       inject: ['slots'],
       apply(ctx) {
-        // 设置页：右侧栏不可用时的备用入口。
         ctx.slots.inject('settings.section', () => ctx.slots.register({
           name: 'settings.section',
           id: 'winch-machines',
@@ -285,8 +288,6 @@ window.__ModuleLoader__.load({
           label: '部署机器',
         }, MachinesPage))
 
-        // 右侧栏：主界面。inject 拿到 tab 注册表，guide 出卡片，本体注册到
-        // sidebar.right.pane.tab。任何一步失败都不影响上面那一页。
         ctx.inject(['sidebarRightTabs'], (scope) => {
           const disposers = []
           const own = (disposer) => { if (typeof disposer === 'function') disposers.push(disposer) }
