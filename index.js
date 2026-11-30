@@ -14,22 +14,33 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import {
+  assessDisk,
+  buildImagePresenceCommand,
+  buildPullCommand,
+  buildWeightCommand,
+  buildWeightSizeCommand,
+  deriveImage,
+  parseBytes,
+  parseImageSize,
+  parsePullProgress,
+} from './host/assets.js'
 import { readBody, createMachinesApi } from './host/api.js'
 import { parseDocument } from './host/docs.js'
 import { extractBlockText, renderBlocks, searchSections, selectBlocks } from './host/docs-search.js'
 import { DocUnavailableError, KNOWN_DOCS, createDocSource, resolveDocFile } from './host/docs-source.js'
-import { createSshExecutor } from './host/executor.js'
+import { createSshExecutor, shellQuote } from './host/executor.js'
 import { renderTable } from './host/machines.js'
 import { createMachineOps } from './host/machines-ops.js'
 import { createBashSyntaxChecker, renderPlan, validatePlan } from './host/plan.js'
-import { renderFindings, runProbe, summarize } from './host/probe.js'
+import { parseDf, renderFindings, runProbe, summarize } from './host/probe.js'
 import { createState, readSecret } from './host/state.js'
 
 /** 插件标识，与 package.json 的 name 保持一致。 */
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.6.0'
+const VERSION = '0.7.0'
 
 /**
  * 用本机 `bash -n` 做语法检查：先把脚本写到临时文件再检查，避免 stdin 竞态。
@@ -59,8 +70,8 @@ async function bashSyntaxRunner(code) {
 /** 设置页 UI 使用的同源路由。 */
 export const API_PATH = '/winch/api/machines'
 
-/** `machine` 与路由都依赖存储与凭据；UI 还要 webServer 才能挂路由。 */
-export const inject = ['tools', 'storageDomain', 'credentials', 'webServer']
+/** `machine` 与路由都依赖存储与凭据；资产准备需要 `jobs` 跑后台任务。 */
+export const inject = ['tools', 'storageDomain', 'credentials', 'webServer', 'jobs']
 
 /** 自检要探测的可选服务。缺失不算错误，只是对应能力暂不可用。 */
 const OPTIONAL_SERVICES = [
@@ -332,6 +343,20 @@ function renderPlanOutput(_args, value) {
     ].join('\n'))
   }
   return [{ type: 'text', text: parts.join('\n') }]
+}
+
+/** 资产准备工具的对外形状：立即返回 job id，进度看后台任务。 */
+const ASSETS_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    job_id: { type: 'string' },
+    kind: { type: 'string' },
+    message: { type: 'string' },
+    image: { type: 'string' },
+    machines: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['job_id', 'kind', 'message', 'machines'],
 }
 
 /**
@@ -726,6 +751,184 @@ export function apply(ctx) {
           code: script.code,
         })),
         changes: rendered.changes,
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'assets_prepare',
+    description:
+      '在多台机器上准备镜像或权重。立即返回后台任务 id（下载可能几十分钟），用 job_output 看进度：镜像走 docker pull（已存在则跳过），权重走 modelscope/hf 下载或自定义命令。失败会逐台报原因，不影响其他机器。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['image', 'weights'], description: 'image 拉镜像；weights 下权重。' },
+        machine_ids: { type: 'array', items: { type: 'string' }, description: '目标机器 id，先用 machine list 查。' },
+        version: { type: 'string', description: 'image 必填。vLLM-Ascend 版本，例如 0.30.0（对应镜像 tag）。' },
+        hardware: { type: 'string', description: 'image 可选。硬件型号，决定 tag 后缀：A3 → -a3、950DT → -a5、A2 无后缀。' },
+        image: { type: 'string', description: 'image 可选。直接给完整镜像名，优先于 version/hardware。' },
+        repo: { type: 'string', description: 'weights 必填。权重仓库，例如 vllm-ascend/GLM-5.3-w8a8c8。' },
+        storage_path: { type: 'string', description: 'weights 必填。远端存放目录。' },
+        download_tool: { type: 'string', enum: ['modelscope', 'hf'], description: 'weights 可选。默认 modelscope。' },
+        download_command: { type: 'string', description: 'weights 可选。完整下载命令模板，必须含 {path} 占位符；给了就用它。' },
+        required_gb: { type: 'number', description: '可选。预计占用（GB），给了就先做磁盘余量判断，不足则直接失败。' },
+      },
+      required: ['action', 'machine_ids'],
+    },
+    output: {
+      schema: ASSETS_OUTPUT,
+      render: (_args, value) => [{
+        type: 'text',
+        text: [
+          value.message,
+          `任务 id：${value.job_id}（用 job_output 看进度）`,
+          value.image ? `镜像：${value.image}` : '',
+          `目标：${value.machines.join('、')}`,
+        ].filter((line) => line.length > 0).join('\n'),
+      }],
+    },
+    async execute(args, exec) {
+      const ids = Array.isArray(args.machine_ids) ? args.machine_ids : []
+      if (ids.length === 0) throw new Error('需要 machine_ids')
+      if (args.action !== 'image' && args.action !== 'weights') throw new Error('action 只能是 image 或 weights')
+
+      // 先把机器与凭据都取齐：缺一台就整体不启动，避免半途才发现。
+      const targets = []
+      for (const id of ids) {
+        const machine = await ops.get(id)
+        if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
+        const secret = await readSecret(ctx, machine.id)
+        if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
+        targets.push({ machine, secret })
+      }
+
+      let image
+      if (args.action === 'image') {
+        image = typeof args.image === 'string' && args.image.length > 0
+          ? args.image
+          : deriveImage({ version: args.version, hardware: args.hardware })
+      }
+      if (args.action === 'weights') {
+        if (typeof args.repo !== 'string' || args.repo.length === 0) throw new Error('weights 需要 repo')
+        if (typeof args.storage_path !== 'string' || args.storage_path.length === 0) throw new Error('weights 需要 storage_path')
+      }
+
+      const jobId = ctx.jobs.start({
+        kind: 'winch/assets',
+        label: `准备${args.action === 'image' ? '镜像' : '权重'}：${targets.map((item) => item.machine.id).join(', ')}`,
+        owner: exec.agent?.id,
+        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+        outputLimitBytes: 24 * 1024,
+        run(job) {
+          const controller = new AbortController()
+
+          const prepareOne = async ({ machine, secret }) => {
+            const executor = await createSshExecutor({
+              host: machine.host,
+              port: machine.port,
+              user: machine.user,
+              auth: secret,
+            })
+            try {
+              // 磁盘余量：只在调用方给了预计大小时才判，凭空猜大小会误伤。
+              if (typeof args.required_gb === 'number' && args.required_gb > 0) {
+                const path = args.storage_path ?? '/'
+                const df = await executor.exec(`df -P ${shellQuote(path)} 2>/dev/null | tail -1`, { timeoutMs: 20_000, signal: controller.signal })
+                const available = parseDf(df.stdout)?.avail ?? 0
+                const verdict = assessDisk({ availBytes: available, requiredBytes: args.required_gb * 1024 ** 3 })
+                job.append(`${machine.id}: ${verdict.reason}\n`)
+                if (!verdict.enough) return { machine: machine.id, ok: false, note: verdict.reason }
+              }
+
+              if (args.action === 'image') {
+                const presence = await executor.exec(buildImagePresenceCommand(image), { timeoutMs: 20_000, signal: controller.signal })
+                if (presence.stdout.trim() === 'yes') {
+                  job.append(`${machine.id}: 镜像已存在，跳过\n`)
+                  const size = await executor.exec(`docker images --format '{{.Size}}' ${shellQuote(image)} | head -1`, { timeoutMs: 20_000, signal: controller.signal })
+                  return { machine: machine.id, ok: true, note: `已存在（${parseImageSize(size.stdout) > 0 ? size.stdout.trim() : '大小未知'}）` }
+                }
+                const pulled = await executor.exec(buildPullCommand(image), {
+                  timeoutMs: 3_600_000,
+                  signal: controller.signal,
+                  onLine: (line) => {
+                    job.append(`${machine.id}\t${line}\n`)
+                    const progress = parsePullProgress(line)
+                    if (progress !== undefined) job.updateProgress(`${machine.id}: ${progress}`)
+                  },
+                })
+                if (!pulled.ok) {
+                  const reason = pulled.stderr.trim().split('\n').pop() ?? `退出码 ${pulled.exitCode}`
+                  return { machine: machine.id, ok: false, note: `docker pull 失败：${reason}` }
+                }
+                return { machine: machine.id, ok: true, note: '镜像已拉取' }
+              }
+
+              const command = buildWeightCommand({
+                repo: args.repo,
+                path: args.storage_path,
+                tool: args.download_tool,
+                template: args.download_command,
+              })
+              const downloaded = await executor.exec(command, {
+                timeoutMs: 21_600_000,
+                signal: controller.signal,
+                onLine: (line) => {
+                  job.append(`${machine.id}\t${line}\n`)
+                  const progress = parsePullProgress(line)
+                  // 只有带百分比的行才进进度条，否则一行普通日志会把它冲掉。
+                  if (progress !== undefined && /\d(?:\.\d+)?\s*%/.test(progress)) {
+                    job.updateProgress(`${machine.id}: ${progress}`)
+                  }
+                },
+              })
+              if (!downloaded.ok) {
+                const reason = downloaded.stderr.trim().split('\n').pop() ?? `退出码 ${downloaded.exitCode}`
+                return { machine: machine.id, ok: false, note: `下载失败：${reason}` }
+              }
+              const size = await executor.exec(buildWeightSizeCommand(args.storage_path), { timeoutMs: 60_000, signal: controller.signal })
+              const bytes = parseBytes(size.stdout)
+              return { machine: machine.id, ok: true, note: bytes > 0 ? `已下载 ${(bytes / 1024 ** 3).toFixed(1)} GB` : '命令成功，但读不到目录大小' }
+            } finally {
+              await executor.dispose().catch(() => {})
+            }
+          }
+
+          const done = (async () => {
+            const results = []
+            for (const target of targets) {
+              if (controller.signal.aborted) break
+              try {
+                const result = await prepareOne(target)
+                results.push(result)
+                job.append(`${result.machine}: ${result.ok ? '✅' : '❌'} ${result.note}\n`)
+              } catch (error) {
+                const note = error instanceof Error ? error.message : String(error)
+                results.push({ machine: target.machine.id, ok: false, note })
+                job.append(`${target.machine.id}: ❌ ${note}\n`)
+              }
+            }
+            const failed = results.filter((result) => !result.ok).length
+            const status = controller.signal.aborted
+              ? 'killed'
+              : failed === results.length && results.length > 0 ? 'failed' : 'completed'
+            return {
+              status,
+              detail: `${results.length - failed}/${results.length} 台完成`,
+              result: JSON.stringify(results),
+            }
+          })()
+
+          return { cancel: () => controller.abort(), done }
+        },
+      })
+
+      return {
+        job_id: jobId,
+        kind: args.action,
+        message: `已在后台开始${args.action === 'image' ? '拉取镜像' : '下载权重'}，共 ${targets.length} 台。`,
+        ...image === undefined ? {} : { image },
+        machines: targets.map((item) => item.machine.id),
       }
     },
   })

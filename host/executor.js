@@ -164,6 +164,7 @@ export async function createSshExecutor(options) {
   function exec(command, execOptions = {}) {
     const timeoutMs = execOptions.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS
     const signal = execOptions.signal
+    const onLine = execOptions.onLine
     return new Promise((resolve, reject) => {
       let settled = false
       const finish = (fn, value) => {
@@ -192,17 +193,40 @@ export async function createSshExecutor(options) {
         let stdout = ''
         let stderr = ''
         let truncated = false
+        // 行缓冲：长任务（docker pull、权重下载）要靠逐行回调报进度。
+        let pending = ''
+        const emitLines = (text, final) => {
+          if (typeof onLine !== 'function') return
+          pending += text
+          const parts = pending.split('\n')
+          if (!final) pending = parts.pop() ?? ''
+          else pending = ''
+          for (const part of parts) {
+            const line = part.trimEnd()
+            if (line.length > 0) {
+              try {
+                onLine(line)
+              } catch {
+                // 进度回调出错不能影响命令本身。
+              }
+            }
+          }
+        }
         channel.on('data', (chunk) => {
-          const capped = capText(stdout + chunk.toString('utf8'))
+          const text = chunk.toString('utf8')
+          emitLines(text, false)
+          const capped = capText(stdout + text)
           stdout = capped.text
           truncated ||= capped.truncated
         })
         channel.stderr.on('data', (chunk) => {
-          const capped = capText(stderr + chunk.toString('utf8'))
+          const text = chunk.toString('utf8')
+          const capped = capText(stderr + text)
           stderr = capped.text
           truncated ||= capped.truncated
         })
         channel.once('close', (code) => {
+          emitLines('', true)
           finish(resolve, { ...normalizeResult({ code, stdout, stderr }), truncated })
         })
         channel.once('error', (streamError) => {

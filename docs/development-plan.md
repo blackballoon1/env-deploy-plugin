@@ -46,6 +46,12 @@ M0 已验证（2026-11-30）：
   - `tools/fake-ssh.mjs` 用 `ssh2` 的 Server 在本机监听一个端口，按命令回放"健康 A3 机器"的输出；它验证的是**真实 SSH 链路**（协商、密码认证、通道、超时），不是假执行器；
   - 对它登记机器 → `machine_probe` → 五项全 ✅（`openEuler 22.03`、`16 个设备 + 驱动 25.0.rc2`、`Docker 24.0.7 + Ascend 运行时`、`/data/models 剩余 2.7 TB`、`两个源可达`）→ drop 清理；
   - 局限要写清：回放输出是我按经验写的近似格式，**真实机型上的 `npu-smi` / `df` 形态仍需真机校准一次**。
+- **M1 `assets_prepare`（镜像）**（假 SSH 环境上跑通）：
+  - `assets_prepare` 立即返回 job id，进度与 per-machine 结果通过 `ctx.jobs` 呈现（`m-…: ✅ 镜像已拉取`）；
+  - 镜像 tag 用共享的三元规则推导（`0.30.0` + A3 → `quay.io/ascend/vllm-ascend:0.30.0-a3`）；
+  - 第二次调用走「镜像已存在，跳过」，并读回体积（`12.4GB`）；
+  - `required_gb` 会做磁盘余量门禁（`5 GB` 按 20% 余量判成「需要 6.0 GB」）；
+  - 途中发现并修掉 `job.append` **不会自动换行**的问题（输出会粘成一行），并给执行器加了逐行回调 `onLine`，长任务才有真正的进度。
 - **M3 `plan_render`**（真 DSH 里用真实块验证过）：
   - 渲染 = 原文 + 绑定，改动清单精确到行；空绑定时判「不可执行」并列出 5 个缺失占位符，全部绑定后判「可执行」且只剩 5 行改动；
   - 真机又抓出两个缺陷：① `execFile` 的 ENOENT 走 callback 不走 reject，导致"本机没有 bash"被误判成"语法错误"（现改为按 `error.code` 识别并标 skipped）；② "绝对路径"检查把 `PATH`/`PYTHONPATH` 也算进去，产生噪音（现只查 `MODEL_PATH`）。
@@ -72,7 +78,7 @@ M0 尚未验证：
 |---|---|---|---|---|
 | **S0** | 文档索引可行性 spike | `index.json` + 解析报告 | 用 fixture 跑两次结果一致；能标出硬件 tab、角色、推断文件名 | 2 天 |
 | **M0** | 骨架 + 状态 + 机器 + 安装链路 | bundle 可装、`machine` / `machine_probe` | 阶段 1–2；`ssh2` 装上且能连真机；远端四件套写入成功 | 4 天 |
-| **M1** | 资产准备 | `assets_prepare`（镜像 + 权重） | 阶段 3–4，杀进程后续传成功 | 4 天 |
+| **M1** | 资产准备 | `assets_prepare`（镜像 + 权重） | 🟡 镜像链路已在假 SSH 环境跑通（含跳过与磁盘预检）；权重命令已实现，未在真实下载器上验 | 4 天 |
 | **M2** | 文档检索 | 拉取 + 缓存 + `docs_search` / `docs_section` | ✅ 已在真实文档上验证（见「已验证」） | 4 天 |
 | **M3** | 方案与预检 | `plan_render` / `plan_preflight` | 🟡 `plan_render` 已完成并真机验证；`plan_preflight` 待做 | 4 天 |
 | **M4** | 启动与状态 | `deploy_start` / `deploy_status` / `deploy_stop` + L1 时间线 | 阶段 7–8，真机起服务；关掉 DSH 再打开能接管 | 5 天 |

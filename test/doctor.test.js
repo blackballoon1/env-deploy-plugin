@@ -16,7 +16,7 @@ function mount(presentServices = {}) {
 }
 
 test('声明必需依赖，缺失时不激活', () => {
-  assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials', 'webServer'])
+  assert.deepEqual(inject, ['tools', 'storageDomain', 'credentials', 'webServer', 'jobs'])
 })
 
 test('参数与输出 schema 是原始 JSON Schema 的 object 根', () => {

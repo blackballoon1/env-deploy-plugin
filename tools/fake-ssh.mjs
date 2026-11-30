@@ -78,12 +78,41 @@ const RESPONSES = [
 ]
 
 /**
- * 按命令回放输出。
+ * 按命令回放输出。镜像相关命令带一点状态：pull 过的镜像 inspect 会回 yes，
+ * 这样"已存在就跳过"这条分支也能被真实调用覆盖。
  * @param {string} command 客户端下发的命令。
+ * @param {{ images: Set<string> }} state 假环境状态。
  * @returns {{ stdout: string, stderr: string, code: number }}
  */
-function respond(command) {
+function respond(command, state) {
   const plain = String(command).trim()
+
+  if (/^docker image inspect /.test(plain)) {
+    const image = plain.match(/'([^']+)'/)?.[1] ?? ''
+    return { stdout: state.images.has(image) ? 'yes\n' : 'no\n', stderr: '', code: 0 }
+  }
+
+  if (/^docker pull /.test(plain)) {
+    const image = plain.match(/'([^']+)'/)?.[1] ?? plain.split(/\s+/).pop()
+    state.images.add(image)
+    return {
+      stdout: [
+        `${image}: Pulling from ascend/vllm-ascend`,
+        'a1b2c3d4e5f6: Pulling fs layer',
+        'a1b2c3d4e5f6: Downloading 45%',
+        'b2c3d4e5f6a1: Pulling fs layer',
+        'a1b2c3d4e5f6: Download complete',
+        'Status: Downloaded newer image',
+        '',
+      ].join('\n'),
+      stderr: '',
+      code: 0,
+    }
+  }
+
+  if (/docker images --format/.test(plain)) return { stdout: '12.4GB\n', stderr: '', code: 0 }
+  if (/du -sb/.test(plain)) return { stdout: '132456789012\n', stderr: '', code: 0 }
+
   for (const entry of RESPONSES) {
     if (entry.match.test(plain)) return { stdout: entry.stdout, stderr: '', code: 0 }
   }
@@ -92,6 +121,7 @@ function respond(command) {
 }
 
 const { port, user, password } = parseArgs()
+const state = { images: new Set() }
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const hostKey = privateKey.export({ type: 'pkcs1', format: 'pem' })
 
@@ -109,7 +139,7 @@ const server = new Server({ hostKeys: [hostKey] }, (client) => {
       const session = accept()
       session.on('exec', (acceptExec, _rejectExec, info) => {
         const stream = acceptExec()
-        const result = respond(info.command)
+        const result = respond(info.command, state)
         if (result.stdout.length > 0) stream.write(result.stdout)
         if (result.stderr.length > 0) stream.stderr.write(result.stderr)
         stream.exit(result.code)
