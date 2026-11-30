@@ -20,11 +20,18 @@ M0 已完成的部分（2026-11-30，首次提交 `M0: bundle skeleton, self-che
 - `winch_doctor` 已注册，出现在 `Tool.listTools` 中，参数 schema（手写原始 JSON Schema）被接受
 - 仓库已 `git init`（`main` 分支），首个提交含全部设计与骨架
 
+M0 已验证（2026-11-30）：
+
+- **逻辑层**：`test/doctor.test.js` 用假 ctx 直接跑 `apply()`，6 条断言全过（定义形状、依赖探测、渲染输出）。
+- **集成层**：在真实会话里调用 `winch_doctor` 成功，返回值通过 schema 校验，`storageDomain` / `credentials` / `jobs` / `skills` / `subprocess` **五个服务全部就位**，bundle 路径正确解析到本仓库。
+
 M0 尚未验证：
 
 - Plugins 页的标题/图标/详情渲染（需人工确认一次）
-- `winch_doctor` 的实际调用输出（`storageDomain`/`credentials`/`jobs`/`skills` 是否齐全）
 - 改完 `index.js` 后的开发循环：是 HMR 自动重载，还是必须重启 DSH 才能加载新的 JS 模块
+- 替换已安装包（`version` 变更后重装）的行为
+
+验证方法见 [README 的「验证」一节](../README.md)。
 
 ## 1. 规模与节奏
 
