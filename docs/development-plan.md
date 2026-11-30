@@ -4,6 +4,28 @@
 > 代码位置：本仓库根目录（可与文档同仓），后续可整体抽成独立仓库。
 > 规模已按 [design-review.md](design-review.md) 的结论收敛（卡片降级为 L0 + 2 个 L1，索引可降级）。
 
+## 0. 当前进展
+
+| 里程碑 | 状态 | 说明 |
+|---|---|---|
+| S0 | ⬜ 未开始 | 等待 `GLM5.2.md`（v0.30.0）样本，没有样本不开工 |
+| M0 | 🟡 进行中 | 骨架可装可激活；状态域、执行器、机器工具尚未实现 |
+| M1–M6 | ⬜ 未开始 | |
+
+M0 已完成的部分（2026-11-30，首次提交 `M0: bundle skeleton, self-check tool, design docs`）：
+
+- `@local/winch` 0.1.0，**零 dependencies** 安装成功（`application: applied`、`enabled: true`、无 warnings，2.6 秒）
+- 新 bundle 经 HMR 即时激活，无需重启
+- 展示元数据齐全：`locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md`
+- `winch_doctor` 已注册，出现在 `Tool.listTools` 中，参数 schema（手写原始 JSON Schema）被接受
+- 仓库已 `git init`（`main` 分支），首个提交含全部设计与骨架
+
+M0 尚未验证：
+
+- Plugins 页的标题/图标/详情渲染（需人工确认一次）
+- `winch_doctor` 的实际调用输出（`storageDomain`/`credentials`/`jobs`/`skills` 是否齐全）
+- 改完 `index.js` 后的开发循环：是 HMR 自动重载，还是必须重启 DSH 才能加载新的 JS 模块
+
 ## 1. 规模与节奏
 
 单人 **4–5 周（20–26 人日）**；两人并行约 3 周。
@@ -97,9 +119,10 @@ M0 ──▶ M1 ─────────┘
 
 ## 9. 第一周具体任务
 
-1. 建骨架：`package.json` + `cordis.patch.yml` + `index.js` + `locale/{en,zh}.json` + `icon.svg` + `docs/DETAIL.md`，装进 profile 能出现在插件列表且显示正确。
-2. 验证 `ssh2` 安装链路（含 `pendingBuilds` 批准），写一个最小 `exec` 冒烟。
-3. `host/state.js`：`storageDomain` 域 v1（machines / deployments / assets）。
-4. `host/executor.js` 接口 + `fake-executor.js`，先让编排逻辑可测。
-5. `machine` / `machine_probe` 两个工具 + 真机一次冒烟。
-6. 并行启动 S0：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。
+按**外部依赖从少到多**排，每一步只新引入一个未知；原来的 1/3/4 项其实是同一块地，合并为一步。
+
+1. ✅ **零依赖骨架**（2026-11-30 完成）：`package.json` + `cordis.patch.yml` + `index.js` + `locale/{en,zh}.json` + `icon.svg` + `docs/DETAIL.md`，装进 profile 后能激活、能出现在插件列表、`winch_doctor` 能被模型看见。
+2. ⬜ **状态层**：加 `zod` 依赖，`host/state.js` 定义 `storageDomain` 域 v1（machines / deployments / assets），并实现 `machine` 工具（add / list / drop，密码与私钥走 `credentials`）。验收：登记的机器在新会话里仍然存在。
+3. ⬜ **执行器缝**：`host/executor.js` 接口 + `fake-executor.js`，先把编排逻辑做成可单测的。
+4. ⬜ **接真机**：加 `ssh2` 依赖（注意 `pendingBuilds` 需要批准），实现 `machine_probe`，一台机器冒烟。这一步需要用户提供一台可连的机器。
+5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。
