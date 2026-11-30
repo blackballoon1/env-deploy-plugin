@@ -45,9 +45,10 @@
 
 ### 3.1 状态存储
 
-用 `ctx.storageDomain`，域 `winch`、`version: 1`，表 `machines` / `deployments` / `assets`。
-落盘位置由 DSH 决定（`<harness home>/storages`），插件不自造状态目录。
+用 `ctx.storageDomain`，域 `winch`、`version: 1`。目前只有 `machines` 一张表；`deployments` / `assets` 等需要时再加，加之前先确认同一 `version` 下旧数据仍可读，否则递增版本并配 `compatibleVersions`。
+落盘位置由 DSH 决定（`<harness home>/storages/winch.json`），插件不自造状态目录。
 
+- **不引入 zod**。`storageDomain` 只在 open 时调 `valueSchema.parse(raw)`，因此 `host/schema.js` 自带一个只实现 `parse` / `safeParse` 的校验器就够；这也是**必须**的——插件以 junction 链接进 profile，模块解析走真实路径，`import 'zod'` 在那里解析不到。
 - 无迁移 runner：新字段一律声明为 optional，`version` 递增时配 `compatibleVersions`。
 - 本地状态是**缓存与索引**，不是真源（见 §7）。
 

@@ -9,7 +9,7 @@
 | 里程碑 | 状态 | 说明 |
 |---|---|---|
 | S0 | ⬜ 未开始 | 等待 `GLM5.2.md`（v0.30.0）样本，没有样本不开工 |
-| M0 | 🟡 进行中 | 骨架可装可激活；状态域、执行器、机器工具尚未实现 |
+| M0 | 🟡 进行中 | 骨架 + 状态层 + 机器登记已完成；执行器缝与体检未实现 |
 | M1–M6 | ⬜ 未开始 | |
 
 M0 已完成的部分（2026-11-30，首次提交 `M0: bundle skeleton, self-check tool, design docs`）：
@@ -25,6 +25,11 @@ M0 已验证（2026-11-30）：
 - **逻辑层**：`test/doctor.test.js` 用假 ctx 直接跑 `apply()`，6 条断言全过（定义形状、依赖探测、渲染输出）。
 - **集成层**：在真实会话里调用 `winch_doctor` 成功，返回值通过 schema 校验，`storageDomain` / `credentials` / `jobs` / `skills` / `subprocess` **五个服务全部就位**，bundle 路径正确解析到本仓库。
 - **开发循环**（探针法实测）：只改文件**不生效**；`remove_bundle` + `install_bundle` 后**立即生效**，不需要重启 DSH；同版本重复安装被拒。验证必须在**新会话**里做——当前会话的工具清单在请求组装时已固定。因此每次迭代约 2–3 秒（卸载 + 安装），不是分钟级，可以放心小步提交。
+- **状态层与 `machine`**（真 DSH 里 add → list → drop 全通）：
+  - 机器清单落 `~/.dsh/storages/winch.json`，凭据落 `~/.dsh/.credentials.yaml` 的 `winch/<id>` 记录；
+  - 域记录里**没有任何密钥字段**（只有 `authMethod` 标签），工具返回值同样不含；
+  - 重复登记是覆盖而不是新增，并保留首次的 `addedAt`；
+  - `drop` 同时清掉记录与凭据，重复 drop 幂等。
 
 M0 尚未验证：
 
@@ -129,7 +134,7 @@ M0 ──▶ M1 ─────────┘
 按**外部依赖从少到多**排，每一步只新引入一个未知；原来的 1/3/4 项其实是同一块地，合并为一步。
 
 1. ✅ **零依赖骨架**（2026-11-30 完成）：`package.json` + `cordis.patch.yml` + `index.js` + `locale/{en,zh}.json` + `icon.svg` + `docs/DETAIL.md`，装进 profile 后能激活、能出现在插件列表、`winch_doctor` 能被模型看见。
-2. ⬜ **状态层**：加 `zod` 依赖，`host/state.js` 定义 `storageDomain` 域 v1（machines / deployments / assets），并实现 `machine` 工具（add / list / drop，密码与私钥走 `credentials`）。验收：登记的机器在新会话里仍然存在。
+2. ✅ **状态层**（已完成，且**没有引入 zod**——见 [design-review.md](design-review.md) 第 4 条发现）：`host/state.js` 定义 `storageDomain` 域 v1（当前只有 `machines` 一张表），`machine` 工具支持 add / list / drop，密码与私钥走 `credentials`。验收：登记的机器在新会话里仍然存在。
 3. ⬜ **执行器缝**：`host/executor.js` 接口 + `fake-executor.js`，先把编排逻辑做成可单测的。
 4. ⬜ **接真机**：加 `ssh2` 依赖（注意 `pendingBuilds` 需要批准），实现 `machine_probe`，一台机器冒烟。这一步需要用户提供一台可连的机器。
 5. ⬜ **S0 spike**：拿 `GLM5.2.md` 做解析器，产出第一批 `index.json`。这一步需要用户提供文档样本，可与 2–4 并行。

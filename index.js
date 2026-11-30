@@ -15,7 +15,7 @@ import { createState, dropSecret, saveSecret } from './host/state.js'
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.1.0'
+const VERSION = '0.2.0'
 
 /** 后续里程碑依赖的服务；`machine` 需要前两个在激活时就位。 */
 export const inject = ['tools', 'storageDomain', 'credentials']

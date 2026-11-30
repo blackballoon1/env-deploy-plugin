@@ -75,6 +75,7 @@
 1. **纯 JS 插件必须直接写原始 JSON Schema**。`parameters` 与 `output.schema` 在 `ToolDefinition` 里已是编译后的 JSON Schema；作者 DSL（每属性 `required: true`）只在 `defineTool()` 内被编译，而 bundle 无法从 profile 解析 `@deepseek-ai/dsh-tools`。所以骨架里手写了 `{type:'object', properties, required:[…]}`。
 2. **`install_bundle` 会顺带收敛 profile 依赖**（本次输出 `Packages: -13`），属 pnpm 正常剪枝，但说明每次安装都会改动共享 profile；多人/多插件环境下需要在安装后复核其他插件仍可用。
 3. **开发循环用"卸载 + 重装"，不是热更新**。探针法实测：改 `index.js` 后不重装，运行中的插件仍是旧代码（输出里没有新加的标记）；`remove_bundle` + `install_bundle` 后立即生效，无需重启 DSH；同版本重复安装报 `already-installed`。另外**当前会话看不到新注册的工具**——工具清单在请求组装时固定，验证必须开新会话（或让 agent 派子 agent）。这条对 4–5 周的迭代节奏影响很大：一次循环 2–3 秒，不需要为"少重装"做任何设计妥协。
+4. **不能依赖 zod，尽管 `storageDomain` 的 spec 要求 ZodType**。两个事实叠加：`storageDomain` 只在 open 时调 `valueSchema.parse(raw)`（`dsh-storage-domain/src/index.ts:126`）；而本插件的 realpath 在 workspace，`require.resolve('zod')` 从那里 `MODULE_NOT_FOUND`（profile 里有 zod 4.6.7，但 pnpm 装在 profile 的 `node_modules`，与链接目录的解析路径不同）。因此 `host/schema.js` 自带一个只实现 `parse` / `safeParse` 的校验器：**零依赖成立，也不依赖解析路径的运气**。真 DSH 里 add → list → drop 已验证。
 
 ## 6. 仍未核实（开工前/开工中补）
 
