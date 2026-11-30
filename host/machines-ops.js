@@ -56,5 +56,17 @@ export function createMachineOps(ctx, state) {
     return { existed, id }
   }
 
-  return { list, add, drop }
+  /**
+   * 读一台机器的公开信息。
+   * @param {string} rawId 机器 id。
+   * @returns {Promise<object | undefined>} 不存在时返回 undefined。
+   */
+  async function get(rawId) {
+    const id = normalizeId(rawId)
+    const table = await state.table()
+    const record = table.get(id)
+    return record === undefined ? undefined : toPublic(record)
+  }
+
+  return { list, get, add, drop }
 }

@@ -10,15 +10,17 @@
  */
 
 import { readBody, createMachinesApi } from './host/api.js'
+import { createSshExecutor } from './host/executor.js'
 import { renderTable } from './host/machines.js'
 import { createMachineOps } from './host/machines-ops.js'
-import { createState } from './host/state.js'
+import { renderFindings, runProbe, summarize } from './host/probe.js'
+import { createState, readSecret } from './host/state.js'
 
 /** 插件标识，与 package.json 的 name 保持一致。 */
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.3.0'
+const VERSION = '0.4.0'
 
 /** 设置页 UI 使用的同源路由。 */
 export const API_PATH = '/winch/api/machines'
@@ -83,6 +85,32 @@ const MACHINE_OUTPUT = {
     machines: { type: 'array', items: MACHINE_VIEW },
   },
   required: ['action', 'message'],
+}
+
+/** 体检结论的对外形状。 */
+const PROBE_OUTPUT = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    id: { type: 'string' },
+    target: { type: 'string' },
+    verdict: { type: 'string' },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          id: { type: 'string' },
+          label: { type: 'string' },
+          status: { type: 'string' },
+          detail: { type: 'string' },
+        },
+        required: ['id', 'label', 'status', 'detail'],
+      },
+    },
+  },
+  required: ['id', 'target', 'verdict', 'findings'],
 }
 
 /** 自检结果渲染成模型可见的 Markdown 表。 */
@@ -223,6 +251,64 @@ export function apply(ctx) {
         }
       }
       throw new Error(`不支持的 action: ${String(args.action)}`)
+    },
+  })
+
+  ctx.tools.register({
+    name: 'machine_probe',
+    description:
+      '对一个已登记的机器做环境体检：系统内核、NPU 可见性、Docker 与 Ascend 运行时、存储路径可写性与剩余空间、出网。红项（❌）表示不能继续部署。只读，不修改目标机器。',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: { type: 'string', description: '机器 id，先用 machine list 查。' },
+        storage_path: {
+          type: 'string',
+          description: '要检查的权重存储路径，默认 /。共享盘模式下应是挂载后的路径。',
+        },
+        min_avail_gb: {
+          type: 'number',
+          description: '剩余空间下限（GB），低于它判红项。默认 100。',
+        },
+      },
+      required: ['id'],
+    },
+    output: {
+      schema: PROBE_OUTPUT,
+      render: (_args, value) => [{ type: 'text', text: renderFindings(value.target, value.findings) }],
+    },
+    async execute(args) {
+      if (args.id === undefined) throw new Error('需要 id')
+      const machine = await ops.get(args.id)
+      if (machine === undefined) {
+        throw new Error(`没有 id 为 ${args.id} 的机器，先用 machine list 看清单`)
+      }
+      const secret = await readSecret(ctx, machine.id)
+      if (secret === undefined) {
+        throw new Error(`${machine.id} 没有可用凭据，请用 machine add 重新登记一次`)
+      }
+
+      const executor = await createSshExecutor({
+        host: machine.host,
+        port: machine.port,
+        user: machine.user,
+        auth: secret,
+      })
+      try {
+        const findings = await runProbe(executor, {
+          storagePath: args.storage_path,
+          minAvailGb: args.min_avail_gb,
+        })
+        return {
+          id: machine.id,
+          target: `${machine.user}@${machine.host}:${machine.port}`,
+          verdict: summarize(findings).verdict,
+          findings,
+        }
+      } finally {
+        await executor.dispose().catch(() => {})
+      }
     },
   })
 
