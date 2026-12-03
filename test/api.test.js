@@ -163,7 +163,9 @@ test('插件把路由注册在固定路径上，且是精确匹配', () => {
   })
   apply(ctx)
 
-  assert.equal(routes.length, 1)
+  assert.equal(routes.length, 2)
+  assert.equal(routes[1].kind, 'exact')
+  assert.equal(routes[1].path, '/winch/api/deployment')
   assert.equal(routes[0].kind, 'exact')
   assert.equal(routes[0].path, API_PATH)
   assert.equal(typeof routes[0].handler, 'function')

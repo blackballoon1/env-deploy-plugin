@@ -2,7 +2,7 @@
  * Winch 的浏览器半：右侧栏「部署概览」面板 + 设置页「部署机器」。
  *
  * 视觉层是一张组件内样式表，颜色全走 `--dsw-alias-*`，跟随深浅色。
- * 数据来自 Host 同源路由 `/winch/api/machines`（含最近一次体检摘要）。
+ * 部署按当前页签所属会话读取；机器清单包含最近一次体检摘要。
  */
 
 window.__ModuleLoader__.load({
@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
 .winch-input:focus { outline:none; border-color:var(--dsw-alias-brand-primary); }
 .winch-input::placeholder { color:var(--dsw-alias-state-idle-primary); }
 .winch-row { display:flex; gap:8px; }
-.winch-primary { font:inherit; font-size:12.5px; padding:7px 12px; border:0; border-radius:6px; cursor:pointer; background:var(--dsw-alias-brand-primary); color:#fff; transition:opacity .12s; }
+.winch-primary { font:inherit; font-size:12.5px; padding:7px 12px; border:0; border-radius:6px; cursor:pointer; background:var(--dsw-alias-brand-primary); color:var(--dsw-alias-bg-base); transition:opacity .12s; }
 .winch-primary:hover { opacity:.9; }
 .winch-primary:disabled { opacity:.55; cursor:default; }
 .winch-error { margin:0 14px 8px; padding:8px 10px; border-radius:8px; font-size:11.5px; line-height:1.5; color:var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); border-left:2px solid var(--dsw-alias-state-error-primary); }
@@ -75,68 +75,20 @@ window.__ModuleLoader__.load({
 .winch-dash-head { padding:14px 16px 11px; display:flex; align-items:center; gap:9px; }
 .winch-dash-title { font-size:14px; font-weight:600; margin:0; }
 .winch-status { border-radius:999px; padding:4px 9px; display:inline-flex; align-items:center; gap:6px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font-size:11px; }
-.winch-status-dot { width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-state-warn-primary); }
-.winch-status-running .winch-status-dot { background:var(--dsw-alias-state-success-primary); }
-.winch-status-failed .winch-status-dot { background:var(--dsw-alias-state-error-primary); }
 .winch-dash-scroll { overflow:auto; min-height:0; flex:1; padding:0 14px 14px; display:flex; flex-direction:column; gap:8px; }
-.winch-deploy-id { flex:none; padding:11px 12px; border-radius:10px; background:var(--dsw-alias-bg-layer-1); display:flex; flex-direction:column; gap:3px; }
-.winch-deploy-name { font-size:15px; font-weight:600; line-height:1.4; }
-.winch-deploy-meta { margin-top:4px; color:var(--dsw-alias-label-secondary); font-size:11px; }
-.winch-path { margin-top:7px; color:var(--dsw-alias-label-secondary); font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .winch-section { flex:none; padding:10px 12px; border-radius:10px; background:var(--dsw-alias-bg-layer-1); display:flex; flex-direction:column; gap:7px; }
 .winch-section-title { margin:0; color:var(--dsw-alias-label-secondary); font-size:10px; font-weight:600; letter-spacing:.07em; text-transform:uppercase; }
-.winch-phase-track { display:flex; gap:3px; }
-.winch-phase-cell { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
-.winch-phase-step { height:4px; border-radius:4px; background:var(--dsw-alias-bg-layer-2); }
-.winch-phase-done { background:var(--dsw-alias-state-success-primary); }
-.winch-phase-current { background:var(--dsw-alias-brand-primary); }
-.winch-phase-failed { background:var(--dsw-alias-state-error-primary); }
-.winch-phase-label { font-size:9px; line-height:1; text-align:center; color:var(--dsw-alias-label-secondary); }
-.winch-phase-label-current { color:var(--dsw-alias-brand-primary); font-weight:600; }
-.winch-phase-label-todo { color:var(--dsw-alias-state-idle-primary); }
-.winch-phase-caption { display:flex; justify-content:space-between; color:var(--dsw-alias-label-secondary); font-size:10.5px; }
-.winch-phase-caption strong { color:var(--dsw-alias-label-primary); font-weight:500; }
-.winch-service { padding:8px 10px; border-radius:7px; background:var(--dsw-alias-bg-base); }
-.winch-service-url { font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace; overflow-wrap:anywhere; }
-.winch-service-meta { margin-top:6px; display:flex; align-items:center; gap:6px; color:var(--dsw-alias-label-secondary); font-size:10.5px; }
-.winch-node { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.winch-node:last-child { border-bottom:0; }
-.winch-node-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--dsw-alias-state-warn-primary); }
-.winch-node-ok { background:var(--dsw-alias-state-success-primary); }
-.winch-node-failed { background:var(--dsw-alias-state-error-primary); }
-.winch-node-role { min-width:22px; font-size:10px; font-weight:600; color:var(--dsw-alias-label-secondary); }
-.winch-node-host { font:11px ui-monospace,SFMono-Regular,Menlo,monospace; }
-.winch-node-state { margin-left:auto; color:var(--dsw-alias-label-secondary); font-size:10.5px; text-align:right; }
-.winch-alert { flex:none; padding:10px 12px; border-left:2px solid var(--dsw-alias-state-error-primary); background:var(--dsw-alias-bg-layer-1); border-radius:10px; display:flex; flex-direction:column; gap:3px; }
-.winch-alert-title { color:var(--dsw-alias-state-error-primary); font-weight:600; }
-.winch-alert-line { color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.55; }
-.winch-gateline { color:var(--dsw-alias-label-secondary); font-size:10.5px; line-height:1.6; }
-.winch-gateline strong { color:var(--dsw-alias-state-success-primary); font-weight:500; margin-right:4px; }
-.winch-activity { display:flex; gap:9px; padding:6px 0; color:var(--dsw-alias-label-secondary); font-size:10.5px; }
-.winch-activity-time { flex:none; font:10px ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--dsw-alias-state-idle-primary); }
-.winch-next { flex:none; padding:10px 12px; background:var(--dsw-alias-bg-layer-1); border-radius:10px; line-height:1.55; }
-.winch-next-label { display:block; color:var(--dsw-alias-label-secondary); font-size:10px; margin-bottom:3px; }
-.winch-empty-fleet { flex:none; padding:10px 12px; border-radius:10px; background:var(--dsw-alias-bg-layer-1); display:flex; flex-direction:column; gap:2px; }
-.winch-empty-machine { padding:9px 0; border-bottom:1px solid var(--dsw-alias-border-l1); }
-.winch-empty-machine:last-child { border:0; }
-.winch-empty-facts { margin-top:5px; color:var(--dsw-alias-label-secondary); font-size:10px; }
-.winch-demo-note { margin-top:2px; color:var(--dsw-alias-state-idle-primary); font-size:10px; text-align:center; }
-.winch-demo-bar { display:flex; align-items:center; gap:7px; padding:0 16px 10px; }
-.winch-demo-tag { flex:none; font-size:10px; color:var(--dsw-alias-state-idle-primary); }
-.winch-seg { display:flex; gap:2px; }
-.winch-seg-btn { font:inherit; font-size:10.5px; line-height:1; padding:4px 8px; border:0; border-radius:6px; cursor:pointer; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); transition:background .12s,color .12s; }
-.winch-seg-btn:hover { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); }
-.winch-seg-btn-on { background:var(--dsw-alias-brand-primary); color:#fff; }
-.winch-seg-btn-on:hover { background:var(--dsw-alias-brand-primary); color:#fff; }
+.winch-summary { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; line-height:1.5; }
+.winch-json { overflow:auto; margin:0; padding:8px; background:var(--dsw-alias-bg-base); border-radius:6px; font-size:11px; }
 `
 
     const EMPTY_FORM = { host: '', user: 'root', port: '22', password: '', label: '' }
 
-    async function call(payload) {
-      const response = await fetch(API, payload === undefined
-        ? { headers: { accept: 'application/json' } }
+    async function call(payload, url = API, signal) {
+      const response = await fetch(url, payload === undefined
+        ? { signal, cache: 'no-store', headers: { accept: 'application/json' } }
         : {
-            method: 'POST',
+            method: 'POST', signal,
             headers: { 'content-type': 'application/json', accept: 'application/json' },
             body: JSON.stringify(payload),
           })
@@ -156,16 +108,17 @@ window.__ModuleLoader__.load({
     }
 
     function useMachines() {
-      const [machines, setMachines] = useState([])
+      const [machines, setMachines] = useState(null)
       const [error, setError] = useState('')
       const [busy, setBusy] = useState(false)
 
       const reload = useCallback(async () => {
         try {
           const data = await call()
-          setMachines(data.machines ?? [])
+          setMachines(parseMachines(data))
           setError('')
         } catch (failure) {
+          setMachines(null)
           setError(String(failure.message ?? failure))
         }
       }, [])
@@ -191,141 +144,131 @@ window.__ModuleLoader__.load({
 
     const stylesheet = () => h('style', { key: 'winch-css' }, CSS)
 
-    // ---------- 右侧栏：部署概览（mock 演示数据） ----------
-
-    const DEMO = {
-      deploying: {
-        label: '进行中', kind: 'deploying', model: 'GLM-5.3', topology: '1P1D',
-        machineCount: '2 台 A3', image: 'v0.30.0-a3', path: '/data/models/GLM-5.3-w8a8c8',
-        phase: 5, elapsed: '启动中 · 6 分 20 秒',
-        nodes: [
-          { role: 'P0', host: '10.0.0.5', state: '引擎就绪 · 12 分钟', kind: 'ok' },
-          { role: 'D0', host: '10.0.0.6', state: '加载权重 · 68%', kind: 'busy' },
-        ],
-        gates: ['镜像就绪', '权重 145 GB', '预检 5/5'],
-        events: [['17:42', 'node0 引擎就绪'], ['17:31', '开始加载权重'], ['17:18', '预检通过，开始启动']],
-        next: '等待 node1 就绪后自动验收。',
-      },
-      running: {
-        label: '运行中', kind: 'running', model: 'GLM-5.3', topology: '1P1D',
-        machineCount: '2 台 A3', image: 'v0.30.0-a3', path: '/data/models/GLM-5.3-w8a8c8',
-        phase: 6, elapsed: '部署已完成', endpoint: 'http://10.0.0.5:8000',
-        nodes: [
-          { role: 'P0', host: '10.0.0.5', state: '服务健康 · 12 分钟', kind: 'ok' },
-          { role: 'D0', host: '10.0.0.6', state: '已就绪 · 11 分钟', kind: 'ok' },
-        ],
-        gates: ['镜像就绪', '权重 145 GB', '预检 5/5'],
-        events: [['17:54', '/v1/models 返回 200'], ['17:42', 'node1 引擎就绪'], ['17:31', '开始加载权重']],
-        next: '服务可访问。可在对话里说「还活着吗」进行巡检。',
-      },
-      failed: {
-        label: '失败', kind: 'failed', model: 'GLM-5.3', topology: '1P1D',
-        machineCount: '2 台 A3', image: 'v0.30.0-a3', path: '/data/models/GLM-5.3-w8a8c8',
-        phase: 5, elapsed: '启动 12 分钟后失败',
-        nodes: [
-          { role: 'P0', host: '10.0.0.5', state: '引擎就绪', kind: 'ok' },
-          { role: 'D0', host: '10.0.0.6', state: '引擎未就绪 · 已退出', kind: 'failed' },
-        ],
-        gates: ['镜像就绪', '权重 145 GB', '预检 5/5'],
-        events: [['17:52', 'node1 进程退出，退出码 1'], ['17:51', 'HCCL init timeout'], ['17:42', 'node0 引擎就绪']],
-        failure: ['判断：两节点启动间隔过长，HCCL 建链超时（高置信度）', '证据：node1 比 node0 晚起 3 分 40 秒', '建议：同时重试两节点；若仍失败，检查数据网卡'],
-        next: '建议在对话里说「重试」，确认后同时拉起两节点。',
-      },
-      empty: {
-        label: '未部署', kind: 'empty', machines: [
-          { host: '10.0.0.5', name: 'A3 节点 1', health: '正常', facts: 'openEuler 22.03 · 16 NPU · 剩余 2.7 TB' },
-          { host: '10.0.0.6', name: 'A3 节点 2', health: '注意', facts: 'openEuler 22.03 · 16 NPU · 剩余 1.1 TB' },
-        ],
-      },
+    const phaseLabels = {
+      awaiting_confirmation: '待确认方案', confirmed: '方案已确认', cancelled: '方案已放弃',
+      assets_waiting: '等待下一项资产任务', assets_running: '正在准备资产', assets_failed: '资产准备失败', assets_ready: '资产已就绪',
+      preflight_running: '正在预检', preflight_failed: '预检未通过', preflight_passed: '预检已通过',
     }
-    const DEMO_STATES = ['deploying', 'running', 'failed', 'empty']
-    const PHASE_NAMES = ['登记', '体检', '资产', '方案', '预检', '启动', '就绪']
+    const taskLabels = { image: '镜像', weights: '权重' }
+    const statusLabels = { pending: '未开始', running: '进行中', completed: '已完成', failed: '失败', killed: '已终止' }
+    const findingLabels = { ok: '通过', warn: '注意', fail: '未通过' }
+    const timestamp = (at) => at != null && Number.isFinite(new Date(at).getTime()) ? new Date(at).toLocaleString() : '时间未知'
+    function parseDeployment(data) {
+      const plan = data?.deployment
+      if (plan === null) return null
+      if (!plan || typeof plan.id !== 'string' || !plan.id || typeof plan.phase !== 'string' ||
+          typeof plan.summary !== 'string' || !Array.isArray(plan.assets) || !Array.isArray(plan.changes) ||
+          !plan.changes.every(text => typeof text === 'string') || !Array.isArray(plan.events)) throw new Error('部署接口返回了不完整的方案')
+      return plan
+    }
+    function parseMachines(data) {
+      if (!Array.isArray(data?.machines)) throw new Error('机器接口返回的数据无效')
+      return data.machines
+    }
 
-    function DeploymentPanel() {
-      const [state, setState] = useState('deploying')
-      const data = DEMO[state]
-      const steps = PHASE_NAMES.map((name, index) => {
-        const done = index < (data.phase ?? 0)
-        const current = index === (data.phase ?? -1)
-        const bar = done ? 'winch-phase-step winch-phase-done'
-          : current ? `winch-phase-step ${state === 'failed' ? 'winch-phase-failed' : 'winch-phase-current'}`
-            : 'winch-phase-step'
-        const label = done ? 'winch-phase-label'
-          : current ? 'winch-phase-label winch-phase-label-current'
-            : 'winch-phase-label winch-phase-label-todo'
-        return h('div', { key: name, className: 'winch-phase-cell' },
-          h('span', { className: bar }),
-          h('span', { className: label, 'aria-current': current ? 'step' : undefined }, name))
-      })
+    // The same scoped URL and decision payload are used by reads and user actions.
+    function deploymentUrl(id) {
+      return typeof id === 'string' && id.trim() ? '/winch/api/deployment?sessionId=' + encodeURIComponent(id) : null
+    }
+    function decisionRequest(sessionId, plan, action) {
+      const url = deploymentUrl(sessionId)
+      if (!url || !plan?.id || plan.phase !== 'awaiting_confirmation' || !['confirm', 'cancel'].includes(action)) return null
+      return { url, payload: { action, id: plan.id, sessionId } }
+    }
+    // Panel instances are keyed by session; closing/hiding a tab aborts reads and stops polling.
+    function useSnapshot(url, parse, revision) {
+      const [state, setState] = useState({ loading: true })
+      const generation = useRef(0)
+      useEffect(() => {
+        const controller = new AbortController()
+        let timer
+        async function poll() {
+          const start = generation.current
+          try {
+            const value = parse(await call(undefined, url, controller.signal))
+            if (!controller.signal.aborted && start === generation.current) setState({ value })
+          } catch (error) {
+            if (!controller.signal.aborted && start === generation.current) setState({ error: String(error.message ?? error) })
+          } finally {
+            if (!controller.signal.aborted) timer = setTimeout(poll, 4000)
+          }
+        }
+        void poll()
+        return () => { controller.abort(); clearTimeout(timer) }
+      }, [url, parse, revision])
+      return { ...state, accept(value) { generation.current++; setState({ value }) } }
+    }
 
-      const statusCls = data.kind === 'running' ? ' winch-status-running' : data.kind === 'failed' ? ' winch-status-failed' : ''
+    function DeploymentPanel({ sessionId, useTabInfo }) {
+      const info = useTabInfo?.()
+      // sidebar.right.pane.tab is session-scoped: sessionId is a standard slot prop,
+      // not a tab navigation parameter or the currently selected global Session.
+      if (!info?.tab || !deploymentUrl(sessionId)) {
+        return h('p', { role: 'status' }, '无法识别此页签所属会话，未读取部署或发送操作。')
+      }
+      if (!info.tab.visible) return null
+      return h(SessionOverview, { key: sessionId, sessionId })
+    }
 
-      return h('div', { className: 'winch-dash' },
-        stylesheet(),
-        h('div', { className: 'winch-dash-head' },
-          h('h3', { className: 'winch-dash-title' }, '部署概览'),
-          h('span', { className: `winch-status${statusCls}` },
-            h('i', { className: 'winch-status-dot', 'aria-hidden': 'true' }), data.label)),
-        h('div', { className: 'winch-demo-bar' },
-          h('span', { className: 'winch-demo-tag' }, '演示场景'),
-          h('div', { className: 'winch-seg' },
-            DEMO_STATES.map((id) => h('button', {
-              key: id, type: 'button', 'aria-pressed': state === id,
-              className: `winch-seg-btn${state === id ? ' winch-seg-btn-on' : ''}`,
-              onClick: () => setState(id),
-            }, DEMO[id].label)))),
+    function SessionOverview({ sessionId }) {
+      const url = deploymentUrl(sessionId)
+      const [revision, refresh] = useState(0)
+      const deployment = useSnapshot(url, parseDeployment, revision)
+      const machines = useSnapshot(API, parseMachines, revision)
+      const plan = deployment.value
+      const [actionError, setActionError] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [decidedId, setDecidedId] = useState(null)
+      const active = useRef(null)
+      useEffect(() => () => active.current?.abort(), [])
+      async function decide(action) {
+        const request = decisionRequest(sessionId, plan, action)
+        if (!request || active.current || decidedId === plan.id) return
+        const controller = new AbortController()
+        active.current = controller
+        setBusy(true)
+        setActionError('')
+        try {
+          const result = parseDeployment(await call(request.payload, request.url, controller.signal))
+          if (result?.id !== plan.id) throw new Error('返回的方案与当前方案不一致，请刷新')
+          if (!controller.signal.aborted) { deployment.accept(result); setDecidedId(plan.id) }
+        } catch (error) {
+          if (!controller.signal.aborted) setActionError(String(error.message ?? error))
+        } finally {
+          if (!controller.signal.aborted) { setBusy(false); refresh(n => n + 1) }
+          active.current = null
+        }
+      }
+      const section = (title, ...children) => h('section', { className: 'winch-section' }, h('h4', { className: 'winch-section-title' }, title), ...children)
+      const errorNote = (message) => h('div', { className: 'winch-error', role: 'alert' }, message)
+      return h('div', { className: 'winch-dash' }, stylesheet(),
+        h('header', { className: 'winch-dash-head' }, h('h3', { className: 'winch-dash-title' }, '部署概览'),
+          h('button', { type: 'button', className: 'winch-btn winch-tools', disabled: busy, onClick: () => refresh(n => n + 1) }, '刷新')),
         h('div', { className: 'winch-dash-scroll' },
-          state === 'empty'
-            ? h(React.Fragment, null,
-                h('div', { className: 'winch-deploy-id' },
-                  h('div', { className: 'winch-deploy-name' }, '还没有部署'),
-                  h('div', { className: 'winch-deploy-meta' }, '在对话里说「部署 GLM-5.3，1P1D，两台 A3」')),
-                h('div', { className: 'winch-empty-fleet' },
-                  h('div', { className: 'winch-section-title' }, '已登记机器'),
-                  data.machines.map((machine) => h('div', { key: machine.host, className: 'winch-empty-machine' },
-                    h('div', { className: 'winch-node' },
-                      h('i', { className: `winch-node-dot${machine.health === '正常' ? ' winch-node-ok' : ''}` }),
-                      h('span', { className: 'winch-node-host' }, machine.host),
-                      h('span', { className: 'winch-node-state' }, machine.name)),
-                    h('div', { className: 'winch-empty-facts' }, machine.facts)))))
-            : h(React.Fragment, null,
-                h('div', { className: 'winch-deploy-id' },
-                  h('div', { className: 'winch-deploy-name' }, `${data.model} · ${data.topology}`),
-                  h('div', { className: 'winch-deploy-meta' }, `${data.machineCount} · ${data.image}`),
-                  h('div', { className: 'winch-path', title: data.path }, data.path)),
-                data.failure ? h('div', { className: 'winch-alert' },
-                  h('div', { className: 'winch-alert-title' }, '启动失败 · 10.0.0.6'),
-                  data.failure.map((line) => h('div', { key: line, className: 'winch-alert-line' }, line))) : null,
-                h('div', { className: 'winch-section' },
-                  h('div', { className: 'winch-phase-track' }, steps),
-                  h('div', { className: 'winch-phase-caption' },
-                    h('strong', null, `第 ${data.phase + 1}/${PHASE_NAMES.length} 步`),
-                    h('span', null, data.elapsed))),
-                data.endpoint ? h('div', { className: 'winch-section' },
-                  h('div', { className: 'winch-section-title' }, '服务'),
-                  h('div', { className: 'winch-service' },
-                    h('div', { className: 'winch-service-url' }, data.endpoint),
-                    h('div', { className: 'winch-service-meta' },
-                      h('i', { className: 'winch-node-dot winch-node-ok' }), 'HTTP 200 · /v1/models')))
-                  : null,
-                h('div', { className: 'winch-section' },
-                  h('div', { className: 'winch-section-title' }, '节点'),
-                  data.nodes.map((node) => h('div', { key: node.host, className: 'winch-node' },
-                    h('i', { className: `winch-node-dot${node.kind === 'ok' ? ' winch-node-ok' : node.kind === 'failed' ? ' winch-node-failed' : ''}` }),
-                    h('span', { className: 'winch-node-role' }, node.role),
-                    h('span', { className: 'winch-node-host' }, node.host),
-                    h('span', { className: 'winch-node-state' }, node.state)))),
-                h('div', { className: 'winch-section' },
-                  h('div', { className: 'winch-section-title' }, '准备情况'),
-                  h('div', { className: 'winch-gateline' },
-                    h('strong', null, '✓'), data.gates.join(' · '))),
-                h('div', { className: 'winch-section' },
-                  h('div', { className: 'winch-section-title' }, '最近动态'),
-                  data.events.map(([time, text]) => h('div', { key: `${time}-${text}`, className: 'winch-activity' },
-                    h('span', { className: 'winch-activity-time' }, time), h('span', null, text)))),
-                h('div', { className: 'winch-next' },
-                  h('span', { className: 'winch-next-label' }, '下一步'), data.next)),
-          h('div', { className: 'winch-demo-note' }, '演示数据 · 未连接真实部署')))
+          deployment.loading ? section('本次部署', '正在读取本会话部署…') : deployment.error ? errorNote(`部署读取失败：${deployment.error}`) : !plan ? section('本次部署', '本会话尚未生成部署方案。请在当前对话中说明要部署的模型和机器。') : h(React.Fragment, null,
+            section('当前阶段', h('strong', null, phaseLabels[plan.phase] ?? plan.phase), `更新于 ${timestamp(plan.updatedAt)}`,
+              plan.phase === 'confirmed' ? '请回到当前对话，发送「继续部署」以开始准备资产。' : null),
+            section('部署方案', h('div', { className: 'winch-meta' }, `方案 ${plan.id}`, plan.model && ` · ${plan.model}`),
+              plan.source && h('div', { className: 'winch-meta' }, `方案来源：${plan.source}`),
+              plan.blockIds?.length > 0 && h('div', { className: 'winch-meta' }, `文档块：${plan.blockIds.join('、')}`),
+              h('p', { className: 'winch-summary' }, plan.summary),
+              h('strong', null, '改动清单'), plan.changes.length ? h('ul', null, plan.changes.map((text, i) => h('li', { key: i }, text))) : '没有列出的改动',
+              h('strong', null, '资产准备参数'), plan.assets.length ? h('pre', { className: 'winch-json' }, JSON.stringify(plan.assets, null, 2)) : '无需准备资产',
+              plan.phase === 'awaiting_confirmation' && decidedId !== plan.id ? h('div', { className: 'winch-row' },
+                h('button', { className: 'winch-primary', disabled: busy, onClick: () => decide('confirm') }, '确认此方案'),
+                h('button', { className: 'winch-btn', disabled: busy, onClick: () => decide('cancel') }, '放弃此方案')) : null),
+            plan.tasks?.length ? section('资产任务', plan.tasks.map((task, i) => h('div', { key: i },
+              h('strong', null, `${taskLabels[task.action] ?? task.action}：${statusLabels[task.status] ?? task.status}`),
+              task.results?.map((result, j) => h('div', { key: j }, `${result.machine} · ${result.ok ? '成功' : '失败'} · ${result.note}`))))) : null,
+            plan.preflight ? section('预检结果', h('strong', null, plan.preflight.verdict),
+              plan.preflight.findings?.map((finding, i) => h('div', { key: i },
+                `${finding.label} · ${findingLabels[finding.status] ?? finding.status}：${finding.detail}`))) : null,
+            section('最近动态', plan.events.length ? [...plan.events].reverse().map((event, i) => h('div', { key: i }, `${timestamp(event.at)} · ${event.text}`)) : '尚无阶段事件。')),
+          actionError && errorNote(`方案操作失败：${actionError}`),
+          section('已登记机器 · 最近体检', machines.loading ? '正在读取体检记录…' : machines.error ? errorNote(`体检读取失败：${machines.error}`) :
+            !machines.value.length ? '尚未登记机器。请先在设置的「部署机器」中登记目标机器。' : machines.value.map(machine => h('div', { key: machine.id },
+              h('strong', null, machine.label ? `${machine.label} · ${machine.host}` : machine.host),
+              h('div', null, machine.health ? `${timestamp(machine.health.at)} · ${machine.health.summary}` : '尚未体检，请在会话中执行机器体检。'))))))
     }
     function PanelTitle() {
       return h('span', null, '部署概览')
@@ -368,7 +311,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'winch-page' },
           h('div', { className: 'winch-page-hd' },
             h('h2', { className: 'winch-page-title' }, '部署目标机器'),
-            h('span', { className: 'winch-badge' }, `共 ${machines.length} 台`)),
+            machines && !error ? h('span', { className: 'winch-badge' }, `共 ${machines.length} 台`) : null),
           h('p', { className: 'winch-page-hint' },
             '机器清单与凭据保存在本机 profile，重启 DSH 不会丢失。密码与私钥只进凭据存储，不会显示在任何地方。'),
           error.length > 0 ? h('p', { className: 'winch-error', style: { margin: '0 0 12px' } }, error) : null,
@@ -389,7 +332,7 @@ window.__ModuleLoader__.load({
                   ? h('span', { className: 'winch-hint-mono' }, `自己先验一次：${note.hint}`)
                   : null),
 
-          machines.length === 0
+          machines === null ? (error ? null : h('div', { role: 'status' }, '正在读取机器清单…')) : machines.length === 0
             ? h('div', { className: 'winch-dashed' }, '还没有登记任何机器。')
             : h('table', { className: 'winch-table' },
                 h('thead', null, h('tr', null,
@@ -411,6 +354,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
+      deploymentContracts: { deploymentUrl, decisionRequest, parseDeployment, parseMachines, statusLabels },
       inject: ['slots'],
       apply(ctx) {
         ctx.slots.inject('settings.section', () => ctx.slots.register({
@@ -436,7 +380,7 @@ window.__ModuleLoader__.load({
                 id: 'deployment-overview',
                 order: 20,
                 title: () => '部署状态',
-                description: () => '查看当前部署进度、节点状态和服务健康',
+                description: () => '查看本会话的方案、部署阶段和机器最近体检',
               }],
             }))
 

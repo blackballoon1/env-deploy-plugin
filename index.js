@@ -27,6 +27,7 @@ import {
   parsePullProgress,
 } from './host/assets.js'
 import { readBody, createMachinesApi } from './host/api.js'
+import { ASSET_PARAMETERS, createDeployments, DEPLOYMENT_PATH, deploymentApi, sessionId } from './host/deployment.js'
 import { parseDocument } from './host/docs.js'
 import { extractBlockText, renderBlocks, searchSections, selectBlocks } from './host/docs-search.js'
 import { DocUnavailableError, KNOWN_DOCS, createDocSource, resolveDocFile } from './host/docs-source.js'
@@ -42,7 +43,7 @@ import { createState, readSecret, saveHealth } from './host/state.js'
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
-const VERSION = '0.8.0'
+const VERSION = '0.9.0'
 
 /** 部署引导 skill 的名字（kebab-case，与 actionCards 无关）。 */
 const SKILL_NAME = 'winch-deploy'
@@ -113,7 +114,7 @@ async function bashSyntaxRunner(code) {
 export const API_PATH = '/winch/api/machines'
 
 /** `machine` 与路由都依赖存储与凭据；资产准备需要 `jobs` 跑后台任务。 */
-export const inject = ['tools', 'storageDomain', 'credentials', 'webServer', 'jobs']
+export const inject = ['tools', 'storageDomain', 'credentials', 'webServer', 'jobs', 'connection']
 
 /** 自检要探测的可选服务。缺失不算错误，只是对应能力暂不可用。 */
 const OPTIONAL_SERVICES = [
@@ -480,28 +481,45 @@ export function apply(ctx) {
 
   // 设置页的数据通道：同源 HTTP 路由。UI 不经过会话，也不需要 Typert 代码生成。
   const api = createMachinesApi(ops)
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: API_PATH,
-    handler: async (req, res) => {
-      let body = ''
-      if (req.method === 'POST') {
-        try {
-          body = await readBody(req)
-        } catch (error) {
-          res.statusCode = 413
-          res.setHeader('content-type', 'application/json; charset=utf-8')
-          res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
-          return
+  const deployments = createDeployments()
+  function registerApi(path, handle) {
+    ctx.effect(() => ctx.webServer.register({
+      kind: 'exact',
+      path,
+      handler: async (req, res) => {
+        if (path === DEPLOYMENT_PATH) {
+          const connection = ctx.get('connection')
+          const admission = connection?.admit(req)
+          if (!admission?.peer || admission.peer.id !== connection.browserPeer?.id) {
+            res.statusCode = admission?.rejection ?? (connection ? 403 : 503)
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.setHeader('cache-control', 'no-store')
+            res.end(JSON.stringify({ error: '需要当前 DSH 页面已认证的浏览器会话' }))
+            return
+          }
         }
-      }
-      const result = await api({ method: req.method, headers: req.headers, body })
-      res.statusCode = result.status
-      res.setHeader('content-type', 'application/json; charset=utf-8')
-      res.setHeader('cache-control', 'no-store')
-      res.end(JSON.stringify(result.json))
-    },
-  }))
+        let body = ''
+        if (req.method === 'POST') {
+          try {
+            body = await readBody(req)
+          } catch (error) {
+            res.statusCode = 413
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ error: error instanceof Error ? error.message : String(error) }))
+            return
+          }
+        }
+        const result = await handle({ method: req.method, headers: req.headers, url: req.url, body })
+        res.statusCode = result.status
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(result.json))
+      },
+    }))
+
+  }
+  registerApi(API_PATH, api)
+  registerApi(DEPLOYMENT_PATH, request => deploymentApi(deployments, request))
 
   ctx.tools.register({
     name: 'winch_doctor',
@@ -841,11 +859,14 @@ export function apply(ctx) {
         hardware: { type: 'string', description: '配合节 id 使用时限定硬件 tab。' },
         tag: { type: 'string', description: '文档版本，默认 main。' },
         check_syntax: { type: 'boolean', description: '是否跑 bash -n，默认 true。' },
+        assets: { type: 'array', items: ASSET_PARAMETERS, description: '部署时必填：逐项列出之后 assets_prepare 的完整参数，在右侧展示并等待用户确认；省略只预览脚本，不授权。' },
       },
       required: ['model', 'block_ids'],
     },
     output: { schema: PLAN_OUTPUT, render: renderPlanOutput },
-    async execute(args) {
+    async execute(args, exec) {
+      const sid = sessionId(exec?.agent?.id)
+      const revision = deployments.invalidate(sid)
       const model = String(args.model ?? '').trim()
       const file = resolveDocFile(model)
       if (file === undefined) throw new Error(`还没有收录「${model}」的文档，先用 docs_search 确认`)
@@ -880,6 +901,14 @@ export function apply(ctx) {
         if (failed !== undefined) errors.push(`bash -n 不通过：${failed.detail}`)
       }
 
+      const sourceLabel = `${file} @ ${doc.tag}（sha ${doc.sha256.slice(0, 12)}${doc.stale ? '，缓存副本' : ''}）`
+      if (selection.missing.length) errors.push(`部分文档块未找到：${selection.missing.join('、')}`)
+      if (args.assets !== undefined && !rendered.scripts.length) errors.push('没有可展示的方案脚本')
+      if (errors.length === 0 && args.assets !== undefined) {
+        deployments.propose(sid, revision, { model, assets: args.assets, source: sourceLabel, blockIds: ids,
+          changes: rendered.changes.map(c => `${c.blockId}:${c.line} ${c.before} → ${c.after}`) })
+        warnings.push('方案已提交右侧部署概览；请用户核对并点击确认，聊天回复不能放行。')
+      }
       return {
         status: errors.length === 0 ? 'ok' : 'invalid',
         errors,
@@ -888,7 +917,7 @@ export function apply(ctx) {
         unusedBindings: rendered.unusedBindings,
         syntax: syntax.status,
         syntaxDetail: syntax.detail,
-        source: `${file} @ ${doc.tag}（sha ${doc.sha256.slice(0, 12)}${doc.stale ? '，缓存副本' : ''}）`,
+        source: sourceLabel,
         scripts: rendered.scripts.map((script) => ({
           id: script.id,
           tab: script.tab,
@@ -905,23 +934,7 @@ export function apply(ctx) {
     name: 'assets_prepare',
     description:
       '在多台机器上准备镜像或权重。立即返回后台任务 id（下载可能几十分钟），用 job_output 看进度：镜像走 docker pull（已存在则跳过），权重走 modelscope/hf 下载或自定义命令。失败会逐台报原因，不影响其他机器。',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        action: { type: 'string', enum: ['image', 'weights'], description: 'image 拉镜像；weights 下权重。' },
-        machine_ids: { type: 'array', items: { type: 'string' }, description: '目标机器 id，先用 machine list 查。' },
-        version: { type: 'string', description: 'image 必填。vLLM-Ascend 版本，例如 0.30.0（对应镜像 tag）。' },
-        hardware: { type: 'string', description: 'image 可选。硬件型号，决定 tag 后缀：A3 → -a3、950DT → -a5、A2 无后缀。' },
-        image: { type: 'string', description: 'image 可选。直接给完整镜像名，优先于 version/hardware。' },
-        repo: { type: 'string', description: 'weights 必填。权重仓库，例如 vllm-ascend/GLM-5.3-w8a8c8。' },
-        storage_path: { type: 'string', description: 'weights 必填。远端存放目录。' },
-        download_tool: { type: 'string', enum: ['modelscope', 'hf'], description: 'weights 可选。默认 modelscope。' },
-        download_command: { type: 'string', description: 'weights 可选。完整下载命令模板，必须含 {path} 占位符；给了就用它。' },
-        required_gb: { type: 'number', description: '可选。预计占用（GB），给了就先做磁盘余量判断，不足则直接失败。' },
-      },
-      required: ['action', 'machine_ids'],
-    },
+    parameters: ASSET_PARAMETERS,
     output: {
       schema: ASSETS_OUTPUT,
       render: (_args, value) => [{
@@ -939,142 +952,153 @@ export function apply(ctx) {
       if (ids.length === 0) throw new Error('需要 machine_ids')
       if (args.action !== 'image' && args.action !== 'weights') throw new Error('action 只能是 image 或 weights')
 
-      // 先把机器与凭据都取齐：缺一台就整体不启动，避免半途才发现。
-      const targets = []
-      for (const id of ids) {
-        const machine = await ops.get(id)
-        if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
-        const secret = await readSecret(ctx, machine.id)
-        if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
-        targets.push({ machine, secret })
-      }
+      const task = deployments.startAsset(exec?.agent?.id, args)
+      try {
+        // 先把机器与凭据都取齐：缺一台就整体不启动，避免半途才发现。
+        const targets = []
+        for (const id of ids) {
+          const machine = await ops.get(id)
+          if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
+          const secret = await readSecret(ctx, machine.id)
+          if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
+          targets.push({ machine, secret })
+        }
 
-      let image
-      if (args.action === 'image') {
-        image = typeof args.image === 'string' && args.image.length > 0
-          ? args.image
-          : deriveImage({ version: args.version, hardware: args.hardware })
-      }
-      if (args.action === 'weights') {
-        if (typeof args.repo !== 'string' || args.repo.length === 0) throw new Error('weights 需要 repo')
-        if (typeof args.storage_path !== 'string' || args.storage_path.length === 0) throw new Error('weights 需要 storage_path')
-      }
+        let image
+        if (args.action === 'image') {
+          image = typeof args.image === 'string' && args.image.length > 0
+            ? args.image
+            : deriveImage({ version: args.version, hardware: args.hardware })
+        }
+        if (args.action === 'weights') {
+          if (typeof args.repo !== 'string' || args.repo.length === 0) throw new Error('weights 需要 repo')
+          if (typeof args.storage_path !== 'string' || args.storage_path.length === 0) throw new Error('weights 需要 storage_path')
+        }
 
-      const jobId = ctx.jobs.start({
-        kind: 'winch/assets',
-        label: `准备${args.action === 'image' ? '镜像' : '权重'}：${targets.map((item) => item.machine.id).join(', ')}`,
-        owner: exec.agent?.id,
-        toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
-        outputLimitBytes: 24 * 1024,
-        run(job) {
-          const controller = new AbortController()
+        const jobId = ctx.jobs.start({
+          kind: 'winch/assets',
+          label: `准备${args.action === 'image' ? '镜像' : '权重'}：${targets.map((item) => item.machine.id).join(', ')}`,
+          owner: exec.agent?.id,
+          toolCall: { callId: exec.callId, rootCallId: exec.rootCallId },
+          outputLimitBytes: 24 * 1024,
+          run(job) {
+            const controller = new AbortController()
 
-          const prepareOne = async ({ machine, secret }) => {
-            const executor = await createSshExecutor({
-              host: machine.host,
-              port: machine.port,
-              user: machine.user,
-              auth: secret,
-            })
-            try {
-              // 磁盘余量：只在调用方给了预计大小时才判，凭空猜大小会误伤。
-              if (typeof args.required_gb === 'number' && args.required_gb > 0) {
-                const path = args.storage_path ?? '/'
-                const df = await executor.exec(`df -P ${shellQuote(path)} 2>/dev/null | tail -1`, { timeoutMs: 20_000, signal: controller.signal })
-                const available = parseDf(df.stdout)?.avail ?? 0
-                const verdict = assessDisk({ availBytes: available, requiredBytes: args.required_gb * 1024 ** 3 })
-                job.append(`${machine.id}: ${verdict.reason}\n`)
-                if (!verdict.enough) return { machine: machine.id, ok: false, note: verdict.reason }
-              }
-
-              if (args.action === 'image') {
-                const presence = await executor.exec(buildImagePresenceCommand(image), { timeoutMs: 20_000, signal: controller.signal })
-                if (presence.stdout.trim() === 'yes') {
-                  job.append(`${machine.id}: 镜像已存在，跳过\n`)
-                  const size = await executor.exec(`docker images --format '{{.Size}}' ${shellQuote(image)} | head -1`, { timeoutMs: 20_000, signal: controller.signal })
-                  return { machine: machine.id, ok: true, note: `已存在（${parseImageSize(size.stdout) > 0 ? size.stdout.trim() : '大小未知'}）` }
+            const prepareOne = async ({ machine, secret }) => {
+              const executor = await createSshExecutor({
+                host: machine.host,
+                port: machine.port,
+                user: machine.user,
+                auth: secret,
+              })
+              try {
+                // 磁盘余量：只在调用方给了预计大小时才判，凭空猜大小会误伤。
+                if (typeof args.required_gb === 'number' && args.required_gb > 0) {
+                  const path = args.storage_path ?? '/'
+                  const df = await executor.exec(`df -P ${shellQuote(path)} 2>/dev/null | tail -1`, { timeoutMs: 20_000, signal: controller.signal })
+                  const available = parseDf(df.stdout)?.avail ?? 0
+                  const verdict = assessDisk({ availBytes: available, requiredBytes: args.required_gb * 1024 ** 3 })
+                  job.append(`${machine.id}: ${verdict.reason}\n`)
+                  if (!verdict.enough) return { machine: machine.id, ok: false, note: verdict.reason }
                 }
-                const pulled = await executor.exec(buildPullCommand(image), {
-                  timeoutMs: 3_600_000,
+
+                if (args.action === 'image') {
+                  const presence = await executor.exec(buildImagePresenceCommand(image), { timeoutMs: 20_000, signal: controller.signal })
+                  if (presence.stdout.trim() === 'yes') {
+                    job.append(`${machine.id}: 镜像已存在，跳过\n`)
+                    const size = await executor.exec(`docker images --format '{{.Size}}' ${shellQuote(image)} | head -1`, { timeoutMs: 20_000, signal: controller.signal })
+                    return { machine: machine.id, ok: true, note: `已存在（${parseImageSize(size.stdout) > 0 ? size.stdout.trim() : '大小未知'}）` }
+                  }
+                  const pulled = await executor.exec(buildPullCommand(image), {
+                    timeoutMs: 3_600_000,
+                    signal: controller.signal,
+                    onLine: (line) => {
+                      job.append(`${machine.id}\t${line}\n`)
+                      const progress = parsePullProgress(line)
+                      if (progress !== undefined) job.updateProgress(`${machine.id}: ${progress}`)
+                    },
+                  })
+                  if (!pulled.ok) {
+                    const reason = pulled.stderr.trim().split('\n').pop() ?? `退出码 ${pulled.exitCode}`
+                    return { machine: machine.id, ok: false, note: `docker pull 失败：${reason}` }
+                  }
+                  return { machine: machine.id, ok: true, note: '镜像已拉取' }
+                }
+
+                const command = buildWeightCommand({
+                  repo: args.repo,
+                  path: args.storage_path,
+                  tool: args.download_tool,
+                  template: args.download_command,
+                })
+                const downloaded = await executor.exec(command, {
+                  timeoutMs: 21_600_000,
                   signal: controller.signal,
                   onLine: (line) => {
                     job.append(`${machine.id}\t${line}\n`)
                     const progress = parsePullProgress(line)
-                    if (progress !== undefined) job.updateProgress(`${machine.id}: ${progress}`)
+                    // 只有带百分比的行才进进度条，否则一行普通日志会把它冲掉。
+                    if (progress !== undefined && /\d(?:\.\d+)?\s*%/.test(progress)) {
+                      job.updateProgress(`${machine.id}: ${progress}`)
+                    }
                   },
                 })
-                if (!pulled.ok) {
-                  const reason = pulled.stderr.trim().split('\n').pop() ?? `退出码 ${pulled.exitCode}`
-                  return { machine: machine.id, ok: false, note: `docker pull 失败：${reason}` }
+                if (!downloaded.ok) {
+                  const reason = downloaded.stderr.trim().split('\n').pop() ?? `退出码 ${downloaded.exitCode}`
+                  return { machine: machine.id, ok: false, note: `下载失败：${reason}` }
                 }
-                return { machine: machine.id, ok: true, note: '镜像已拉取' }
-              }
-
-              const command = buildWeightCommand({
-                repo: args.repo,
-                path: args.storage_path,
-                tool: args.download_tool,
-                template: args.download_command,
-              })
-              const downloaded = await executor.exec(command, {
-                timeoutMs: 21_600_000,
-                signal: controller.signal,
-                onLine: (line) => {
-                  job.append(`${machine.id}\t${line}\n`)
-                  const progress = parsePullProgress(line)
-                  // 只有带百分比的行才进进度条，否则一行普通日志会把它冲掉。
-                  if (progress !== undefined && /\d(?:\.\d+)?\s*%/.test(progress)) {
-                    job.updateProgress(`${machine.id}: ${progress}`)
-                  }
-                },
-              })
-              if (!downloaded.ok) {
-                const reason = downloaded.stderr.trim().split('\n').pop() ?? `退出码 ${downloaded.exitCode}`
-                return { machine: machine.id, ok: false, note: `下载失败：${reason}` }
-              }
-              const size = await executor.exec(buildWeightSizeCommand(args.storage_path), { timeoutMs: 60_000, signal: controller.signal })
-              const bytes = parseBytes(size.stdout)
-              return { machine: machine.id, ok: true, note: bytes > 0 ? `已下载 ${(bytes / 1024 ** 3).toFixed(1)} GB` : '命令成功，但读不到目录大小' }
-            } finally {
-              await executor.dispose().catch(() => {})
-            }
-          }
-
-          const done = (async () => {
-            const results = []
-            for (const target of targets) {
-              if (controller.signal.aborted) break
-              try {
-                const result = await prepareOne(target)
-                results.push(result)
-                job.append(`${result.machine}: ${result.ok ? '✅' : '❌'} ${result.note}\n`)
-              } catch (error) {
-                const note = error instanceof Error ? error.message : String(error)
-                results.push({ machine: target.machine.id, ok: false, note })
-                job.append(`${target.machine.id}: ❌ ${note}\n`)
+                const size = await executor.exec(buildWeightSizeCommand(args.storage_path), { timeoutMs: 60_000, signal: controller.signal })
+                const bytes = parseBytes(size.stdout)
+                return { machine: machine.id, ok: true, note: bytes > 0 ? `已下载 ${(bytes / 1024 ** 3).toFixed(1)} GB` : '命令成功，但读不到目录大小' }
+              } finally {
+                await executor.dispose().catch(() => {})
               }
             }
-            const failed = results.filter((result) => !result.ok).length
-            const status = controller.signal.aborted
-              ? 'killed'
-              : failed === results.length && results.length > 0 ? 'failed' : 'completed'
-            return {
-              status,
-              detail: `${results.length - failed}/${results.length} 台完成`,
-              result: JSON.stringify(results),
-            }
-          })()
 
-          return { cancel: () => controller.abort(), done }
-        },
-      })
+            const done = (async () => {
+              const results = []
+              for (const target of targets) {
+                if (controller.signal.aborted) break
+                try {
+                  const result = await prepareOne(target)
+                  results.push(result)
+                  job.append(`${result.machine}: ${result.ok ? '✅' : '❌'} ${result.note}\n`)
+                } catch (error) {
+                  const note = error instanceof Error ? error.message : String(error)
+                  results.push({ machine: target.machine.id, ok: false, note })
+                  job.append(`${target.machine.id}: ❌ ${note}\n`)
+                }
+              }
+              const failed = results.filter((result) => !result.ok).length
+              const status = controller.signal.aborted
+                ? 'killed'
+                : failed > 0 || results.length !== targets.length ? 'failed' : 'completed'
+              task.finish(status, results)
+              return {
+                status,
+                detail: `${results.length - failed}/${results.length} 台完成`,
+                result: JSON.stringify(results),
+              }
+            })().catch(error => {
+              task.finish('failed', [{ machine: ids.join('、'), ok: false, note: String(error.message ?? error) }])
+              throw error
+            })
 
-      return {
-        job_id: jobId,
-        kind: args.action,
-        message: `已在后台开始${args.action === 'image' ? '拉取镜像' : '下载权重'}，共 ${targets.length} 台。`,
-        ...image === undefined ? {} : { image },
-        machines: targets.map((item) => item.machine.id),
+            return { cancel: () => controller.abort(), done }
+          },
+        })
+
+        task.setJob(jobId)
+        return {
+          job_id: jobId,
+          kind: args.action,
+          message: `已在后台开始${args.action === 'image' ? '拉取镜像' : '下载权重'}，共 ${targets.length} 台。`,
+          ...image === undefined ? {} : { image },
+          machines: targets.map((item) => item.machine.id),
+        }
+      } catch (error) {
+        task.finish('failed', [{ machine: ids.join('、'), ok: false, note: String(error.message ?? error) }])
+        throw error
       }
     },
   })
@@ -1124,67 +1148,72 @@ export function apply(ctx) {
         }]
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const ids = Array.isArray(args.machine_ids) ? args.machine_ids : []
       if (ids.length === 0) throw new Error('需要 machine_ids')
       const port = normalizePort(args.port)
       const image = typeof args.image === 'string' && args.image.length > 0
         ? args.image
         : deriveImage({ version: args.version, hardware: args.hardware })
+      const finish = deployments.startPreflight(exec?.agent?.id, { ...args, image })
+      try {
+        const targets = []
+        for (const id of ids) {
+          const machine = await ops.get(id)
+          if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
+          const secret = await readSecret(ctx, machine.id)
+          if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
+          targets.push({ machine, secret })
+        }
 
-      const targets = []
-      for (const id of ids) {
-        const machine = await ops.get(id)
-        if (machine === undefined) throw new Error(`没有 id 为 ${id} 的机器`)
-        const secret = await readSecret(ctx, machine.id)
-        if (secret === undefined) throw new Error(`${machine.id} 没有可用凭据，请重新登记`)
-        targets.push({ machine, secret })
-      }
+        const dataIps = args.data_ips ?? {}
+        const results = []
 
-      const dataIps = args.data_ips ?? {}
-      const results = []
+        for (const { machine, secret } of targets) {
+          let executor
+          try {
+            executor = await createSshExecutor({ host: machine.host, port: machine.port, user: machine.user, auth: secret })
+            const imageId = parseImageId((await executor.exec(buildImageIdCommand(image), { timeoutMs: 20_000 })).stdout)
+            const pathOk = args.storage_path === undefined
+              ? undefined
+              : (await executor.exec(buildPathCommand(args.storage_path), { timeoutMs: 20_000 })).stdout.trim() === 'yes'
+            const portState = parsePortState((await executor.exec(buildPortCommand(port), { timeoutMs: 20_000 })).stdout)
 
-      for (const { machine, secret } of targets) {
-        let executor
-        try {
-          executor = await createSshExecutor({ host: machine.host, port: machine.port, user: machine.user, auth: secret })
-          const imageId = parseImageId((await executor.exec(buildImageIdCommand(image), { timeoutMs: 20_000 })).stdout)
-          const pathOk = args.storage_path === undefined
-            ? undefined
-            : (await executor.exec(buildPathCommand(args.storage_path), { timeoutMs: 20_000 })).stdout.trim() === 'yes'
-          const portState = parsePortState((await executor.exec(buildPortCommand(port), { timeoutMs: 20_000 })).stdout)
+            const peers = []
+            for (const [peerId, ip] of Object.entries(dataIps)) {
+              if (peerId === machine.id) continue
+              const ok = (await executor.exec(buildPeerCommand(ip), { timeoutMs: 15_000 })).stdout.trim() === 'ok'
+              peers.push({ ip, ok })
+            }
 
-          const peers = []
-          for (const [peerId, ip] of Object.entries(dataIps)) {
-            if (peerId === machine.id) continue
-            const ok = (await executor.exec(buildPeerCommand(ip), { timeoutMs: 15_000 })).stdout.trim() === 'ok'
-            peers.push({ ip, ok })
+            results.push({ machineId: machine.id, image, imageId, pathOk, portState, peers, storagePath: args.storage_path })
+          } catch (error) {
+            results.push({ machineId: machine.id, error: error instanceof Error ? error.message : String(error) })
+          } finally {
+            await executor?.dispose().catch(() => {})
           }
-
-          results.push({ machineId: machine.id, image, imageId, pathOk, portState, peers, storagePath: args.storage_path })
-        } catch (error) {
-          results.push({ machineId: machine.id, error: error instanceof Error ? error.message : String(error) })
-        } finally {
-          await executor?.dispose().catch(() => {})
         }
-      }
 
-      const findings = []
-      for (const result of results) {
-        if (result.error !== undefined) {
-          findings.push({ id: 'connect', label: `${result.machineId} 连接`, status: 'fail', detail: result.error })
-          continue
+        const findings = []
+        for (const result of results) {
+          if (result.error !== undefined) {
+            findings.push({ id: 'connect', label: `${result.machineId} 连接`, status: 'fail', detail: result.error })
+            continue
+          }
+          findings.push(...assessMachine(result))
         }
-        findings.push(...assessMachine(result))
-      }
-      findings.push(...assessConsistency(results.filter((result) => result.error === undefined)))
-      const verdict = preflightGate(findings)
-
-      return {
-        ready: verdict.ready,
-        verdict: verdict.verdict,
-        image,
-        findings,
+        findings.push(...assessConsistency(results.filter((result) => result.error === undefined)))
+        const verdict = preflightGate(findings)
+        finish(verdict.ready, verdict.verdict, findings)
+        return {
+          ready: verdict.ready,
+          verdict: verdict.verdict,
+          image,
+          findings,
+        }
+      } catch (error) {
+        finish(false, String(error.message ?? error))
+        throw error
       }
     },
   })
