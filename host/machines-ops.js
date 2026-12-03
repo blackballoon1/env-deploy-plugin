@@ -6,7 +6,7 @@
  */
 
 import { normalizeId, parseAddInput, toPublic } from './machines.js'
-import { dropSecret, saveSecret } from './state.js'
+import { dropSecret, readHealth, saveSecret } from './state.js'
 
 /**
  * 建立机器操作集合。
@@ -17,8 +17,16 @@ export function createMachineOps(ctx, state) {
   /** 列出全部机器，按 id 排序。 */
   async function list() {
     const table = await state.table()
+    const health = await readHealth(state)
     return [...table.entries()]
-      .map(([, record]) => toPublic(record))
+      .map(([, record]) => {
+        const view = toPublic(record)
+        const entry = health.get(record.id)
+        // 没有体检记录就不带这个字段，避免前端把"没做过"画成"通过"。
+        return entry === undefined
+          ? view
+          : { ...view, health: { status: entry.status, summary: entry.summary, at: entry.at } }
+      })
       .sort((left, right) => left.id.localeCompare(right.id))
   }
 
@@ -69,4 +77,31 @@ export function createMachineOps(ctx, state) {
   }
 
   return { list, get, add, drop }
+}
+
+/**
+ * 给机器操作包一层"登记后验证连接"。
+ *
+ * 验证函数是注入的：工具与设置页路由在这里共用同一套逻辑，
+ * 而逻辑层测试用假 verify，不碰网络。验证失败**不回滚登记**——
+ * 地址可能仍是对的（机器晚些才上架），用户重新登记一次即可覆盖凭据。
+ * `input.verify === false` 时跳过（目标机器暂时不可达，先登记后补验）。
+ * @param {{ add: Function }} ops 机器操作。
+ * @param {(input: object) => Promise<{ ok: boolean, detail: string, hint: string }>} verify 验证函数。
+ */
+export function withAddConnectionCheck(ops, verify) {
+  return {
+    ...ops,
+    async add(input) {
+      const result = await ops.add(input)
+      if (input.verify === false) return result
+      let connect
+      try {
+        connect = await verify(input)
+      } catch (error) {
+        connect = { ok: false, detail: error instanceof Error ? error.message : String(error), hint: '' }
+      }
+      return { ...result, connect }
+    },
+  }
 }

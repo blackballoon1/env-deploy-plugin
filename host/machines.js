@@ -151,14 +151,18 @@ export function renderTable(machines) {
   if (machines.length === 0) {
     return '还没有登记任何机器。用 `machine` 的 `action: add` 登记一台：需要 host、user，以及 password 或 privateKey 之一。'
   }
+  const icon = (health) => {
+    if (health === undefined) return '—'
+    return health.status === 'ok' ? '✅' : health.status === 'warn' ? '⚠️' : '❌'
+  }
   const rows = machines
-    .map((m) => `| ${m.id} | ${m.host}:${m.port} | ${m.user} | ${m.authMethod === 'password' ? '密码' : '私钥'} | ${m.label || '—'} |`)
+    .map((m) => `| ${m.id} | ${m.host}:${m.port} | ${m.user} | ${m.authMethod === 'password' ? '密码' : '私钥'} | ${m.label || '—'} | ${icon(m.health)} ${m.health?.summary ?? '未体检'} |`)
     .join('\n')
   return [
     `已登记 ${machines.length} 台机器：`,
     '',
-    '| id | 地址 | 用户 | 认证 | 备注 |',
-    '|---|---|---|---|---|',
+    '| id | 地址 | 用户 | 认证 | 备注 | 最近体检 |',
+    '|---|---|---|---|---|---|',
     rows,
   ].join('\n')
 }

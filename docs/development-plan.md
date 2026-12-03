@@ -19,6 +19,8 @@ M0 已完成的部分（2026-11-30，首次提交 `M0: bundle skeleton, self-che
 - 展示元数据齐全：`locale/{en,zh}.json`、`icon.svg`、`docs/DETAIL.md`
 - `winch_doctor` 已注册，出现在 `Tool.listTools` 中，参数 schema（手写原始 JSON Schema）被接受
 - 仓库已 `git init`（`main` 分支），首个提交含全部设计与骨架
+- **`winch-deploy` skill 初版**（原计划 M6 定稿，因方向修正提前落地——见 ui-panel.md 第 11 节）：对话引导话术随包注册，逻辑层有测试（`test/skill.test.js`）
+- **登记即验连**（阶段 1 卡住点要求）：`withAddConnectionCheck` 包装共享 ops，工具与设置页同源；`verify:false` 可跳过；失败不回滚登记，重新登记即覆盖凭据。真实 ssh2 归因沿用 `describeConnectError`，hint 是真实可复制的 ssh -v 命令
 
 M0 已验证（2026-11-30）：
 

@@ -108,6 +108,31 @@ export function parseHttpCode(text) {
   return match === null ? 0 : Number(match[1])
 }
 
+/**
+ * 从体检结论里抽一行给面板看的摘要（系统 · NPU 数 · 剩余空间）。
+ * detail 文本由本文件产出，所以在这里做反解是可控的。
+ * @param {object[]} findings 结论列表。
+ * @returns {{ status: string, summary: string }}
+ */
+export function panelHealth(findings) {
+  const byId = Object.fromEntries(findings.map((finding) => [finding.id, finding]))
+  const parts = []
+
+  const os = byId.os?.detail?.split(' · ')[0]
+  if (os !== undefined && os.length > 0) parts.push(os)
+
+  const npu = byId.npu?.detail?.match(/(\d+)\s*个设备/)
+  if (npu !== null && npu !== undefined) parts.push(`${npu[1]} NPU`)
+
+  const disk = byId.disk?.detail?.match(/剩余\s+([0-9.]+\s*[KMGT]?B)/)
+  if (disk !== null && disk !== undefined) parts.push(`剩 ${disk[1]}`)
+
+  const { fail, warn } = summarize(findings)
+  return {
+    status: fail > 0 ? 'fail' : warn > 0 ? 'warn' : 'ok',
+    summary: parts.join(' · '),
+  }
+}
 /** 把字节数说成人话。 */
 export function humanBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'

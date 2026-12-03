@@ -40,12 +40,28 @@ const machineRecordSchema = recordSchema('machines', (value, fail) => {
   return record
 })
 
-/** 域声明：目前只有 `machines` 一张表，后续里程碑按需增表。 */
+/** 体检摘要记录：面板与列表都靠它显示"最近一次体检结果"。 */
+const healthRecordSchema = recordSchema('health', (value, fail) => {
+  rejectUnknownKeys(fail, value, ['machineId', 'at', 'status', 'summary'])
+  const status = requireString(fail, value, 'status')
+  if (status !== 'ok' && status !== 'warn' && status !== 'fail') {
+    fail(`status must be ok/warn/fail, got '${status}'`)
+  }
+  return {
+    machineId: requireString(fail, value, 'machineId'),
+    at: requireTimestamp(fail, value, 'at'),
+    status,
+    summary: requireString(fail, value, 'summary'),
+  }
+})
+
+/** 域声明：machines 存机器，health 存最近一次体检摘要。 */
 export const WINCH_DOMAIN = {
   name: 'winch',
   version: DOMAIN_VERSION,
   tables: {
     machines: { valueSchema: machineRecordSchema },
+    health: { valueSchema: healthRecordSchema },
   },
 }
 
@@ -90,9 +106,9 @@ export function createState(ctx) {
 
   return {
     open,
-    async table() {
+    async table(name = 'machines') {
       const opened = await open()
-      return opened.table('machines')
+      return opened.table(name)
     },
     async close() {
       if (domain !== undefined) {
@@ -148,4 +164,30 @@ export async function dropSecret(ctx, machineId) {
   const credentials = ctx.get('credentials')
   if (credentials === undefined) return
   await credentials.deleteRecord(credentialKeyFor(machineId))
+}
+
+/**
+ * 记录一次体检摘要。
+ * @param {{ table: (name?: string) => Promise<object> }} state 状态访问器。
+ * @param {{ machineId: string, status: string, summary: string }} input 体检结果摘要。
+ * @returns {Promise<void>}
+ */
+export async function saveHealth(state, input) {
+  const table = await state.table('health')
+  await table.put(input.machineId, {
+    machineId: input.machineId,
+    at: Date.now(),
+    status: input.status,
+    summary: input.summary,
+  })
+}
+
+/**
+ * 读出全部体检摘要。
+ * @param {{ table: (name?: string) => Promise<object> }} state 状态访问器。
+ * @returns {Promise<Map<string, object>>} machineId → 摘要。
+ */
+export async function readHealth(state) {
+  const table = await state.table('health')
+  return new Map([...table.entries()])
 }

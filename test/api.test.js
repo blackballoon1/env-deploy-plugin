@@ -83,6 +83,28 @@ test('POST add 把 payload 原样交给业务层，且不回传密钥', async ()
   assert.equal(calls[0][0], 'add')
   assert.equal(calls[0][1].password, 'topsecret')
   assert.equal(JSON.stringify(result.json).includes('topsecret'), false)
+  // 旧实现/未验证的 add 不带 connect 字段，页面不用判空两种形态。
+  assert.equal('connect' in result.json, false)
+})
+
+test('add 的连接验证结果原样回传页面', async () => {
+  const api = createMachinesApi({
+    async add() {
+      return {
+        created: true,
+        machine: { id: 'm-9' },
+        connect: { ok: false, detail: '认证失败：用户名、密码或私钥不被接受。', hint: 'ssh -v root@10.0.0.9' },
+      }
+    },
+  })
+  const result = await api({
+    method: 'POST',
+    headers: {},
+    body: JSON.stringify({ action: 'add', host: '10.0.0.9', user: 'root', password: 'x' }),
+  })
+  assert.equal(result.status, 200)
+  assert.equal(result.json.connect.ok, false)
+  assert.match(result.json.connect.hint, /ssh -v root@10\.0\.0\.9/)
 })
 
 test('POST drop 转发 id', async () => {
@@ -157,7 +179,7 @@ test('通过 HTTP 登记的机器，工具能立刻看到（同一套操作）',
   const added = await invokeRoute(route, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'add', host: '10.0.0.9', user: 'root', password: 'pw', label: '来自页面' }),
+    body: JSON.stringify({ action: 'add', host: '10.0.0.9', user: 'root', password: 'pw', label: '来自页面', verify: false }),
   })
   assert.equal(added.status, 200)
   assert.equal(added.json.created, true)
@@ -185,7 +207,7 @@ test('页面与工具走的是同一条路由数据，密码不出现在 GET 响
   await invokeRoute(route, {
     method: 'POST',
     headers: {},
-    body: JSON.stringify({ action: 'add', host: '10.0.0.8', user: 'root', password: 'plaintext-secret' }),
+    body: JSON.stringify({ action: 'add', host: '10.0.0.8', user: 'root', password: 'plaintext-secret', verify: false }),
   })
   const listed = await invokeRoute(route, { method: 'GET' })
   assert.equal(JSON.stringify(listed.json).includes('plaintext-secret'), false)

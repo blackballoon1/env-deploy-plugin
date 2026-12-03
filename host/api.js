@@ -69,8 +69,9 @@ export function createMachinesApi(ops) {
 
     try {
       if (payload.action === 'add') {
-        const { created, machine } = await ops.add(payload)
-        return { status: 200, json: { created, machine } }
+        const { created, machine, connect } = await ops.add(payload)
+        // 连接验证结果原样回传页面；未验证（verify:false）时不带这个字段。
+        return { status: 200, json: connect === undefined ? { created, machine } : { created, machine, connect } }
       }
       if (payload.action === 'drop') {
         const { existed, id } = await ops.drop(payload.id)

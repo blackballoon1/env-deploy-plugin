@@ -10,9 +10,10 @@
  */
 
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import {
   assessDisk,
@@ -29,19 +30,59 @@ import { readBody, createMachinesApi } from './host/api.js'
 import { parseDocument } from './host/docs.js'
 import { extractBlockText, renderBlocks, searchSections, selectBlocks } from './host/docs-search.js'
 import { DocUnavailableError, KNOWN_DOCS, createDocSource, resolveDocFile } from './host/docs-source.js'
-import { createSshExecutor, shellQuote } from './host/executor.js'
-import { renderTable } from './host/machines.js'
-import { createMachineOps } from './host/machines-ops.js'
+import { createSshExecutor, shellQuote, verifySshLogin } from './host/executor.js'
+import { parseAddInput, renderTable } from './host/machines.js'
+import { createMachineOps, withAddConnectionCheck } from './host/machines-ops.js'
 import { createBashSyntaxChecker, renderPlan, validatePlan } from './host/plan.js'
 import { assessConsistency, assessMachine, buildImageIdCommand, buildPathCommand, buildPeerCommand, buildPortCommand, gate as preflightGate, normalizePort, parseImageId, parsePortState } from './host/preflight.js'
-import { parseDf, renderFindings, runProbe, summarize } from './host/probe.js'
-import { createState, readSecret } from './host/state.js'
+import { panelHealth, parseDf, renderFindings, runProbe, summarize } from './host/probe.js'
+import { createState, readSecret, saveHealth } from './host/state.js'
 
 /** 插件标识，与 package.json 的 name 保持一致。 */
 const PLUGIN = '@local/winch'
 
 /** 与 package.json 的 version 保持一致；自检输出里用它判断加载的是哪一份。 */
 const VERSION = '0.8.0'
+
+/** 部署引导 skill 的名字（kebab-case，与 actionCards 无关）。 */
+const SKILL_NAME = 'winch-deploy'
+/** 正文放包内文件：改话术不用改代码，加载时现读。 */
+const SKILL_FILE = new URL('./skills/winch/SKILL.md', import.meta.url)
+/** 目录条目与加载结果共用的元数据；description/whenToUse 是模型可见的路由面。 */
+const SKILL_SUMMARY = {
+  name: SKILL_NAME,
+  description: '把裸机变成 vLLM-Ascend 推理服务的引导流程：五个输入怎么收、方案怎么确认、失败怎么说。',
+  whenToUse: '用户表达部署/拉起/起模型服务的意图，或部署中询问状态、报错与下一步时。',
+  invocation: { modelInvocable: true, userInvocable: false },
+  source: 'bundled',
+  provider: 'winch',
+}
+
+/**
+ * 注册部署引导 skill。skills 服务缺失时静默跳过（winch_doctor 会如实报告）。
+ * provider 形态照抄官方 dsh-skill-badge：一个候选、按需读文件、无失效通知。
+ * @param {object} ctx 插件上下文。
+ * @returns {() => void} 注销函数。
+ */
+export function registerWinchSkill(ctx) {
+  const facility = ctx.get('skills')
+  if (facility === undefined || typeof facility.registerProvider !== 'function') return () => {}
+  return facility.registerProvider(() => ({
+    name: 'winch',
+    async list() {
+      return [{ ...SKILL_SUMMARY, path: fileURLToPath(SKILL_FILE), rank: 600, locator: null }]
+    },
+    async get(candidate) {
+      if (candidate.name !== SKILL_NAME) return undefined
+      try {
+        const content = await readFile(SKILL_FILE, 'utf8')
+        return { ...SKILL_SUMMARY, path: candidate.path, content }
+      } catch {
+        return undefined
+      }
+    },
+  }))
+}
 
 /**
  * 用本机 `bash -n` 做语法检查：先把脚本写到临时文件再检查，避免 stdin 竞态。
@@ -121,9 +162,20 @@ const MACHINE_VIEW = {
     label: { type: 'string' },
     authMethod: { type: 'string' },
     addedAt: { type: 'number' },
+    health: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        status: { type: 'string' },
+        summary: { type: 'string' },
+        at: { type: 'number' },
+      },
+      required: ['status', 'summary', 'at'],
+    },
   },
   required: ['id', 'host', 'user', 'port', 'label', 'authMethod', 'addedAt'],
 }
+
 
 const MACHINE_OUTPUT = {
   type: 'object',
@@ -132,6 +184,16 @@ const MACHINE_OUTPUT = {
     action: { type: 'string' },
     message: { type: 'string' },
     machines: { type: 'array', items: MACHINE_VIEW },
+    connect: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ok: { type: 'boolean' },
+        detail: { type: 'string' },
+        hint: { type: 'string' },
+      },
+      required: ['ok', 'detail', 'hint'],
+    },
   },
   required: ['action', 'message'],
 }
@@ -190,10 +252,23 @@ function renderDoctor(_args, value) {
 /** `machine` 结果渲染：一句话结论，列出时附机器表。 */
 function renderMachine(_args, value) {
   const parts = [value.message]
+  if (value.connect !== undefined) {
+    parts.push('', value.connect.ok ? `✅ ${value.connect.detail}` : `⚠️ ${value.connect.detail}`)
+    if (value.connect.hint.length > 0) parts.push(`   自己先验一次：\`${value.connect.hint}\``)
+  }
   if (value.machines !== undefined) {
     parts.push('', renderTable(value.machines))
   }
   return [{ type: 'text', text: parts.join('\n') }]
+}
+
+/**
+ * 登记后的连接验证适配：从 add 输入里取已校验过的认证信息，只连一次。
+ * 输入此时已通过 ops.add 的校验，所以这里的解析不会再抛。
+ */
+async function verifyMachineLogin(input) {
+  const { record, secret } = parseAddInput(input, Date.now())
+  return verifySshLogin({ host: record.host, port: record.port, user: record.user, auth: secret })
 }
 
 /** 检索结果的对外形状。status 区分"匹配到""没这一节""拉不到文档"三种情况。 */
@@ -396,8 +471,12 @@ const PREFLIGHT_OUTPUT = {
  */
 export function apply(ctx) {
   const state = createState(ctx)
-  const ops = createMachineOps(ctx, state)
+  // 登记即验连：工具与设置页共用同一层包装；验证失败不回滚登记，verify:false 可跳过。
+  const ops = withAddConnectionCheck(createMachineOps(ctx, state), verifyMachineLogin)
   ctx.effect(() => () => { void state.close() })
+
+  // 部署引导 skill：对话流程的"怎么问、怎么确认、失败怎么说"，正文在 skills/winch/SKILL.md。
+  ctx.effect(() => registerWinchSkill(ctx))
 
   // 设置页的数据通道：同源 HTTP 路由。UI 不经过会话，也不需要 Typert 代码生成。
   const api = createMachinesApi(ops)
@@ -458,7 +537,7 @@ export function apply(ctx) {
   ctx.tools.register({
     name: 'machine',
     description:
-      '登记、列出或移除部署目标机器。登记后机器会持久保存在当前 profile，重启 DSH 不会丢失。密码或私钥只写入凭据存储，不会出现在任何返回值里。与设置页的 Winch 机器管理页共享同一份数据。',
+      '登记、列出或移除部署目标机器。登记后立即验证 SSH 连通与认证，结论附在返回里；验证失败不回滚登记，重新登记一次即可覆盖凭据。机器持久保存在当前 profile，重启 DSH 不丢。密码或私钥只写入凭据存储，不会出现在任何返回值里。与设置页的 Winch 机器管理页共享同一份数据。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -481,6 +560,10 @@ export function apply(ctx) {
           type: 'string',
           description: 'add 可选。OpenSSH 私钥全文，含 BEGIN/END 行。与 password 二选一。',
         },
+        verify: {
+          type: 'boolean',
+          description: '默认 true：登记后立即验证 SSH 连通与认证。目标机器暂时不可达时可传 false 先登记、稍后用 machine_probe 补验。',
+        },
       },
       required: ['action'],
     },
@@ -495,10 +578,11 @@ export function apply(ctx) {
         }
       }
       if (args.action === 'add') {
-        const { created, machine } = await ops.add(args)
+        const { created, machine, connect } = await ops.add(args)
         return {
           action: 'add',
           message: `${created ? '已登记' : '已更新'} ${machine.user}@${machine.host}:${machine.port}（id: ${machine.id}）。`,
+          ...(connect === undefined ? {} : { connect }),
         }
       }
       if (args.action === 'drop') {
@@ -535,7 +619,12 @@ export function apply(ctx) {
     },
     output: {
       schema: PROBE_OUTPUT,
-      render: (_args, value) => [{ type: 'text', text: renderFindings(value.target, value.findings) }],
+      render: (_args, value) => {
+        // renderFindings 会重算结论，所以摘要提示要单独补回来。
+        const note = String(value.verdict ?? '').split(' · ').slice(1).join(' · ')
+        const body = renderFindings(value.target, value.findings)
+        return [{ type: 'text', text: note.length > 0 ? `${body}\n\n${note}` : body }]
+      },
     },
     async execute(args) {
       if (args.id === undefined) throw new Error('需要 id')
@@ -559,10 +648,21 @@ export function apply(ctx) {
           storagePath: args.storage_path,
           minAvailGb: args.min_avail_gb,
         })
+        // 落一份摘要：面板与机器列表靠它显示"最近一次体检"。
+        // 写失败不能影响体检本身的结论，但必须让人看见——否则面板会一直显示"未体检"。
+        let healthNote = ''
+        try {
+          const health = panelHealth(findings)
+          await saveHealth(state, { machineId: machine.id, status: health.status, summary: health.summary })
+          healthNote = `已记录体检摘要（${health.status}）`
+        } catch (error) {
+          healthNote = `摘要未写入：${error instanceof Error ? error.message : String(error)}`
+          ctx.logger?.warn?.(`[${PLUGIN}] ${healthNote}`)
+        }
         return {
           id: machine.id,
           target: `${machine.user}@${machine.host}:${machine.port}`,
-          verdict: summarize(findings).verdict,
+          verdict: `${summarize(findings).verdict} · ${healthNote}`,
           findings,
         }
       } finally {

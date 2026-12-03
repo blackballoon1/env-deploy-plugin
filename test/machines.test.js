@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
+import { withAddConnectionCheck } from '../host/machines-ops.js'
 import { createFakeContext, createFakeCredentials, createFakeStorage, toolNamed } from './fake-ctx.js'
 
 /** 挂载插件并返回 `machine` 工具与它背后的假服务。 */
@@ -27,7 +28,8 @@ function setup() {
   }
 }
 
-const ALICE = { action: 'add', host: '10.0.0.5', user: 'root', password: 's3cret' }
+// verify:false —— 逻辑层测试不碰网络；登记即验连的包装有自己独立的假 verify 测试。
+const ALICE = { action: 'add', host: '10.0.0.5', user: 'root', password: 's3cret', verify: false }
 
 test('list 在空清单时给出可执行的下一步', async () => {
   const { machine } = setup()
@@ -85,7 +87,7 @@ test('密钥只进凭据存储，域记录与返回值里都没有', async () =>
 
 test('私钥登记走 privateKey 分支', async () => {
   const { machine, credentials } = setup()
-  await machine.execute({ action: 'add', host: '10.0.0.6', user: 'root', privateKey: '-----BEGIN KEY-----\nx\n-----END KEY-----' }, {})
+  await machine.execute({ action: 'add', host: '10.0.0.6', user: 'root', verify: false, privateKey: '-----BEGIN KEY-----\nx\n-----END KEY-----' }, {})
   const grant = credentials.records.get('winch/m-10-0-0-6-22')
   assert.equal(grant.payload.method, 'privateKey')
 })
@@ -139,4 +141,54 @@ test('域只被打开一次，多次调用复用同一句柄', async () => {
   assert.equal(storage.specs.length, 1, 'storageDomain.open 应该只发生一次')
   assert.equal(storage.specs[0].name, 'winch')
   assert.equal(storage.specs[0].version, 1)
+})
+test('withAddConnectionCheck：验证失败不回滚登记，connect 附在结果里', async () => {
+  const wrapped = withAddConnectionCheck(
+    { add: async () => ({ created: true, machine: { id: 'm-10-0-0-5-22' } }) },
+    async () => ({ ok: false, detail: '认证失败：用户名、密码或私钥不被接受。', hint: 'ssh -v root@10.0.0.5' }),
+  )
+  const result = await wrapped.add({ action: 'add', host: '10.0.0.5', user: 'root', password: 'x' })
+  assert.equal(result.created, true, '验证失败时登记必须保留')
+  assert.equal(result.connect.ok, false)
+  assert.match(result.connect.detail, /认证失败/)
+  assert.match(result.connect.hint, /ssh -v root@10\.0\.0\.5/)
+})
+
+test('withAddConnectionCheck：验证通过时 connect.ok 为 true', async () => {
+  const wrapped = withAddConnectionCheck(
+    { add: async () => ({ created: true, machine: { id: 'm-1' } }) },
+    async () => ({ ok: true, detail: 'SSH 可连，认证通过。', hint: '' }),
+  )
+  const result = await wrapped.add({ action: 'add', host: 'h', user: 'root', password: 'x' })
+  assert.equal(result.connect.ok, true)
+})
+
+test('withAddConnectionCheck：verify:false 跳过验证，结果不带 connect 字段', async () => {
+  let called = 0
+  const wrapped = withAddConnectionCheck(
+    { add: async () => ({ created: true, machine: { id: 'm-1' } }) },
+    async () => { called += 1; return { ok: true, detail: '', hint: '' } },
+  )
+  const result = await wrapped.add({ action: 'add', host: 'h', user: 'root', password: 'x', verify: false })
+  assert.equal(called, 0)
+  assert.equal('connect' in result, false)
+})
+
+test('withAddConnectionCheck：verify 自己抛错也不让登记失败', async () => {
+  const wrapped = withAddConnectionCheck(
+    { add: async () => ({ created: true, machine: { id: 'm-1' } }) },
+    async () => { throw new Error('ssh2 依赖缺失') },
+  )
+  const result = await wrapped.add({ action: 'add', host: 'h', user: 'root', password: 'x' })
+  assert.equal(result.created, true)
+  assert.equal(result.connect.ok, false)
+  assert.match(result.connect.detail, /ssh2/)
+})
+
+test('工具 add 在 verify:false 时返回值里没有 connect 字段', async () => {
+  const { machine } = setup()
+  const value = await machine.execute(ALICE, {})
+  assert.equal('connect' in value, false)
+  const text = machine.output.render({}, value)[0].text
+  assert.equal(text.includes('SSH'), false, '未验证时不应出现连接结论')
 })

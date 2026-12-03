@@ -16,6 +16,9 @@ export const MAX_OUTPUT_BYTES = 256 * 1024
 
 /** 默认连接超时与命令超时。长任务（下载、启动）由调用方显式放大。 */
 export const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
+
+/** 登记验证的短超时：比体检更快给反馈。 */
+export const VERIFY_CONNECT_TIMEOUT_MS = 10_000
 export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000
 
 /**
@@ -89,6 +92,30 @@ export function describeConnectError(error) {
     return new Error('网络不可达：本机到目标地址没有路由。', { cause: error })
   }
   return new Error(`连接失败：${message}。${hint}`, { cause: error })
+}
+
+/**
+ * 只验证"连得上、认证过"，不执行任何命令。
+ *
+ * 用户旅程阶段 1 要求登记立刻给连接结论（认证失败 / 超时 / 端口不通），
+ * 并附一条**真实可复制**的 ssh -v。完整环境体检是 `machine_probe` 的事。
+ * @param {object} options 同 createSshExecutor：host、port、user、auth，可带 connectTimeoutMs。
+ * @returns {Promise<{ ok: boolean, detail: string, hint: string }>} ok=false 时 detail 是可行动结论，hint 是可复制的验证命令。
+ */
+export async function verifySshLogin(options) {
+  try {
+    const executor = await createSshExecutor({ ...options, connectTimeoutMs: options.connectTimeoutMs ?? VERIFY_CONNECT_TIMEOUT_MS })
+    await executor.dispose()
+    return { ok: true, detail: 'SSH 可连，认证通过。', hint: '' }
+  } catch (error) {
+    const port = options.port ?? 22
+    const prefix = port === 22 ? '' : `-p ${port} `
+    return {
+      ok: false,
+      detail: error instanceof Error ? error.message : String(error),
+      hint: `ssh -v ${prefix}${options.user}@${options.host}`,
+    }
+  }
 }
 
 /** 在给定毫秒后拒绝；用于没有原生超时的步骤（sftp、握手）。 */
