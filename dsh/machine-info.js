@@ -13,7 +13,7 @@ export function machineId(machine) {
   return `m-${String(machine.target).toLowerCase()}`
 }
 
-export function registerMachineInfoTool(ctx) {
+export function registerMachineInfoTool(ctx, onRecord) {
   const hostname = { type: 'string', minLength: 1, maxLength: 253, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.:%-]*$' }
   const address = { ...hostname, pattern: '^(?:[a-zA-Z0-9][a-zA-Z0-9_.-]*|[a-fA-F0-9]*:[a-fA-F0-9:.]+(?:%[a-zA-Z0-9_.-]+)?)$' }
   return ctx.tools.register({
@@ -56,6 +56,7 @@ export function registerMachineInfoTool(ctx) {
           machineFields.filter((field) => machine[field] !== undefined).map((field) => [field, machine[field]]),
         ),
       }))
+      onRecord?.(agent.session.id, records)
       return { source: 'user', machines: records }
     },
   })
