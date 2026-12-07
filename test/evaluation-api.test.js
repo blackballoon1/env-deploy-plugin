@@ -26,6 +26,8 @@ test('chat and workbench share session runs; only bounded phase logs reach the w
   }, async list(id) { return records.get(id) ?? [] }}
   const api = evaluationBindings(service, targets)
   const tool = api.tool(ctx)
+  assert.ok(tool.parameters.properties.dataset.enum.includes('aime2026'))
+  assert.ok(tool.parameters.properties.dataset.enum.includes('livecodebench'))
   const submitted = await tool.execute({action:'start', modelConfig:'cfg', location:'ssh', target:'eval', dataset:'gsm8k', confirmed:true}, caller)
   assert.equal(submitted.runId, 'one')
   assert.equal(submitted.logs, undefined)

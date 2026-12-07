@@ -1,3 +1,4 @@
+import { datasetConfigs } from './evaluation.js'
 
 const name = 'run_ascend_evaluation'
 const brief = r => ({runId:r.runId, status:r.status, phase:r.phase, dataset:r.dataset, modelConfig:r.modelConfig,
@@ -12,13 +13,13 @@ const ownerId = id => {
 export function evaluationBindings(service, targets) {
   const options = owner => {
     const sshTargets = targets.get(owner) ?? []
-    return {sshTargets, allowedTargets: sshTargets.map(machine => machine.target), localAvailable: service.localAvailable, modelConfigs:service.configs?.() ?? []}
+    return {sshTargets, allowedTargets: sshTargets.map(machine => machine.target), localAvailable: service.localAvailable, modelConfigs:service.configs?.() ?? [], datasets:service.datasets?.() ?? Object.keys(datasetConfigs).filter(id => id !== 'livecodebench')}
   }
   return {
     tool(ctx) {
       return ctx.tools.register({name,description:'在已部署模型上用 AISBench 跑 GSM8K、AIME 等数据集精度/accuracy 测试（包括部署后续测，请先加载 vllm-ascend-test-execution，无需用户点名）。options 查当前会话评测机和受信配置，start 后台真实评测，status 查结果。仅返回摘要，详细结果见测试工作台。',
         parameters:{type:'object',required:['action'],additionalProperties:false,properties:{
-          action:{type:'string',enum:['options','start','status']},confirmed:{type:'boolean'}, location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:['gsm8k','aime2024','ceval','mmlu','gpqa','math500']},runId:{type:'string'},
+          action:{type:'string',enum:['options','start','status']},confirmed:{type:'boolean'}, location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:Object.keys(datasetConfigs)},runId:{type:'string'},
         }},output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
         async execute({action,runId,...input},{agent,signal}) {
           signal?.throwIfAborted()

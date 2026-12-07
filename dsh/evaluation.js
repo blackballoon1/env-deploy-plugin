@@ -6,11 +6,17 @@ import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { validateTarget } from './domain/ssh-target.js'
 
-const datasetConfigs = Object.freeze({
+export const datasetConfigs = Object.freeze({
   gsm8k: 'gsm8k_gen_0_shot_cot_chat_prompt', aime2024: 'aime2024_gen_0_shot_chat_prompt',
+  aime2026: 'aime2026_gen_0_shot_chat_prompt', livecodebench: 'livecodebench_0_shot_chat_v4_v5_v6',
   ceval: 'ceval_gen_0_shot_cot_chat_prompt', mmlu: 'mmlu_gen_0_shot_cot_chat_prompt',
   gpqa: 'gpqa_gen_0_shot_str', math500: 'math500_gen_0_shot_cot_chat_prompt',
 })
+const offlineImage = () => {
+  const value = process.env.DSH_AISBENCH_LCB_SCORER_IMAGE || ''
+  return /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/u.test(value) ? value : ''
+}
+const availableDatasets = () => Object.keys(datasetConfigs).filter(id => id !== 'livecodebench' || offlineImage())
 const shortName = /^[A-Za-z][A-Za-z0-9_]{0,119}$/u
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
 const allowedFile = rootDir => join(rootDir, 'allowed-model-configs.json')
@@ -28,6 +34,11 @@ export const listEvaluationModelConfigs = (rootDir) => {
 const failure = {
   'missing-cli': '评测机的 PATH 中没有 ais_bench，请先准备可信环境。',
   'missing-cwd': '评测机上没有已配置的工作目录。',
+  'aime2026-data': 'AIME 2026 未通过数据预检：需要锁定版本的 30 题 JSONL 和匹配的 SHA-256。',
+  'lcb-isolation': 'LiveCodeBench 需要非 root 评测账号、rootless Podman 及预先装载的离线评分镜像。',
+  'lcb-data': 'LiveCodeBench 数据预检失败：需要锁定版本的加载脚本和全部六个经校验的 JSONL 分片。',
+  'lcb-predictions': '未找到本次 LiveCodeBench 的唯一预测产物，未启动评分。',
+  'lcb-scoring': 'LiveCodeBench 隔离评分失败，请在评测端核对本次日志。',
   timeout: 'AISBench 超过 24 小时上限。',
   'cli-exit': 'AISBench 非零退出，请在评测机检查本次私有日志。',
 }
@@ -94,7 +105,7 @@ function evaluationRunner(sshStream) {
   return async (run, progress, signal) => {
     const script = await readFile(new URL('./evaluation-worker.py', import.meta.url), 'utf8')
     const data = Buffer.from(JSON.stringify({runId: run.runId, modelConfig: run.modelConfig,
-      datasetConfig: datasetConfigs[run.dataset], gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
+      datasetConfig: datasetConfigs[run.dataset], lcbImage: run.dataset === 'livecodebench' ? offlineImage() : '', gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
     const argv = ['-I', '-c', script, data]
     signal.throwIfAborted()
     const child = run.location === 'ssh'
@@ -148,7 +159,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
         run.status = 'failed'; run.error = failure[result.failure]
         if (Number.isInteger(result.code)) run.exitCode = result.code
       } else if (Array.isArray(result?.metrics)) {
-        run.metrics = result.metrics.filter(m => m && typeof m.dataset === 'string' && ['accuracy','score','exact_match','f1'].includes(m.metric) && Number.isFinite(m.value) && typeof m.source === 'string' && m.source.startsWith('outputs/') && !m.source.split('/').includes('..')).slice(0,512)
+        run.metrics = result.metrics.filter(m => m && typeof m.dataset === 'string' && (['accuracy','score','exact_match','f1'].includes(m.metric) || (run.dataset === 'livecodebench' && m.metric === 'pass@1' && m.value >= 0 && m.value <= 100)) && Number.isFinite(m.value) && typeof m.source === 'string' && m.source.startsWith('outputs/') && !m.source.split('/').includes('..')).slice(0,512)
         run.exitCode = 0; run.status = 'incomplete'
         run.error = run.metrics.length ? '读取到本次结果；尚未逐题核对目标 split 的样本完整性，不判定是否达标。' : 'AISBench 已退出，但未读取到可识别的本次结果指标。'
         const ev = result.evidence
@@ -172,6 +183,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     if (location === 'local' && (platform !== 'linux' || target)) throw new Error('本地评测需要 Linux Host，且不接受 SSH 目标。')
     if (location === 'ssh' && (!Array.isArray(allowedTargets) || !allowedTargets.includes(validateTarget(target)))) throw new Error('目标不在本会话已登记机器中。')
     if (typeof dataset !== 'string' || !Object.hasOwn(datasetConfigs, dataset)) throw new Error('不支持的精度数据集。')
+    if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
     if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     if (activeSessions.has(sessionId) || active.size >= 8) throw new Error('本会话已有任务，或 Host 已达并发上限。')
     const runId = randomUUID(), createdAt = iso()
@@ -184,5 +196,5 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     void launch(sessionId, run).catch(() => { /* Disk failure: stale running record is returned as incomplete. */ })
     return initial
   }
-  return {start, get, list, localAvailable: platform === 'linux', configs: () => listEvaluationModelConfigs(rootDir), dispose: () => lifecycle.abort()}
+  return {start, get, list, localAvailable: platform === 'linux', configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => lifecycle.abort()}
 }

@@ -71,5 +71,34 @@ class ResultEvidence(unittest.TestCase):
             self.assertEqual(collect(Path(tmp, 'missing')), [])
 
 
+class NewDatasetPreflight(unittest.TestCase):
+    def test_lcb_predictions_reject_missing_and_duplicate_samples(self):
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        with fixture_dir() as tmp:
+            pred = tmp / 'stamp/predictions/chat/lcb_code_generation_v4_v5_v6.jsonl'
+            pred.parent.mkdir(parents=True)
+            rows = [dict(id=i, success=True, prediction='answer') for i in range(worker['LCB_COUNT'])]
+            def check(items):
+                pred.write_text('\n'.join(map(json.dumps, items)), encoding='utf-8')
+                return worker['lcb_predictions'](tmp)
+            self.assertEqual(check(rows), pred)
+            self.assertIsNone(check(rows[:-1]))
+            self.assertIsNone(check(rows[:-1] + rows[:1]))
+            rows[-1]['success'] = False
+            self.assertIsNone(check(rows))
+
+    def test_registry_rejects_unverified_data_and_collects_pass_at_one(self):
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        with fixture_dir() as tmp:
+            self.assertFalse(worker['valid_aime2026'](tmp / 'missing.jsonl'))
+            self.assertFalse(worker['valid_lcb_data'](tmp))
+            run = tmp / 'outputs'
+            result = run / 'stamp/results/chat/lcb_code_generation_v4_v5_v6.json'
+            result.parent.mkdir(parents=True)
+            result.write_text('{"pass@1":12.5,"accuracy":99}', encoding='utf-8')
+            self.assertEqual([(m['metric'], m['value']) for m in collect(run, livecodebench=True)], [('pass@1', 12.5)])
+            compile(worker['LCB_SCORE'], '<offline-scorer-bootstrap>', 'exec')
+
+
 if __name__ == '__main__':
     unittest.main()

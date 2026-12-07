@@ -17,8 +17,10 @@ description: 用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBe
 - 用户说“跑精度/测 GSM8K”就走本 Skill，不要求重述或点名。先用 `run_ascend_evaluation` 的 `options` 查本会话评测机与受信配置；已有任务查 `status`，不要重复提交。只问真正缺失或有歧义的参数，一次问清。
 - 同会话部署后续测：沿用真实推理验收确认的模型 ID 和服务入口；部署执行中先等到真实推理验收通过，失败或 Mock 不继续。仅复用已知能访问该入口的评测机及指向该服务的受信模型配置；不能仅凭部署节点、唯一配置或名字相似猜测。缺已明确指定的 SSH 评测机时，用 `record_ascend_machines` 同步完整清单。1P 多 D 测统一 API，不逐节点安装。
 - 只用 `run_ascend_evaluation` 启动正式评测，不用通用终端、SSH 排查工具或部署脚本代跑。不要枚举、读取、上传或打开批量 AISBench 日志和逐题产物；聊天只显示任务摘要，工作台显示阶段和指标。只有安装、排障或核验时才按需读同目录 `accuracy.md` 对应章节；定位失败只查询指定运行的少量证据。
-- 缺 AISBench：先在**评测机**检查 PATH 和 `/tmp/poc/bench/.venv/bin/ais_bench`。已获安装授权才准备；查锁定提交的 Python 要求，复用兼容环境或另建独立 Python/venv，不替换系统 Python。安装以同一 venv 的 `ais_bench -h` 成功为准。
+- 缺 AISBench：先在**评测机**核对工作台实际使用的 PATH、工作目录和 CLI；继续使用评测账号专用的 `/tmp/poc/bench`，CLI 为 `/tmp/poc/bench/.venv/bin/ais_bench`。已获授权才安装；按锁定提交选独立 Python/venv，不改系统 Python。注意 `/tmp` 可能随重启或清理而丢失，需留存的结果应及时导出。
+- 纯 API 评测端不需要 CUDA/NPU 推理栈，但不能据此省略 `torch`：实测 AISBench 的运行器经 `mmengine` 导入 `torch`，即使 `ais_bench -h` 成功，运行仍可能失败。锁定版本需要 PyTorch 时，优先使用与架构、Python ABI 和依赖约束匹配的 **CPU wheel**。提交前核对同一 venv 的依赖、运行器导入、模型与数据集配置解析及数据加载；详见 [精度手册](accuracy.md#安装与-python-兼容性)。
 - 提交前按 `accuracy.md` 的「数据集预检」依次区分：工作台是否接入所选用例、评测机的 AISBench 是否有该配置、配置实际读取的题目是否齐全。缺数据时按锁定提交中该数据集的 README 准备，不擅自换年份、下载或重跑。
+- AIME 2026 与 LiveCodeBench 按精度手册下载并校验固定版本，不能用其他年份或时间范围替代。LiveCodeBench 仅在 options 列出且评测端隔离预检通过时提交，由执行器分离推理和断网评分；禁止在普通宿主机执行生成代码。
 - 缺模型配置是另一件事。核对实际服务模型 ID 和受信配置；无法启动就说明缺项，不绕过授权直接发请求。`--dry-run` 不保证零推理；试跑要限定样本数。
 - 用户明确要求执行且信息齐全时用 `start`。收到 runId 就回一句「已提交 <用例>，在 模型部署 → 测试工作台 查看」。问结果才用 `status`，只报实测分数、有效样本数或阻塞原因。完整度未核验不判达标。
 - 性能、硬件、长稳未接入，不改跑精度，不生成演示数据。不要记录或回显凭据。

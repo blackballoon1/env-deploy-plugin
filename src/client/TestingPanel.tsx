@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ClipboardCheck, Target } from 'lucide-react'
 
-const datasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', ceval: 'C-Eval', mmlu: 'MMLU', gpqa: 'GPQA', math500: 'MATH-500' }
+const datasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', aime2026: 'AIME 2026', livecodebench: 'LiveCodeBench (2024-08 – 2025-05)', ceval: 'C-Eval', mmlu: 'MMLU', gpqa: 'GPQA', math500: 'MATH-500' }
 const statuses = { running: '执行中', completed: '已完成', incomplete: '结果不完整', failed: '执行失败' }
 const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: 'AISBench 正在评测', collecting: '提取指标与核对样本' }
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
@@ -36,7 +36,7 @@ function Report({ run }: {run: Run}) {
     <header><strong>{run.testType === 'accuracy' ? (datasets[run.dataset as keyof typeof datasets] ?? run.dataset) : types[run.testType]} · {run.modelConfig}</strong><span>{statuses[run.status] ?? run.status}</span></header>
     {run.status === 'running' && run.phase && <p role="status">{phases[run.phase]}</p>}
     <dl className="detail-grid">
-      {run.testType === 'accuracy' && run.metrics?.filter(m => m.metric === 'accuracy' && Number.isFinite(m.value) && (!m.unit || m.unit === '%')).map((m, i, items) => <div key={`accuracy-${i}`}><dt>{items.length > 1 ? `${m.dataset} · ` : ''}准确率</dt><dd><strong>{m.value.toFixed(2)}%</strong></dd></div>)}
+      {run.testType === 'accuracy' && run.metrics?.filter(m => (m.metric === 'accuracy' || m.metric === 'pass@1') && Number.isFinite(m.value) && (!m.unit || m.unit === '%')).map((m, i, items) => <div key={`accuracy-${i}`}><dt>{items.length > 1 ? `${m.dataset} · ` : ''}{m.metric === 'pass@1' ? 'pass@1' : '准确率'}</dt><dd><strong>{m.value.toFixed(2)}%</strong></dd></div>)}
       <div><dt>运行 ID</dt><dd>{run.runId}</dd></div>
       <div><dt>评测端</dt><dd>{run.location === 'local' ? 'DSH Host 本地' : run.target}</dd></div>
       <div><dt>创建时间</dt><dd>{run.createdAt}</dd></div>
@@ -58,6 +58,7 @@ export function TestingPanel({ sessionId }: {sessionId?: string}) {
   const [configs, setConfigs] = useState<string[]>([])
   const [config, setConfig] = useState('')
   const [dataset, setDataset] = useState('gsm8k')
+  const [enabledDatasets, setEnabledDatasets] = useState<string[]>([])
   const [location, setLocation] = useState<'local' | 'ssh'>('local')
   const [target, setTarget] = useState('')
   const [targets, setTargets] = useState<string[]>([])
@@ -70,7 +71,7 @@ export function TestingPanel({ sessionId }: {sessionId?: string}) {
   const dialog = useRef<HTMLDialogElement>(null)
   const running = runs?.some(run => run.status === 'running')
   const visible = runs?.filter(r => (r.testType ?? 'accuracy') === kind)
-  const canStart = kind === 'accuracy' && !running && !!sessionId && configs.includes(config) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
+  const canStart = kind === 'accuracy' && !running && !!sessionId && configs.includes(config) && enabledDatasets.includes(dataset) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
 
   useEffect(() => {
     if (!sessionId) return
@@ -82,6 +83,9 @@ export function TestingPanel({ sessionId }: {sessionId?: string}) {
         if (!Array.isArray(data.runs) || !Array.isArray(data.modelConfigs) || !data.modelConfigs.every((c: unknown) => typeof c === 'string')) throw new Error('评测服务返回了不兼容的数据。')
         if (!controller.signal.aborted) {
           setRuns(data.runs); setConfigs(data.modelConfigs); setLoadError('')
+          const enabled = Array.isArray(data.datasets) ? data.datasets.filter((id: unknown) => typeof id === 'string' && Object.hasOwn(datasets, id)) : Object.keys(datasets).filter(id => id !== 'aime2026' && id !== 'livecodebench')
+          setEnabledDatasets(enabled)
+          setDataset(previous => enabled.includes(previous) ? previous : enabled[0] ?? 'gsm8k')
           const allowed: string[] = Array.isArray(data.allowedTargets) ? data.allowedTargets.filter((t: unknown) => typeof t === 'string') : []
           setTargets(allowed)
           setTarget(previous => allowed.includes(previous) ? previous : allowed.length === 1 ? allowed[0] : '')
@@ -122,7 +126,7 @@ export function TestingPanel({ sessionId }: {sessionId?: string}) {
         <label>评测端<select value={location} onChange={e => setLocation(e.target.value as typeof location)}><option value="local" disabled={!localAvailable}>DSH Host 本地</option><option value="ssh">已登记 SSH 机器</option></select></label>
         {location === 'ssh' && <label>SSH 目标<select required value={target} onChange={e => setTarget(e.target.value)}><option value="">请选择</option>{targets.map(t => <option key={t}>{t}</option>)}</select></label>}
         <label>模型服务配置<select required value={config} onChange={e => setConfig(e.target.value)}>{!configs.length && <option value="">无可用配置</option>}{configs.map(c => <option key={c}>{c}</option>)}</select></label>
-        <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{Object.entries(datasets).map(([id,name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+        <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{Object.entries(datasets).map(([id,name]) => <option key={id} value={id} disabled={!enabledDatasets.includes(id)}>{name}{id === 'livecodebench' && !enabledDatasets.includes(id) ? '（未配置离线评分）' : ''}</option>)}</select></label>
       </div>
       {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '评测将使用当前会话登记的 SSH 连接和端口。'}</p>}
       {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}

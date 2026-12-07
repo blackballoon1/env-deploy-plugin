@@ -11,10 +11,14 @@ const request = {location:'local', dataset:'gsm8k', modelConfig:'verified_chat',
 async function fixture(t, options = {}) {
   const rootDir = await mkdtemp(join(tmpdir(), 'dsh-eval-test-'))
   const before = process.env.DSH_AISBENCH_MODEL_CONFIGS
+  const beforeImage = process.env.DSH_AISBENCH_LCB_SCORER_IMAGE
+  delete process.env.DSH_AISBENCH_LCB_SCORER_IMAGE
   process.env.DSH_AISBENCH_MODEL_CONFIGS = 'verified_chat,../../bad, --flag,verified_chat'
   t.after(async () => {
     if (before === undefined) delete process.env.DSH_AISBENCH_MODEL_CONFIGS
     else process.env.DSH_AISBENCH_MODEL_CONFIGS = before
+    if (beforeImage === undefined) delete process.env.DSH_AISBENCH_LCB_SCORER_IMAGE
+    else process.env.DSH_AISBENCH_LCB_SCORER_IMAGE = beforeImage
     await rm(rootDir, {recursive:true, force:true})
   })
   return {rootDir, service:createEvaluationService({rootDir, platform:'linux', ...options})}
@@ -102,3 +106,26 @@ for (const [label, result, status] of [['exit zero without result',{metrics:[]},
     assert.equal(final.status, status); assert.deepEqual(final.metrics, []); assert.doesNotMatch(JSON.stringify(final), /credential should not leak/)
   })
 }
+
+
+test('new datasets register; LiveCodeBench needs an administrator-pinned image', async t => {
+  let resolveFinal
+  const {service} = await fixture(t, {executeRun:async run => ({metrics: run.dataset === 'livecodebench' ? [
+    {dataset:'lcb_code_generation_v4_v5_v6', metric:'pass@1', value:71, source:'outputs/stamp/results/chat/lcb_code_generation_v4_v5_v6.json'},
+  ] : []}), onUpdate:(_,run) => {if (run.status !== 'running') resolveFinal(run)}})
+  assert.ok(service.datasets().includes('aime2026'))
+  assert.ok(!service.datasets().includes('livecodebench'))
+  await assert.rejects(service.start('lcb', {...request, dataset:'livecodebench'}), /离线评分镜像/)
+  process.env.DSH_AISBENCH_LCB_SCORER_IMAGE = 'example/scorer:latest'
+  assert.ok(!service.datasets().includes('livecodebench'))
+  process.env.DSH_AISBENCH_LCB_SCORER_IMAGE = 'example/scorer@sha256:' + 'a'.repeat(64)
+  assert.ok(service.datasets().includes('livecodebench'))
+  for (const dataset of ['livecodebench', 'aime2026']) {
+    const done = new Promise(r => {resolveFinal=r})
+    const row = await service.start(dataset, {...request, dataset})
+    assert.equal(row.dataset, dataset)
+    const result = await done
+    assert.equal(result.status, 'incomplete')
+    assert.equal(result.metrics[0]?.value, dataset === 'livecodebench' ? 71 : undefined)
+  }
+})

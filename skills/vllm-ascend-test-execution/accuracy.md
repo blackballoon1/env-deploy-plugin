@@ -17,11 +17,12 @@
 |---|---|
 | GSM8K | `gsm8k_gen_0_shot_cot_chat_prompt.py` |
 | AIME 2024 | `aime2024_gen_0_shot_chat_prompt.py` |
+| AIME 2026 | `aime2026_gen_0_shot_chat_prompt.py` |
 | C-Eval | `ceval_gen_0_shot_cot_chat_prompt.py` |
 | MMLU | `mmlu_gen_0_shot_cot_chat_prompt.py` |
 | GPQA | `gpqa_gen_0_shot_str.py` |
 | MATH-500 | `math500_gen_0_shot_cot_chat_prompt.py` |
-| LiveCodeBench | `livecodebench_code_generate_lite_gen_0_shot_chat.py` |
+| LiveCodeBench | `livecodebench_0_shot_chat_v4_v5_v6.py` |
 
 从评测端只读检查服务连通性和模型名、Python/venv、git、已有 AISBench 及数据、可写工作区和磁盘容量。纯 API 评测不要因评测机没有 NPU 而拒绝。列出要复用/安装/下载的项、来源与版本、运行参数、试跑与正式评估范围、产物位置。等待确认后才修改环境或发起推理；执行位置、目标或范围改变时重新确认。
 
@@ -40,7 +41,7 @@
 
 ### 安装与 Python 兼容性
 
-在实际运行 AISBench 的 Linux 环境检查架构、磁盘、已有 CLI 和解释器；容器内的 Python 不等于宿主机也有。先运行已有 CLI 的帮助命令，能用则不重装。若缺失且用户已授权，使用评测账号专有的 '/tmp/poc/bench'（/tmp 可能被清理）；检查目录归属、权限与符号链接，不用 sudo 改系统 Python，不删旧 venv。
+在实际运行 AISBench 的 Linux 环境检查架构、磁盘、已有 CLI 和解释器；容器内的 Python 不等于宿主机也有。优先复用通过下文预检的环境。若缺失且用户已授权，继续使用评测账号专用的 `/tmp/poc/bench`：源码和数据在 `benchmark/`，新装的独立解释器可放在 `pythons/`，venv 在 `.venv/`，安装临时文件在 `tmp/`。正式评测产物以工作台执行器实际生成的路径为准。安装前确认空间充足、目录归属与权限正确、路径无意外软链；若 `/tmp` 是 tmpfs，还应留意内存用量。`/tmp` 可能被清理或在重启后清空，需要留存的结果应及时导出。不改系统 Python，也不覆盖全局 CLI。
 
 1. 在该目录首次取源码：
 
@@ -60,21 +61,32 @@ PYTHON_BIN="$(uv python find --managed-python 3.11)"
 "$PYTHON_BIN" -V
 ```
 
-3. 首次创建 venv 并安装；已有兼容 venv 从 activate 开始复用。若 .venv 为旧版本则停下，另建新环境并安排切换，不在原目录上重建。
+3. **纯 API 评测优先用 CPU 版 PyTorch，不装 CUDA 依赖，也不盲目去掉 `torch`。** 评测机不做模型推理，但实测提交 `48cd5261` 的运行器经 `mmengine.device` 导入 `torch`。去掉它时 `ais_bench -h` 仍通过，正式启动却报 `ModuleNotFoundError`；CUDA 版 wheel 用 `--no-deps` 安装也会因缺 CUDA 动态库无法导入。该次安装中 cuDNN 单包约 595 MB，一度仅约 0.5 MB/s；这些是现场观测，不是固定大小或速率。先核对锁定版本的直接和传递依赖（如 `accelerate`），再选择与 CPU 架构、Python ABI 和 Linux 平台兼容且满足版本约束的 CPU wheel。优先使用 PyTorch 官方 CPU 源；下载慢时，可复用经核验的 wheelhouse 或组织认可的 HTTPS 镜像。此案例在 aarch64 / Python 3.11 上验证了 `torch 2.15.0+cpu`，不作为其他版本的默认固定值。
+
+   首次建 venv；已有兼容环境直接复用，不在原目录上重建。下例适用于已确认需要 PyTorch 的版本。`TORCH_CPU_WHEEL` 指向已核验的本地 CPU wheel；先装 CPU wheel，并用相同版本约束后续解析，防止依赖解析又换回 CUDA 版。按锁定提交和用例另装实际所需的附加依赖，不默认装完整 `requirements/extra.txt`。
 
 ```bash
-set -eu
-test ! -e .venv && test ! -L .venv || exit 1
+set -euo pipefail
+umask 077
+cd /tmp/poc/bench
+mkdir -p tmp
+export TMPDIR="$PWD/tmp"
+test ! -e .venv && test ! -L .venv
 "${PYTHON_BIN:?选择兼容解释器}" -m venv .venv
 source .venv/bin/activate
+python -m pip install "${TORCH_CPU_WHEEL:?提供已核验的 CPU wheel 绝对路径}"
+torch_version="$(python -c 'from importlib.metadata import version; print(version("torch"))')"
+constraints="$(mktemp "$TMPDIR/cpu-constraints.XXXXXXXX")"
+printf 'torch==%s\n' "$torch_version" > "$constraints"
+export PIP_CONSTRAINT="$constraints"
 cd benchmark
-python -m pip install -e ./ --use-pep517
-python -m pip install -r requirements/api.txt
-python -m pip install -r requirements/extra.txt
+python -m pip install -e ./ --use-pep517 -r requirements/api.txt
+python -m pip check
+python -c 'import torch; assert torch.version.cuda is None; from ais_bench.benchmark.cli.workers import WORK_FLOW'
 ais_bench -h
 ```
 
-4. 安装失败只报失败阶段和首个有效错误。Python 版本不匹配就换解释器；若报 ReadTimeout 或 No matching distribution，检查具体依赖的版本、架构 wheel、索引和**文件下载**可达性，不凭索引首页 HTTP 200 判定可用。允许时仅对本次安装设置 PIP_INDEX_URL 指向认可的 HTTPS 镜像，或用已有 wheelhouse；不要关闭证书验证，不重复启动并发 pip，更不要终止他人的安装进程。安装通过仅表示工具可用，不表示模型精度通过。
+4. **预检与排障**：运行器导入检查以锁定版本的实际入口为准。还要在工作台执行所用的账号、PATH 和工作目录下确认能找到同一个 CLI、解析受信模型及用例配置、加载正确 split；普通交互 SSH 里能运行，不代表后台执行器能找到。若执行器没有接入新路径，由管理员按受支持的方式配置并核验，不静默改全局软链；执行器若固定将产物写入临时目录，则如实报告实际路径和留存限制，不能仅靠改手册称产物已迁移。安装失败时定位首个有效错误；下载慢或找不到 wheel 时，核对实际文件的可达性、版本和平台标签，不凭索引首页 HTTP 200 判断。保持 HTTPS 证书验证，不重复启动并发 pip，不用 `pkill -f` 等宽泛匹配结束进程，停止前须核实是自己启动的确切 PID。安装通过不代表试跑通过或精度达标。
 
 **GSM8K / AIME 数据准备**（每次只准备所选项。从仓库根目录运行，目标目录应是新建或已检查为空；已有数据先核验并复用。教程给出的 OSS 地址为 HTTP，此处要求调用方提供已认可的 HTTPS 镜像地址及独立可信的 SHA-256；没有校验值则标记待核验，不虚构）：
 
@@ -94,7 +106,58 @@ printf '%s  %s\n' "$DATA_SHA256" "$archive" | sha256sum -c -
 unzip -n "$archive"
 ```
 
-**正式精度命令**（仅在试跑通过后；在同一 venv 中，`MODEL_CFG` 必须是已绑定真实服务且 CLI 可解析的任务配置。此处选 GSM8K，其他用例只替换为上表中已核验的配置名）：
+### AIME 2026：下载后即可做数据预检
+
+[锁定提交的 AISBench AIME 2026 README](https://github.com/AISBench/benchmark/blob/48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d/ais_bench/benchmark/configs/datasets/aime2026/README_en.md) 指向 [ModelScope evalscope/aime26](https://modelscope.cn/datasets/evalscope/aime26/summary)。默认取 AIME I + II 共 30 题，不覆盖 AIME 2024。以下为获授权后的 Linux 准备命令：使用发布方固定 revision，SHA-256 已与下载内容核对。投放前先核对工作台实际运行的 `AIS_BENCH_DATASETS_CACHE`；若配置了覆盖，脚本中根目录要换成该值（包含 `ais_bench/datasets` 的上级根，而不是数据叶子目录）。
+
+```bash
+set -euo pipefail
+umask 077
+cd "${AIS_BENCH_DATASETS_CACHE:-/tmp/poc/bench/benchmark}"
+dest=ais_bench/datasets/aime2026
+mkdir -p "$dest"
+staging="$(mktemp -d "$dest/.download.XXXXXXXX")"
+file="$staging/aime2026.jsonl"
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  'https://modelscope.cn/api/v1/datasets/evalscope/aime26/repo?Revision=12ae93b463353acd4d272dbbc7dbecbcfb902642&FilePath=aime2026.jsonl' -o "$file"
+printf '%s  %s\n' '52822957957a3f577d1e9706c36a66a8108a3f99b6aff424cfb72dff0094a9ee' "$file" | sha256sum -c -
+ln -- "$file" "$dest/aime2026.jsonl"    # 目标已存在则失败；应先核验、复用已有文件
+```
+
+工作台用例 ID `aime2026`。提交前确认锁定版本含上述原生配置，校验数据哈希、30 个唯一题目、ID 1–30、每个 `answer` 为 0–999 的整数。报告 `accuracy`；没有逐题完整性证据时不判定达标。
+
+### LiveCodeBench：下载固定快照，配置隔离评分后再提交
+
+使用 [AISBench LiveCodeBench README](https://github.com/AISBench/benchmark/blob/48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d/ais_bench/benchmark/configs/datasets/livecodebench/README.md) 指定的 [LiveCodeBench 官方快照](https://huggingface.co/datasets/livecodebench/code_generation_lite/tree/0fe84c3912ea0c4d4a78037083943e8f0c4dd505)。固定 `livecodebench_0_shot_chat_v4_v5_v6`（`v4_v6`，2024-08 至 2025-05，不是累计 `release_v6`），配置目标 443 题、单次生成 `pass@1`。原生加载脚本先读取六个分片再选子集：六个文件合计约 4.49 GB，另需预留 Git LFS 对象、工作副本、每次运行独立的已验证数据副本和缓存空间；尤其不要在空间紧张的 tmpfs 上直接下载。
+
+```bash
+set -euo pipefail
+umask 077
+cd "${AIS_BENCH_DATASETS_CACHE:-/tmp/poc/bench/benchmark}"
+mkdir -p ais_bench/datasets
+cd ais_bench/datasets
+test ! -e code_generation_lite && test ! -L code_generation_lite
+git lfs version
+GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout \
+  https://huggingface.co/datasets/livecodebench/code_generation_lite code_generation_lite
+cd code_generation_lite
+rev=0fe84c3912ea0c4d4a78037083943e8f0c4dd505
+GIT_LFS_SKIP_SMUDGE=1 git checkout --detach "$rev"
+test "$(git rev-parse HEAD)" = "$rev"
+git lfs pull
+git lfs fsck --objects --pointers HEAD
+test "$(git hash-object --no-filters code_generation_lite.py)" = c71eaf4560b476b6f5c21a5732b10457ce543321
+for shard in test.jsonl test{2..6}.jsonl; do
+  oid="$(git show "HEAD:$shard" | sed -n 's/^oid sha256://p')"
+  printf '%s  %s\n' "$oid" "$shard" | sha256sum -c -
+done
+```
+
+- 数据加载使用固定的上游 Python 脚本且可能反序列化 pickle。仅允许受信快照，校验脚本与六个 LFS 实体；准备后保护源目录权限；工作台会把核验过的脚本和分片复制到本次运行的私有目录，推理和评分使用这一份，避免在校验后复用可被替换的原始文件。保留锁定 AISBench / `datasets` 兼容版本（该提交 `datasets<=3.6.0`，不直接升级到 4.x），以及 `pyext` 等评分依赖。
+- 工作台用例 ID `livecodebench`。管理员须在评测端配置**独立非 root 评测账号、rootless Podman、cgroup v2**，预装带相同 AISBench 版本与依赖的受信评分镜像，在 DSH Host 设置 `DSH_AISBENCH_LCB_SCORER_IMAGE=仓库名@sha256:完整摘要`。镜像须内置 `python3` 和 `ais_bench`，可由容器用户 `10001:10001` 执行；使用 rootless `keep-id` 将评测账号映射到该容器用户，以读取只读挂载。环境中不得有服务凭据或宿主机敏感挂载；不要在部署机的 root 会话运行评分。暂不提供镜像自动构建或拉取。
+- 评测器只有在隔离预检通过后才发起在线推理（`--mode infer`），只把本次 JSONL 预测和已验数据副本挂载到断网、只读根文件系统、受资源限制的容器中做 `--mode eval`，不把在线模型配置传入。无隔离条件就不启动，不能退回普通宿主机执行 `--mode all`。原生评分器不是防分数篡改的对抗式判题系统；隔离保护的是宿主环境，未逐题验证的 `pass@1` 只报分、不判定达标。
+
+**正式精度命令**（仅在试跑通过后；在同一 venv 中，`MODEL_CFG` 必须是已绑定真实服务且 CLI 可解析的任务配置。此处选 GSM8K，非代码执行用例可替换为上表中已核验的配置名；LiveCodeBench 禁用此命令）：
 
 ```bash
 set -euo pipefail
@@ -106,8 +169,8 @@ ais_bench --models "$MODEL_CFG" \
 
 ### 准备与复用约束
 
-- 优先复用经核验的环境。需要源码安装时，在独立工作目录和 venv 中从 `https://github.com/AISBench/benchmark.git` 获取选定版本并记录 commit。在仓库根目录用该 venv 的 Python 执行 `python -m pip install -e ./ --use-pep517`，按选定用例和版本安装 `requirements/api.txt`、`requirements/extra.txt` 中所需依赖。用同一环境执行 `ais_bench -h` 并检查配置可解析；仅帮助命令成功不算试跑通过。
-- 数据优先复用。AIME：核对 `aime.zip` 的可信来源及校验信息，解压到本次使用的数据根目录，确认加载的是 **2024** 题目。GSM8K 等按锁定版本配置取数，不编下载链接。LiveCodeBench：用 Git LFS 获取 `livecodebench/code_generation_lite`，记录 revision/题目时间范围，确认文件不是 LFS 指针。执行生成代码必须使用无凭据、断网且有资源限制的隔离环境；不具备时跳过此项并说明原因。
+- 记录实际评测机、AISBench commit、Python 版本、依赖来源和 CPU wheel 版本。运行前复用已通过上述预检的环境，不重复安装。环境检查或 API 预热失败时先定位原因，不重复提交，也不擅自重启推理服务。
+- 数据优先复用。AIME：核对 `aime.zip` 的可信来源及校验信息，解压到本次使用的数据根目录，确认加载的是 **2024** 题目。GSM8K 等按锁定版本配置取数，不编下载链接。AIME 2026 和 LiveCodeBench 按各自的固定快照流程准备，不换年份或题目时间范围。
 - 由 `vllm_api_general_chat` 模板派生**本次运行专用**配置，不改仓库公共模板。配置 `VLLMCustomAPIChat` 的 host/port、服务模型名 `model`、此版本要求的 `path`（如 tokenizer 须在评测端可读）、输出长度、batch、请求速率、重试与生成参数；保留 `trust_remote_code=False`。记录采样参数和 seed，未固定 seed 不承诺逐次一致。若使用 `extract_non_reasoning_content`，试跑要验证最终答案未被删掉。密钥不进命令预览、产物索引或日志。
 
 ### 在线服务配置核对
