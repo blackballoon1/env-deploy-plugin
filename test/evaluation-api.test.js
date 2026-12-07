@@ -45,8 +45,8 @@ test('chat and workbench share session runs; only bounded phase logs reach the w
 
 test('targets come from same-session registration and successful SSH login', async () => {
   const targets = createEvaluationTargets()
-  const machines = registerMachineInfoTool(ctx, targets.record)
-  const ssh = registerSshLoginTool(ctx, async () => ({target:'ssh-'+'a'.repeat(32), port:2200, username:'test'}), targets.record)
+  const machines = registerMachineInfoTool(ctx, undefined, targets.record)
+  const ssh = registerSshLoginTool(ctx, async () => ({target:'ssh-'+'a'.repeat(32), port:2200, username:'test'}), undefined, targets.record)
   machines.execute({machines:[{target:'eval', username:'ops', port:2222}]}, caller)
   await ssh.execute({hostname:'eval', username:'test', password:'secret'}, caller)
   assert.deepEqual(targets.get('s1'), [{target:'ops@eval', port:2222},{target:'ssh-'+'a'.repeat(32), port:2200}])

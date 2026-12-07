@@ -19,26 +19,35 @@ const initialSection = locationParams.get('official')
 const initialOfficialModel = locationParams.get('model')
 const initialVersion = locationParams.get('version') ?? officialVersions[0]
 
+interface WorkbenchSnapshot extends SessionOperationsData {
+  type: 'model-deployment:session'
+  schemaVersion?: 1
+  sessionId?: string
+  revision?: number
+  sessionConnected: boolean
+  realTask?: RealDeploymentTask
+  planPreview?: { seq: number; plan: DeploymentPlanPreview }
+  official?: OfficialSelection
+  model?: string
+}
+
 function App({ embedded }: { embedded: boolean }) {
-  const [sessionConnected, setSessionConnected] = useState<boolean>()
-  const [sessionId, setSessionId] = useState<string>()
-  const [operations, setOperations] = useState<SessionOperationsData>()
-  const [realTask, setRealTask] = useState<RealDeploymentTask>()
-  const [sessionPreview, setSessionPreview] = useState<{ seq: number; plan: DeploymentPlanPreview }>()
+  const [operations, setOperations] = useState<WorkbenchSnapshot>()
   const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview; scripts: Script[] }>()
-  const [official, setOfficial] = useState<OfficialSelection | undefined>(() => embedded && initialSection && initialOfficialModel
-    ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : undefined)
-  const [registeredModel, setRegisteredModel] = useState<string>()
   const [now, setNow] = useState(Date.now)
   const [workbench, setWorkbench] = useState<'deployment' | 'testing'>('deployment')
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
+  const [monitoringMachineId, setMonitoringMachineId] = useState<string>()
   const [analysis, setAnalysis] = useState<AgentRequest>()
   const [copyStatus, setCopyStatus] = useState('')
   const analysisDialog = useRef<HTMLDialogElement>(null)
 
+  const { sessionConnected, realTask, planPreview: sessionPreview, model: registeredModel } = operations ?? {}
+  const official: OfficialSelection | undefined = !operations && embedded && initialSection && initialOfficialModel
+    ? { model: initialOfficialModel, version: initialVersion, section: initialSection } : operations?.official
   const pendingModel = registeredModel ?? realTask?.model ?? official?.model
   const [resolvedOfficial, setResolvedOfficial] = useState<{ key: string; mode: string; source: string }>()
-  const officialKey = official ? JSON.stringify([official.model, official.version, official.section]) : ''
+  const officialKey = official ? JSON.stringify([operations?.sessionId, official.model, official.version, official.section]) : ''
   const resolveMode = useCallback((mode: string, source: string) => setResolvedOfficial({ key: officialKey, mode, source }), [officialKey])
   const matchingOfficial = resolvedOfficial?.key === officialKey ? resolvedOfficial : undefined
   const officialSource = official?.source ?? matchingOfficial?.source
@@ -71,22 +80,11 @@ function App({ embedded }: { embedded: boolean }) {
   useEffect(() => {
     if (!embedded) return
     const origin = window.location.origin
-    const receive = (event: MessageEvent) => {
+    const receive = (event: MessageEvent<WorkbenchSnapshot>) => {
       if (event.origin !== origin || event.source !== window.parent) return
       if (event.data?.type !== 'model-deployment:session') return
-      const { realTask, planPreview, official, model, tutorial, machines, probe, probeActivity, prepareProbeActivity,
-        delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, progress, logView, runView,
-        sshConnectionRevision, planApprovalActive, planDeliveryProgress, singleDeployment, machineProbes } = event.data
-      setSessionConnected(event.data.sessionConnected !== false)
-      setSessionId(event.data.sessionConnected !== false && typeof event.data.sessionId === 'string' ? event.data.sessionId : undefined)
-      setRealTask(realTask)
-      setSessionPreview(planPreview)
+      setOperations({ ...event.data, sessionConnected: event.data.sessionConnected !== false })
       setNow(Date.now())
-      setOfficial(official)
-      setRegisteredModel(model)
-      setOperations({ tutorial, machines, probe, machineProbes, probeActivity, prepareProbeActivity, delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, singleDeployment,
-        progress, logView, sshConnectionRevision, planDeliveryProgress, planApprovalActive: planApprovalActive === true,
-        runView: typeof runView === 'string' ? runView : undefined })
     }
     window.addEventListener('message', receive)
     window.parent.postMessage({ type: 'model-deployment:ready' }, origin)
@@ -102,6 +100,7 @@ function App({ embedded }: { embedded: boolean }) {
 
   function navigate(destination: Destination) {
     setWorkbench('deployment')
+    if (destination.tab === 'monitoring' && destination.machineId !== undefined) setMonitoringMachineId(destination.machineId)
     setNavigation((current) => ({ destination, id: current.id + 1 }))
   }
 
@@ -122,7 +121,7 @@ function App({ embedded }: { embedded: boolean }) {
     {!embedded && <header className="app-bar">
       <div className="brand">
         <span className="brand-icon"><Workflow size={19} strokeWidth={2.25} /></span>
-        <strong>DSH</strong><ChevronRight className="breadcrumb" size={15} /><span>模型部署</span>
+        <strong>DSH</strong><ChevronRight className="breadcrumb" size={15} /><span>POC测试</span>
       </div>
       {version}
     </header>}
@@ -145,10 +144,11 @@ function App({ embedded }: { embedded: boolean }) {
               : sessionConnected === undefined ? '正在同步 DSH 会话数据…'
                 : '当前会话暂无部署记录。'}</p>}
           <DeploymentPanel snapshot={displaySnapshot} scriptPreparation={scriptPreparation} destination={navigation.destination} navigationId={navigation.id} navigate={navigate}
+            monitoringMachineId={monitoringMachineId} onMonitoringMachineChange={setMonitoringMachineId}
             askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
-          {workbench === 'testing' && <TestingPanel key={sessionId} sessionId={sessionId} />}
+          {workbench === 'testing' && <TestingPanel key={operations?.sessionId} sessionId={operations?.sessionId} />}
         </div>
       </div>
     </div>

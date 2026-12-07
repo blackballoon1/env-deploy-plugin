@@ -16,19 +16,20 @@ import { deploymentRunsResource } from './infrastructure/http/single-node-run-vi
 import { registerMachineConnectionsTool, registerMachineInfoTool } from './tools/machine-info.js'
 import { registerModelInfoTool } from './tools/model-info.js'
 import { createDeploymentTaskService } from './service/deployment-task.js'
+import { createWorkbenchService } from './service/workbench-session.js'
+import { workbenchSessionResource } from './infrastructure/http/workbench-session-resource.js'
 import { createLocalTaskClient, requestTaskService } from './infrastructure/http/task-client.js'
 import { createTaskRuntime } from './infrastructure/http/task-service.js'
 import { registerDeploymentTaskTool } from './tools/deployment-task-tool.js'
 import { registerDeploymentPreviewTool } from './tools/deployment-preview.js'
-import { registerMachineProbeTool } from './tools/machine-probe-tool.js'
 import { createMetricsSampler } from './service/metrics-sampler.js'
 import { metricsResource } from './infrastructure/http/metrics-resource.js'
 import { sshConnectionsResource } from './infrastructure/http/ssh-connections-resource.js'
 import { ownerResource } from './infrastructure/http/workbench-access.js'
 import { createSshService } from './infrastructure/ssh/ssh-service.js'
+import { inspectLocalUpload } from './infrastructure/ssh/local-upload-source.js'
 import { registerSshLoginTool } from './tools/ssh-login-tool.js'
-import { registerSshSessionTool } from './tools/ssh-session-tool.js'
-import { createSshSessions } from './service/ssh-sessions.js'
+import { registerSshExecTool, registerSshUploadTool } from './tools/ssh-tools.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 import { createEvaluationService } from './evaluation.js'
@@ -118,7 +119,7 @@ export async function apply(ctx) {
   }
   const ssh = await createSshService()
   ctx.effect(() => () => ssh.dispose())
-  const { dispose: _dispose, listConnections, registerConnection, openShell, ...sshOperations } = ssh
+  const { dispose: _dispose, listConnections, registerConnection, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
   const evaluationTargets = createEvaluationTargets()
   const profileDir = process.env.DSH_PROFILE_DIR || process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -130,22 +131,20 @@ export async function apply(ctx) {
     kind: 'exact', path: `${route}/evaluations`, auth: 'required',
     resource: ownerResource(ctx.connection, evaluation.resource),
   }))
-  ctx.effect(() => registerSshLoginTool(ctx, registerConnection, evaluationTargets.record))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
   ctx.effect(() => registerOfficialScriptTool(ctx, lookupDeployment))
   const taskClient = await setupTaskClient(ctx, ssh.stream)
+  const workbench = createWorkbenchService(taskClient)
   const deploymentTasks = createDeploymentTaskService({ request: taskClient, lookup: lookupDeployment })
-  ctx.effect(() => registerModelInfoTool(ctx))
-  ctx.effect(() => registerDeploymentPreviewTool(ctx))
+  ctx.effect(() => registerSshLoginTool(ctx, registerConnection, workbench.update, evaluationTargets.record))
+  ctx.effect(() => registerModelInfoTool(ctx, workbench.update))
+  ctx.effect(() => registerDeploymentPreviewTool(ctx, workbench.update))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
-  ctx.effect(() => registerMachineInfoTool(ctx, evaluationTargets.record))
+  ctx.effect(() => registerMachineInfoTool(ctx, workbench.update, evaluationTargets.record))
   ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
-  ctx.effect(() => registerMachineProbeTool(ctx, {
-    run: ssh.run, runDetailed: ssh.runDetailed, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe, deploymentTasks,
-  }))
   ctx.effect(() => registerScriptPreviewTool(ctx))
   ctx.effect(() => registerRealLogQuery(ctx, taskClient))
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/logs`, auth: 'required', resource: (request) => liveLogResponse(request, taskClient) }))
@@ -154,15 +153,14 @@ export async function apply(ctx) {
   const jobs = createSingleNodeDeploymentService({ ssh })
   ctx.effect(() => () => jobs.dispose())
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/runs`, auth: 'required', resource: deploymentRunsResource(scriptRuns, jobs) }))
+  ctx.effect(() => registerSshExecTool(ctx, ssh, workbench.update))
+  ctx.effect(() => registerSshUploadTool(ctx, ssh, inspectLocalUpload))
+  ctx.effect(() => registerScriptDeliveryTool(ctx, ssh, deploymentTasks))
+  ctx.effect(() => registerScriptRunTool(ctx, scriptRuns, deploymentTasks))
   ctx.inject(['approval'], (deliveryCtx) => {
-    const sessions = createSshSessions({ openShell })
-    deliveryCtx.effect(() => () => sessions.dispose())
-    deliveryCtx.effect(() => registerSshSessionTool(deliveryCtx, { sessions, listConnections, resolveTarget: ssh.resolveTarget }))
     deliveryCtx.effect(() => registerSingleNodeDeployTool(deliveryCtx, { ssh, jobs }))
     deliveryCtx.effect(() => registerDeploymentTaskTool(deliveryCtx, deploymentTasks))
     deliveryCtx.effect(() => registerLogWatchTool(deliveryCtx, taskClient))
-    deliveryCtx.effect(() => registerScriptDeliveryTool(deliveryCtx, ssh, deploymentTasks))
-    deliveryCtx.effect(() => registerScriptRunTool(deliveryCtx, scriptRuns, deploymentTasks))
   })
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: `${route}/official`, auth: 'required', resource: officialResponse }))
   // 监控页按需采样：只读执行，短 TTL 缓存，需要登录会话。
@@ -173,6 +171,10 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: `${route}/ssh-connections`, auth: 'required',
     resource: ownerResource(ctx.connection, sshConnectionsResource(listConnections)),
+  }))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/workbench-session`, auth: 'required',
+    resource: ownerResource(ctx.connection, workbenchSessionResource(workbench.read)),
   }))
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

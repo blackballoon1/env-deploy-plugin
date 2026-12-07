@@ -1,5 +1,6 @@
-import { createHash } from 'node:crypto'
-import { uploadDirectory, validateUploadFiles } from '../../domain/upload-path.js'
+import { createHash, randomUUID } from 'node:crypto'
+import { remoteUploadFile, uploadDirectory, validateUploadFiles } from '../../domain/upload-path.js'
+import { assertUnchangedSource, openLocalUpload } from './local-upload-source.js'
 import { waitFor } from './ssh2-operation.js'
 
 function openSftp(client, signal) {
@@ -93,5 +94,90 @@ export async function uploadFiles(acquire, { directory, files, verify = false },
     }
   } finally {
     lease.release()
+  }
+}
+
+function sftpRequest(sftp, signal, method, ...args) {
+  signal?.throwIfAborted()
+  const pending = new Promise((resolve, reject) => {
+    sftp[method](...args, (error, value) => error ? reject(error) : resolve(value))
+  })
+  return waitFor(pending, signal)
+}
+
+async function publishLocalFile(sftp, temporary, remotePath, signal) {
+  if (typeof sftp.ext_openssh_rename === 'function') {
+    try {
+      await sftpRequest(sftp, signal, 'ext_openssh_rename', temporary, remotePath)
+      return
+    } catch (error) {
+      if (Number(error.code) !== 8 && error.message !== 'Server does not support this extended request') throw error
+    }
+  }
+  // SFTP v3 rename can publish to a new path without removing an existing destination.
+  try {
+    await sftpRequest(sftp, signal, 'rename', temporary, remotePath)
+  } catch (error) {
+    signal?.throwIfAborted()
+    throw new Error(`远端 SFTP 不支持原子覆盖，文件发布失败：${error.message}`, { cause: error })
+  }
+}
+
+async function transferLocalFile(sftp, file, identity, remotePath, directory, signal) {
+  const temporary = `${directory === '/' ? '' : directory}/.dsh-upload-${randomUUID()}`
+  let opened = false
+  let handle
+  let bytesTransferred = 0
+  try {
+    if (directory !== '/') await waitFor(ensureSftpUploadDirectory(sftp, directory, signal), signal)
+    handle = await sftpRequest(sftp, signal, 'open', temporary, 'wx', 0o600)
+    opened = true
+    const buffer = Buffer.alloc(64 * 1024)
+    const size = Number(identity.size)
+    while (bytesTransferred < size) {
+      signal?.throwIfAborted()
+      const length = Math.min(buffer.length, size - bytesTransferred)
+      const { bytesRead } = await file.read(buffer, 0, length, bytesTransferred)
+      if (!bytesRead) throw new Error('本地源文件在传输期间缩短。')
+      await sftpRequest(sftp, signal, 'write', handle, buffer, 0, bytesRead, bytesTransferred)
+      bytesTransferred += bytesRead
+    }
+    await sftpRequest(sftp, signal, 'close', handle)
+    handle = undefined
+    assertUnchangedSource(identity, await file.stat({ bigint: true }))
+    await publishLocalFile(sftp, temporary, remotePath, signal)
+    return bytesTransferred
+  } catch (error) {
+    if (opened) {
+      const cleanup = AbortSignal.timeout(2000)
+      if (handle) await sftpRequest(sftp, cleanup, 'close', handle).catch(() => {})
+      if (!cleanup.aborted) await sftpRequest(sftp, cleanup, 'unlink', temporary).catch(() => {})
+    }
+    throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), {
+      name: error?.name ?? 'Error', bytesTransferred,
+    })
+  }
+}
+
+export async function uploadLocalFile(acquire, { source, remotePath }, { signal } = {}) {
+  const { directory } = remoteUploadFile(remotePath)
+  signal?.throwIfAborted()
+  const file = await openLocalUpload(source)
+  try {
+    signal?.throwIfAborted()
+    const lease = acquire()
+    try {
+      const client = await waitFor(lease.client, signal)
+      const sftp = await openSftp(client, signal)
+      try {
+        return await transferLocalFile(sftp, file, source.identity, remotePath, directory, signal)
+      } finally {
+        try { sftp.end() } catch { /* 会话可能已关闭 */ }
+      }
+    } finally {
+      lease.release()
+    }
+  } finally {
+    await file.close()
   }
 }
