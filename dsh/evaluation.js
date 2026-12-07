@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { sshCliBackend, validateTarget } from './remote.js'
+import { StringDecoder } from 'node:string_decoder'
+import { validateTarget } from './domain/ssh-target.js'
 
 const datasetConfigs = Object.freeze({
   gsm8k: 'gsm8k_gen_0_shot_cot_chat_prompt', aime2024: 'aime2024_gen_0_shot_chat_prompt',
@@ -33,36 +34,80 @@ const failure = {
 const iso = () => new Date().toISOString()
 const clone = structuredClone
 
-function localWorker(argv) {
+const phases = Object.freeze({
+  preflight: '正在检查评测机的 AISBench 环境。',
+  evaluating: 'AISBench 已启动；原始执行日志和逐题产物仅留评测机。',
+  collecting: 'AISBench 已退出，正在提取指标并核对样本。',
+})
+const workerOutputLimit = 512 * 1024
+const quote = value => `'${value.replaceAll("'", "'\\''")}'`
+
+// stdout is a small worker protocol, never the AISBench terminal. Drain and discard stderr.
+export function readEvaluationWorker(child, progress, signal) {
   return new Promise((resolve, reject) => {
-    let output = '', size = 0
-    const child = spawn('python3', argv, { stdio: ['ignore', 'pipe', 'ignore'], shell: false })
-    child.stdout.on('data', chunk => {
-      size += chunk.length
-      if (size <= 512 * 1024) output += chunk
-      else child.kill()
+    let settled = false, pending = '', size = 0, result
+    const decoder = new StringDecoder('utf8')
+    const finish = (error, stop = false) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', abort)
+      if (stop) child.kill()
+      if (error) reject(error)
+      else resolve(result)
+    }
+    const abort = () => finish(new Error('评测跟踪已停止。'), true)
+    const timer = setTimeout(abort, 24 * 3600000 + 90000)
+    function read(line) {
+      if (!line.trim()) return
+      const message = JSON.parse(line)
+      if (Object.hasOwn(phases, message?.phase)) progress(message.phase)
+      else if (message?.result && result === undefined) result = message.result
+      else throw new Error('无效的评测进度消息。')
+    }
+    child.stdout.on('data', (chunk) => {
+      if (settled) return
+      try {
+        size += chunk.length
+        if (size > workerOutputLimit) throw new Error('评测摘要超过上限。')
+        const lines = (pending + decoder.write(chunk)).split('\n')
+        pending = lines.pop()
+        for (const line of lines) read(line)
+      } catch (error) { finish(error, true) }
     })
-    child.once('error', reject)
-    child.once('close', code => code === 0 && size <= 512 * 1024 ? resolve(output) : reject(new Error('worker failed')))
+    child.stderr?.resume()
+    child.on('error', (error) => finish(error, true))
+    child.once('close', (code) => {
+      if (settled) return
+      try {
+        read(pending + decoder.end())
+        if (code !== 0 || result === undefined) throw new Error('评测跟踪中断或未收到结果。')
+        finish()
+      } catch (error) { finish(error) }
+    })
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
   })
 }
-const quote = value => `'${value.replaceAll("'", "'\\''")}'`
-async function execute(run) {
-  const script = await readFile(new URL('./evaluation-worker.py', import.meta.url), 'utf8')
-  const data = Buffer.from(JSON.stringify({runId: run.runId, modelConfig: run.modelConfig,
-    datasetConfig: datasetConfigs[run.dataset], gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
-  const argv = ['-I', '-c', script, data]
-  // OpenSSH resolves the registered Host alias, uses its identity and verifies known_hosts.
-  // Both backend variants join remote argv as shell words, so quote every word once.
-  const output = run.location === 'ssh'
-    ? await sshCliBackend().run(run.target, [['python3', ...argv].map(quote).join(' ')], {timeout: 24 * 3600000 + 90000})
-    : await localWorker(argv)
-  return JSON.parse(output)
+
+function evaluationRunner(sshStream) {
+  return async (run, progress, signal) => {
+    const script = await readFile(new URL('./evaluation-worker.py', import.meta.url), 'utf8')
+    const data = Buffer.from(JSON.stringify({runId: run.runId, modelConfig: run.modelConfig,
+      datasetConfig: datasetConfigs[run.dataset], gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
+    const argv = ['-I', '-c', script, data]
+    signal.throwIfAborted()
+    const child = run.location === 'ssh'
+      ? sshStream(run.target, ['python3', ...argv.map(quote)], {port: run.port})
+      : spawn('python3', argv, { stdio: ['ignore', 'pipe', 'ignore'], shell: false })
+    return readEvaluationWorker(child, progress, signal)
+  }
 }
 
-export function createEvaluationService({rootDir, onUpdate, executeRun = execute, platform = process.platform} = {}) {
+export function createEvaluationService({rootDir, onUpdate, sshStream, executeRun = evaluationRunner(sshStream), platform = process.platform} = {}) {
   if (!rootDir) throw new Error('需要私有评测记录目录。')
-  const active = new Set(), activeSessions = new Set()
+  const active = new Map(), activeSessions = new Set()
+  const lifecycle = new AbortController()
   function folder(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 1024) throw new Error('需要有效的会话。')
     return join(rootDir, createHash('sha256').update(sessionId).digest('hex'))
@@ -81,8 +126,9 @@ export function createEvaluationService({rootDir, onUpdate, executeRun = execute
     if (typeof runId !== 'string' || !uuid.test(runId)) return null
     try {
       const run = JSON.parse(await readFile(join(dir, `${runId}.json`), 'utf8'))
-      if (run.status === 'running' && !active.has(runId)) return {...run, status:'incomplete', error:'Host 已失去本次执行跟踪；请核对评测机产物，不自动重跑。'}
-      return run
+      if (run.status !== 'running') return run
+      const current = active.get(runId)
+      return current ? clone(current) : {...run, status:'incomplete', error:'Host 已失去本次执行跟踪；请核对评测机产物，不自动重跑。'}
     } catch (e) { if (e.code === 'ENOENT') return null; throw e }
   }
   async function list(sessionId) {
@@ -93,7 +139,11 @@ export function createEvaluationService({rootDir, onUpdate, executeRun = execute
   }
   async function launch(sessionId, run) {
     try {
-      const result = await executeRun(clone(run))
+      const result = await executeRun(clone(run), (phase) => {
+        if (!Object.hasOwn(phases, phase) || run.logs.length >= 4 || run.phase === phase) return
+        run.phase = phase
+        run.logs.push(`${iso()} ${phases[phase]}`)
+      }, lifecycle.signal)
       if (result && Object.hasOwn(failure, result.failure)) {
         run.status = 'failed'; run.error = failure[result.failure]
         if (Number.isInteger(result.code)) run.exitCode = result.code
@@ -107,12 +157,13 @@ export function createEvaluationService({rootDir, onUpdate, executeRun = execute
         }
       } else throw new Error('invalid worker result')
     } catch {
-      run.status = 'failed'; run.error = '无法确认评测执行结果。请核对评测机 Python 3、连接、运行环境与本次产物。'
+      run.status = 'failed'; run.error = '无法确认评测执行结果。请核对评测机 Python 3、连接及本次产物；跟踪中断不代表远端任务已停止。'
     }
     run.finishedAt = iso(); run.logs.push(`${run.finishedAt} ${run.error || '已核对标准 GSM8K test split 的全部 1319 个样本及 accuracy；未设阈值。'}`)
     try { await store(sessionId, run) } finally { active.delete(run.runId); activeSessions.delete(sessionId) }
   }
-  async function start(sessionId, input, {allowedTargets = []} = {}) {
+  async function start(sessionId, input, {allowedTargets = [], sshTargets = []} = {}) {
+    lifecycle.signal.throwIfAborted()
     folder(sessionId)
     if (!input || input.confirmed !== true) throw new Error('开始真实推理前需要明确确认。')
     if (Object.keys(input).some(k => !['location','target','modelConfig','dataset','confirmed'].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
@@ -124,13 +175,14 @@ export function createEvaluationService({rootDir, onUpdate, executeRun = execute
     if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     if (activeSessions.has(sessionId) || active.size >= 8) throw new Error('本会话已有任务，或 Host 已达并发上限。')
     const runId = randomUUID(), createdAt = iso()
-    const run = {runId, testType:'accuracy', status:'running', location, ...(location === 'ssh' ? {target} : {}),
-      modelConfig, dataset, createdAt, logs:[`${createdAt} 已提交 AISBench 后台执行；原始日志仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-aisbench-${runId}`}
-    active.add(runId); activeSessions.add(sessionId)
+    const port = location === 'ssh' ? sshTargets.find(machine => machine.target === target)?.port : undefined
+    const run = {runId, testType:'accuracy', status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
+      modelConfig, dataset, createdAt, phase:'submitted', logs:[`${createdAt} 已提交 AISBench 后台执行；原始日志仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-aisbench-${runId}`}
+    active.set(runId, run); activeSessions.add(sessionId)
     try { await store(sessionId, run) } catch (e) { active.delete(runId); activeSessions.delete(sessionId); throw e }
     const initial = clone(run)
     void launch(sessionId, run).catch(() => { /* Disk failure: stale running record is returned as incomplete. */ })
     return initial
   }
-  return {start, get, list, configs: () => listEvaluationModelConfigs(rootDir)}
+  return {start, get, list, localAvailable: platform === 'linux', configs: () => listEvaluationModelConfigs(rootDir), dispose: () => lifecycle.abort()}
 }

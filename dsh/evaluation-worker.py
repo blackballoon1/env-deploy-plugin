@@ -141,6 +141,7 @@ def collect(directory):
 
 
 def run(args):
+    emit({'phase': 'preflight'})
     os.umask(0o077)
     root = Path('/tmp', 'dsh-aisbench-' + args['runId'])
     root.mkdir(mode=0o700, exist_ok=False)
@@ -164,6 +165,7 @@ def run(args):
     with (root / 'aisbench.log').open('xb') as log:
         process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
+        emit({'phase': 'evaluating'})
         try:
             code = process.wait(timeout=24 * 3600)
         except subprocess.TimeoutExpired:
@@ -172,6 +174,7 @@ def run(args):
             return {'failure': 'timeout'}
     if code != 0:
         return {'failure': 'cli-exit', 'code': code}
+    emit({'phase': 'collecting'})
     metrics = collect(output)
     evidence = None
     if args['datasetConfig'] == 'gsm8k_gen_0_shot_cot_chat_prompt':
@@ -183,5 +186,9 @@ def run(args):
     return {'metrics': metrics, 'evidence': evidence}
 
 
+def emit(message):
+    print(json.dumps(message, allow_nan=False), flush=True)
+
+
 if __name__ == '__main__':
-    print(json.dumps(run(json.loads(base64.b64decode(sys.argv[1]))), allow_nan=False))
+    emit({'result': run(json.loads(base64.b64decode(sys.argv[1])))})

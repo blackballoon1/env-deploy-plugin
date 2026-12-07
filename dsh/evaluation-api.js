@@ -1,19 +1,27 @@
 
 const name = 'run_ascend_evaluation'
-const brief = r => ({runId:r.runId, status:r.status, dataset:r.dataset, modelConfig:r.modelConfig, metrics:r.metrics.slice(0,3).map(({metric,value})=>({metric,value})), ...(r.error && {note:r.error})})
+const brief = r => ({runId:r.runId, status:r.status, phase:r.phase, dataset:r.dataset, modelConfig:r.modelConfig,
+  metrics:r.metrics.slice(0,3).map(({metric,value})=>({metric,value})),
+  ...(r.evidence && {samples: { expected: r.evidence.expected, valid: r.evidence.valid, correct: r.evidence.correct }}),
+  ...(r.error && {note:r.error})})
+const workbenchRun = r => ({...r, logs:r.logs.slice(-5).map(line => line.slice(0, 300)), metrics:r.metrics.slice(0, 40)})
 const ownerId = id => {
   if (typeof id !== 'string' || !/^[a-zA-Z0-9][\w.:-]{0,199}$/.test(id)) throw new Error('需要有效的当前 DSH 会话。')
   return id
 }
 export function evaluationBindings(service, targets) {
-  const options = owner => ({allowedTargets: targets.get(owner) ?? [], localAvailable: process.platform === 'linux', modelConfigs:service.configs?.() ?? []})
+  const options = owner => {
+    const sshTargets = targets.get(owner) ?? []
+    return {sshTargets, allowedTargets: sshTargets.map(machine => machine.target), localAvailable: service.localAvailable, modelConfigs:service.configs?.() ?? []}
+  }
   return {
     tool(ctx) {
-      return ctx.tools.register({name,description:'精度评测：options 查询可选机器/配置，start 后台执行，status 读取最近或指定任务。仅返回摘要，详细结果见测试工作台。',
+      return ctx.tools.register({name,description:'在已部署模型上用 AISBench 跑 GSM8K、AIME 等数据集精度/accuracy 测试（包括部署后续测，请先加载 vllm-ascend-test-execution，无需用户点名）。options 查当前会话评测机和受信配置，start 后台真实评测，status 查结果。仅返回摘要，详细结果见测试工作台。',
         parameters:{type:'object',required:['action'],additionalProperties:false,properties:{
           action:{type:'string',enum:['options','start','status']},confirmed:{type:'boolean'}, location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:['gsm8k','aime2024','ceval','mmlu','gpqa','math500']},runId:{type:'string'},
         }},output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
-        async execute({action,runId,...input},{agent,callId,signal}) {
+        async execute({action,runId,...input},{agent,signal}) {
+          signal?.throwIfAborted()
           const owner=ownerId(agent?.session?.id)
           if(action==='options') return options(owner)
           if(action==='status') {
@@ -33,7 +41,7 @@ export function evaluationBindings(service, targets) {
         const url=new URL(request.url)
         if(request.method==='GET') {
           const owner=ownerId(url.searchParams.get('sessionId'))
-          return json({...options(owner),runs:(await service.list(owner)).slice(0,30)})
+          return json({...options(owner),runs:(await service.list(owner)).slice(0,30).map(workbenchRun)})
         }
         if(request.method!=='POST') return json({error:'不支持的方法'},405)
         if(request.headers.get('origin')!==url.origin || !/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??'')) return json({error:'需要同源 JSON 请求。'},403)

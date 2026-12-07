@@ -21,6 +21,7 @@ const initialVersion = locationParams.get('version') ?? officialVersions[0]
 
 function App({ embedded }: { embedded: boolean }) {
   const [sessionConnected, setSessionConnected] = useState<boolean>()
+  const [sessionId, setSessionId] = useState<string>()
   const [operations, setOperations] = useState<SessionOperationsData>()
   const [realTask, setRealTask] = useState<RealDeploymentTask>()
   const [sessionPreview, setSessionPreview] = useState<{ seq: number; plan: DeploymentPlanPreview }>()
@@ -77,6 +78,7 @@ function App({ embedded }: { embedded: boolean }) {
         delivery, batchDelivery, latestDeliveryStatus, scripts, olderScripts, progress, logView, runView,
         sshConnectionRevision, planApprovalActive, planDeliveryProgress, singleDeployment, machineProbes } = event.data
       setSessionConnected(event.data.sessionConnected !== false)
+      setSessionId(event.data.sessionConnected !== false && typeof event.data.sessionId === 'string' ? event.data.sessionId : undefined)
       setRealTask(realTask)
       setSessionPreview(planPreview)
       setNow(Date.now())
@@ -146,7 +148,7 @@ function App({ embedded }: { embedded: boolean }) {
             askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
-          <TestingPanel />
+          {workbench === 'testing' && <TestingPanel key={sessionId} sessionId={sessionId} />}
         </div>
       </div>
     </div>

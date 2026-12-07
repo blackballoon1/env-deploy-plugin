@@ -1,7 +1,7 @@
 import { SSH_PASSWORD_MAX_LENGTH, SSH_PRIVATE_KEY_MAX_LENGTH } from '../domain/ssh-target.js'
 import { connectSshTarget } from '../service/ssh-login.js'
 
-export function registerSshLoginTool(ctx, registerConnection) {
+export function registerSshLoginTool(ctx, registerConnection, recordEvaluationTargets) {
   return ctx.tools.register({
     name: 'connect_ascend_ssh',
     description: '使用已提取的凭据连接一台 SSH 机器并返回后续操作所用的 target。提供 password 或 privateKey。',
@@ -21,9 +21,11 @@ export function registerSshLoginTool(ctx, registerConnection) {
       presentationMeta: (_args, result) => ({ modelDeploymentSshLogin: result }),
     },
     timeoutMs: 30000,
-    execute(request, { agent, signal }) {
+    async execute(request, { agent, signal }) {
       if (!agent?.session?.id) throw new Error('请在 DSH 会话中发起 SSH 登录。')
-      return connectSshTarget(request, registerConnection, signal)
+      const result = await connectSshTarget(request, registerConnection, signal)
+      if (result.status === 'ready') recordEvaluationTargets?.(agent.session.id, result.machines, { merge: true })
+      return result
     },
   })
 }

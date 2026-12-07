@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ClipboardCheck, Target } from 'lucide-react'
-import type { SessionOperationsData } from './SessionOperations'
 
 const datasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', ceval: 'C-Eval', mmlu: 'MMLU', gpqa: 'GPQA', math500: 'MATH-500' }
 const statuses = { running: '执行中', completed: '已完成', incomplete: '结果不完整', failed: '执行失败' }
+const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: 'AISBench 正在评测', collecting: '提取指标与核对样本' }
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
 function StabilityOverview() {
@@ -18,7 +18,7 @@ function StabilityOverview() {
 }
 interface Run {
   runId: string; testType: TestType; status: keyof typeof statuses; location: 'local' | 'ssh'; target?: string
-  modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]
+  modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
   metrics: {dataset: string; metric: string; value: number; unit?: string; source: string}[]; artifactDir?: string; error?: string
 }
@@ -34,6 +34,7 @@ async function request(url: string, init: RequestInit) {
 function Report({ run }: {run: Run}) {
   return <article className="eval-report">
     <header><strong>{run.testType === 'accuracy' ? (datasets[run.dataset as keyof typeof datasets] ?? run.dataset) : types[run.testType]} · {run.modelConfig}</strong><span>{statuses[run.status] ?? run.status}</span></header>
+    {run.status === 'running' && run.phase && <p role="status">{phases[run.phase]}</p>}
     <dl className="detail-grid">
       {run.testType === 'accuracy' && run.metrics?.filter(m => m.metric === 'accuracy' && Number.isFinite(m.value) && (!m.unit || m.unit === '%')).map((m, i, items) => <div key={`accuracy-${i}`}><dt>{items.length > 1 ? `${m.dataset} · ` : ''}准确率</dt><dd><strong>{m.value.toFixed(2)}%</strong></dd></div>)}
       <div><dt>运行 ID</dt><dd>{run.runId}</dd></div>
@@ -51,7 +52,7 @@ function Report({ run }: {run: Run}) {
   </article>
 }
 
-export function TestingPanel({ sessionId, machines }: {sessionId?: string; machines?: SessionOperationsData['machines']}) {
+export function TestingPanel({ sessionId }: {sessionId?: string}) {
   const [kind, setKind] = useState<TestType>('accuracy')
   const [runs, setRuns] = useState<Run[]>()
   const [configs, setConfigs] = useState<string[]>([])
@@ -59,7 +60,7 @@ export function TestingPanel({ sessionId, machines }: {sessionId?: string; machi
   const [dataset, setDataset] = useState('gsm8k')
   const [location, setLocation] = useState<'local' | 'ssh'>('local')
   const [target, setTarget] = useState('')
-  const [allowedTargets, setAllowedTargets] = useState<string[]>()
+  const [targets, setTargets] = useState<string[]>([])
   const [localAvailable, setLocalAvailable] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [submitError, setSubmitError] = useState('')
@@ -67,7 +68,6 @@ export function TestingPanel({ sessionId, machines }: {sessionId?: string; machi
   const [refresh, setRefresh] = useState(0)
   const pending = useRef(false)
   const dialog = useRef<HTMLDialogElement>(null)
-  const targets = allowedTargets ?? Array.from(new Set((machines ?? []).map(m => m.username ? `${m.username}@${m.target}` : m.target)))
   const running = runs?.some(run => run.status === 'running')
   const visible = runs?.filter(r => (r.testType ?? 'accuracy') === kind)
   const canStart = kind === 'accuracy' && !running && !!sessionId && configs.includes(config) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
@@ -82,7 +82,9 @@ export function TestingPanel({ sessionId, machines }: {sessionId?: string; machi
         if (!Array.isArray(data.runs) || !Array.isArray(data.modelConfigs) || !data.modelConfigs.every((c: unknown) => typeof c === 'string')) throw new Error('评测服务返回了不兼容的数据。')
         if (!controller.signal.aborted) {
           setRuns(data.runs); setConfigs(data.modelConfigs); setLoadError('')
-          setAllowedTargets(Array.isArray(data.allowedTargets) ? data.allowedTargets.filter((t: unknown) => typeof t === 'string') : undefined)
+          const allowed: string[] = Array.isArray(data.allowedTargets) ? data.allowedTargets.filter((t: unknown) => typeof t === 'string') : []
+          setTargets(allowed)
+          setTarget(previous => allowed.includes(previous) ? previous : allowed.length === 1 ? allowed[0] : '')
           setLocalAvailable(data.localAvailable !== false)
           if (data.localAvailable === false) setLocation('ssh')
           setConfig(previous => data.modelConfigs.includes(previous) ? previous : data.modelConfigs[0] ?? '')
@@ -122,7 +124,7 @@ export function TestingPanel({ sessionId, machines }: {sessionId?: string; machi
         <label>模型服务配置<select required value={config} onChange={e => setConfig(e.target.value)}>{!configs.length && <option value="">无可用配置</option>}{configs.map(c => <option key={c}>{c}</option>)}</select></label>
         <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{Object.entries(datasets).map(([id,name]) => <option key={id} value={id}>{name}</option>)}</select></label>
       </div>
-      {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '非默认 SSH 端口须使用已配置端口的 SSH 别名。'}</p>}
+      {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '评测将使用当前会话登记的 SSH 连接和端口。'}</p>}
       {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}
       <button type="submit" className="primary-button" disabled={!canStart}>{saving ? '正在提交…' : running ? '本会话已有任务在执行' : '核对评测任务'}</button>
       {submitError && <p role="alert" className="eval-error">提交未确认：{submitError}</p>}

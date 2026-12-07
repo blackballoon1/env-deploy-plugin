@@ -31,6 +31,9 @@ import { registerSshSessionTool } from './tools/ssh-session-tool.js'
 import { createSshSessions } from './service/ssh-sessions.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
+import { createEvaluationService } from './evaluation.js'
+import { evaluationBindings } from './evaluation-api.js'
+import { createEvaluationTargets } from './tools/evaluation-targets.js'
 
 const route = '/model-deployment'
 const dist = new URL('../dist/', import.meta.url)
@@ -99,7 +102,7 @@ export async function apply(ctx) {
     resource: () => Response.json({ build }, { headers: { 'cache-control': 'no-store' } }),
   }))
 
-  for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']) {
+  for (const name of ['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis', 'vllm-ascend-test-execution']) {
     const skillDirectory = new URL(`../skills/${name}/`, import.meta.url)
     const skillFile = new URL('SKILL.md', skillDirectory)
     const skill = await readFile(skillFile, 'utf8')
@@ -117,7 +120,17 @@ export async function apply(ctx) {
   ctx.effect(() => () => ssh.dispose())
   const { dispose: _dispose, listConnections, registerConnection, openShell, ...sshOperations } = ssh
   ctx.provide('modelDeploymentSsh', Object.freeze(sshOperations))
-  ctx.effect(() => registerSshLoginTool(ctx, registerConnection))
+  const evaluationTargets = createEvaluationTargets()
+  const profileDir = process.env.DSH_PROFILE_DIR || process.env.DSH_HOME || join(homedir(), '.dsh')
+  const evaluations = createEvaluationService({ rootDir: join(profileDir, 'model-deployment-evaluations'), sshStream: ssh.stream })
+  const evaluation = evaluationBindings(evaluations, evaluationTargets)
+  ctx.effect(() => () => evaluations.dispose())
+  ctx.effect(() => evaluation.tool(ctx))
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact', path: `${route}/evaluations`, auth: 'required',
+    resource: ownerResource(ctx.connection, evaluation.resource),
+  }))
+  ctx.effect(() => registerSshLoginTool(ctx, registerConnection, evaluationTargets.record))
   const metrics = createMetricsSampler({ run: ssh.run })
   ctx.effect(() => () => metrics.clear())
   registerAscendTool(ctx, lookupDeployment)
@@ -128,7 +141,7 @@ export async function apply(ctx) {
   ctx.effect(() => registerDeploymentPreviewTool(ctx))
   ctx.effect(() => registerAscendMockTool(ctx))
   ctx.effect(() => registerAscendLogTool(ctx))
-  ctx.effect(() => registerMachineInfoTool(ctx))
+  ctx.effect(() => registerMachineInfoTool(ctx, evaluationTargets.record))
   ctx.effect(() => registerMachineConnectionsTool(ctx, listConnections))
   ctx.effect(() => registerMachineProbeTool(ctx, {
     run: ssh.run, runDetailed: ssh.runDetailed, resolveTarget: ssh.resolveTarget, rememberProbe: metrics.rememberProbe, deploymentTasks,

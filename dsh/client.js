@@ -380,6 +380,7 @@ window.__ModuleLoader__.load({
               const target = frame.current?.contentWindow
               target?.postMessage({
                 type: 'model-deployment:session',
+                sessionId,
                 sessionConnected: Boolean(sessionId),
                 realTask: real?.task,
                 planPreview: !real?.task.plan && draft ? { seq: draft.seq, plan: draft.plan } : undefined,

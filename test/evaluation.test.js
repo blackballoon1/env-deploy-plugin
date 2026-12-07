@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createEvaluationService, listEvaluationModelConfigs } from '../dsh/evaluation.js'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { createEvaluationService, listEvaluationModelConfigs, readEvaluationWorker } from '../dsh/evaluation.js'
 
 const request = {location:'local', dataset:'gsm8k', modelConfig:'verified_chat', confirmed:true}
 async function fixture(t, options = {}) {
@@ -33,10 +35,18 @@ test('background record isolated by session, survives restart, and never upgrade
   let release, finished
   const gate = new Promise(r => {release=r}), done = new Promise(r => {finished=r})
   const metric = {dataset:'gsm8k', metric:'accuracy', value:0, source:'outputs/stamp/results/model/gsm8k.json'}
-  const {rootDir, service} = await fixture(t,{executeRun:async () => {await gate; return {metrics:[metric]}},
+  const {rootDir, service} = await fixture(t,{executeRun:async (_run, progress) => {
+    progress('preflight'); progress('evaluating'); progress('evaluating'); progress('secret raw log');
+    await gate; progress('collecting'); return {metrics:[metric]}
+  },
     onUpdate:(_, run) => {if (run.status !== 'running') finished(run)}})
   const started = await service.start('../userA', {...request, location:'ssh',target:'node-a'}, {allowedTargets:['node-a']})
   assert.equal(started.status, 'running')
+  assert.equal(started.phase, 'submitted')
+  const live = await service.get('../userA', started.runId)
+  assert.equal(live.phase, 'evaluating')
+  assert.equal(live.logs.length, 3)
+  assert.doesNotMatch(live.logs.join(), /secret/)
   await assert.rejects(service.start('../userA',request), /已有任务/)
   assert.equal(await service.get('B', started.runId), null)
   assert.deepEqual(await service.list('B'), [])
@@ -46,6 +56,26 @@ test('background record isolated by session, survives restart, and never upgrade
   release(); const result = await done
   assert.equal(result.status, 'incomplete'); assert.deepEqual(result.metrics, [metric])
   assert.deepEqual((await afterRestart.list('../userA'))[0], result)
+})
+
+test('worker protocol captures phases and discards large stderr; excessive stdout stops tracking', async () => {
+  function worker() {
+    return Object.assign(new EventEmitter(), {stdout:new PassThrough(), stderr:new PassThrough(), kill() {this.killed = true}})
+  }
+  const child = worker(), phases = []
+  const report = readEvaluationWorker(child, phase => phases.push(phase), new AbortController().signal)
+  child.stdout.write('{"phase":"eval')
+  child.stdout.write('uating"}\n')
+  child.stderr.write(Buffer.alloc(1024 * 1024, 'x'))
+  child.stdout.write('{"result":{"metrics":[]}}\n')
+  child.emit('close', 0)
+  assert.deepEqual(await report, {metrics:[]})
+  assert.deepEqual(phases, ['evaluating'])
+  const noisy = worker()
+  const rejected = readEvaluationWorker(noisy, assert.fail, new AbortController().signal)
+  noisy.stdout.write(Buffer.alloc(1024 * 1024))
+  await assert.rejects(rejected, /超过上限/)
+  assert.equal(noisy.killed, true)
 })
 
 test('verified GSM8K completion requires a matching aggregate and correct split', async t => {

@@ -1,20 +1,63 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
+import { evaluationBindings } from '../dsh/evaluation-api.js'
+import { ownerResource } from '../dsh/infrastructure/http/workbench-access.js'
+import { createEvaluationTargets } from '../dsh/tools/evaluation-targets.js'
+import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
+import { registerSshLoginTool } from '../dsh/tools/ssh-login-tool.js'
 
-const base='http://localhost/model-deployment/evaluations'
-test('button and skill use same session service; chat status omits bulk data',async()=>{
-  const records=new Map(), run={runId:'one',status:'running',modelConfig:'cfg',dataset:'gsm8k',logs:['large'],metrics:[]}
-  const service={async start(id,input,opts){assert.equal(id,'s1');assert.equal(input.confirmed,true);assert.deepEqual(opts.allowedTargets,['eval']);records.set(id,[run]);return run},async list(id){return records.get(id)??[]}}
-  const api=evaluationBindings(service,new Map([['s1',['eval']]]));let tool
-  api.tool({tools:{register(t){tool=t}}})
-  const req=new Request(base,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({sessionId:'s1',confirmed:true})})
-  assert.equal((await api.resource(req)).status,202)
-  assert.deepEqual((await (await api.resource(new Request(base+'?sessionId=s2'))).json()).runs,[])
-  assert.deepEqual((await (await api.resource(new Request(base+'?sessionId=s1'))).json()).runs,[run])
-  const status=await tool.execute({action:'status'},{agent:{session:{id:'s1'}}});assert.equal(status.runId,'one');assert.equal(status.logs,undefined)
+const base = 'http://localhost/model-deployment/evaluations'
+const caller = { agent: { session: { id: 's1' } } }
+const ctx = { tools: { register: tool => tool } }
+
+function post(origin = 'http://localhost') {
+  return new Request(base, {method:'POST', headers:{origin,'content-type':'application/json'}, body:JSON.stringify({sessionId:'s1', confirmed:true})})
+}
+
+test('chat and workbench share session runs; only bounded phase logs reach the workbench', async () => {
+  const records = new Map()
+  const run = {runId:'one', status:'running', phase:'evaluating', modelConfig:'cfg', dataset:'gsm8k', logs:Array(20).fill('x'.repeat(1000)), metrics:[]}
+  const targets = createEvaluationTargets()
+  targets.record('s1', [{target:'eval', port:2222}])
+  const service = {configs:()=>['cfg'], async start(id,input,opts) {
+    assert.equal(id,'s1'); assert.equal(input.confirmed,true)
+    assert.deepEqual(opts.sshTargets,[{target:'eval', port:2222}])
+    records.set(id,[run]); return run
+  }, async list(id) { return records.get(id) ?? [] }}
+  const api = evaluationBindings(service, targets)
+  const tool = api.tool(ctx)
+  const submitted = await tool.execute({action:'start', modelConfig:'cfg', location:'ssh', target:'eval', dataset:'gsm8k', confirmed:true}, caller)
+  assert.equal(submitted.runId, 'one')
+  assert.equal(submitted.logs, undefined)
+  const get = async id => (await api.resource(new Request(`${base}?sessionId=${id}`))).json()
+  assert.deepEqual((await get('s2')).runs, [])
+  const [listed] = (await get('s1')).runs
+  assert.equal(listed.runId, submitted.runId)
+  assert.equal(listed.phase, 'evaluating')
+  assert.deepEqual(listed.logs, Array(5).fill('x'.repeat(300)))
+  records.clear()
+  assert.equal((await api.resource(post())).status, 202)
+  const status = await tool.execute({action:'status'}, caller)
+  assert.equal(status.runId, 'one'); assert.equal(status.logs, undefined)
 })
-test('disallow cross-origin starts and missing session',async()=>{
-  const api=evaluationBindings({},new Map());assert.equal((await api.resource(new Request(base))).status,400)
-  const response=await api.resource(new Request(base,{method:'POST',headers:{origin:'https://elsewhere','content-type':'application/json'},body:'{}'}));assert.equal(response.status,403)
+
+test('targets come from same-session registration and successful SSH login', async () => {
+  const targets = createEvaluationTargets()
+  const machines = registerMachineInfoTool(ctx, targets.record)
+  const ssh = registerSshLoginTool(ctx, async () => ({target:'ssh-'+'a'.repeat(32), port:2200, username:'test'}), targets.record)
+  machines.execute({machines:[{target:'eval', username:'ops', port:2222}]}, caller)
+  await ssh.execute({hostname:'eval', username:'test', password:'secret'}, caller)
+  assert.deepEqual(targets.get('s1'), [{target:'ops@eval', port:2222},{target:'ssh-'+'a'.repeat(32), port:2200}])
+  assert.deepEqual(targets.get('s2'), [])
+  machines.execute({machines:[{target:'other'}]}, caller)
+  assert.deepEqual(targets.get('s1'), [{target:'other'}])
+})
+
+test('rejects cross-origin starts, missing session and non-owner requests', async () => {
+  const api = evaluationBindings({}, new Map())
+  assert.equal((await api.resource(new Request(base))).status, 400)
+  assert.equal((await api.resource(post('https://elsewhere'))).status, 403)
+  const guarded = ownerResource({admit:()=>({rejection:401})}, api.resource)
+  assert.equal((await guarded(new Request(base))).status, 401)
+  assert.equal((await guarded(new Request(base), {principal:{kind:'guest'}})).status, 403)
 })
