@@ -4,7 +4,7 @@ import { Badge } from './ui'
 import { DeploymentProgress } from './DeploymentProgress'
 import type { SessionOperationsData } from './SessionOperations'
 import { Topology } from './Topology'
-import { realDeploymentApproval, type RealDeploymentTask } from './real-deployment-summary'
+import { type RealDeploymentTask } from './real-deployment-summary'
 import { orderedRuns, runDuration, runLogDestination, runLoadMessage, RunStatusBadge } from './DeploymentRuns'
 import type { DeploymentRuns } from './use-deployment-runs'
 import type { MachineLabel } from './machine-name.js'
@@ -51,13 +51,11 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
     { label: '部署方式', value: singleDeployment ? '单机部署' : [plan.mode, plan.connector].filter(Boolean).join(' + ') },
     { label: '目标机器', value: targetLabel },
     { label: '部署耗时', value: single ? runDuration(single, runMonitor.sampledAt ?? Date.parse(singleDeployment?.sampledAt ?? String(single.startedAt))) : runtime.elapsed || '未开始', mono: true },
-    { label: '任务 ID', value: (single?.id ?? plan.id) || '待创建', mono: true },
+    { label: '任务 ID', value: realTask?.id || single?.id || plan.id || '待创建', mono: true },
   ]
   const [inspectionStatus, inspectionLabel] = probeStatus(operations)
   const tutorial = operations?.tutorial
   const tutorialUrl = tutorial?.url && /^https?:\/\//i.test(tutorial.url) ? tutorial.url : undefined
-  const approval = !single && realTask?.status === 'awaiting-approval'
-    ? realDeploymentApproval(realTask, Boolean(operations?.planApprovalActive)) : undefined
   const monitorNotice = runMonitor.state === 'loading' || runMonitor.state === 'error' ? runLoadMessage(runMonitor) : undefined
 
   return <div className="overview tab-content">
@@ -75,7 +73,7 @@ export function Overview({ snapshot, hasOfficialSelection, navigate, operations,
     </section>
 
     <DeploymentProgress task={realTask} single={single} runs={runMonitor.runs} operations={operations} planDeliveryProgress={operations?.planDeliveryProgress}
-      notice={monitorNotice ?? approval?.detail} noticeError={runMonitor.state === 'error'}
+      notice={monitorNotice} noticeError={runMonitor.state === 'error'}
       selected={hasOfficialSelection} preview={hasPlanPreview} labelMachine={labelMachine} />
 
     <section className="surface" aria-labelledby="deployment-inputs-title">

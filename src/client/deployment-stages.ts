@@ -6,9 +6,7 @@ import type { MachineLabel } from './machine-name.js'
 import { matchingMachine } from './machine-inventory.js'
 
 const deliveryStages = {
-  approving: { status: 'approval', detail: '脚本分发待审批，请在当前 DSH 对话的审批卡片确认。' },
   transferring: { status: 'running', detail: '当前方案的脚本正在分发。' },
-  denied: { status: 'warning', detail: '本次分发未获批准。' },
 } as const
 export type PlanDeliveryProgress = keyof typeof deliveryStages
 
@@ -78,8 +76,8 @@ function singleNodeStages(run: DeploymentRun) {
   const steps = realStages.map(([id, name]): Phase => {
     const step: Phase = { id, name, status: 'pending' }
     if (id === currentId) return { ...step, status: currentStatus, detail: run.stageEvidence ?? run.lastLog?.message }
-    if (id === 'plan') return { ...step, status: 'success', detail: '部署脚本已获一次性批准。' }
-    if (id === 'inspect') return { ...step, status: 'success', detail: 'SSH 目标与审批一致。' }
+    if (id === 'plan') return { ...step, status: 'success', detail: '部署脚本已就绪，开始执行。' }
+    if (id === 'inspect') return { ...step, status: 'success', detail: 'SSH 目标与方案一致。' }
     if (id === 'distribute' && stage !== 'approved') return { ...step, status: 'success', detail: '脚本已上传并通过回读校验。' }
     if (id === 'prepare') {
       if (run.resourcesPrepared || stage === 'readiness' || stage === 'verify') return { ...step, status: 'success', detail: '已核对并复用本地镜像和权重。' }
@@ -104,9 +102,12 @@ export function deploymentStages({ phases = [], task, single, runs = [], operati
   const observedStages = new Set<RealDeploymentStep>()
   if (preview || selected || task?.plan || (!task && operations?.scripts?.length)) observedStages.add('plan')
   const steps = realStages.map(([id, name]): Phase & { id: RealDeploymentStep } => {
-    const reported = task ? task.steps?.[id] : phases.find((phase) => phase.id === id)
+    const taskStep = task?.steps?.[id]
+    const reported = task ? taskStep : phases.find((phase) => phase.id === id)
     const passing = reported?.status === 'success' || reported?.status === 'skipped'
-    const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id)
+    const invalidatedAt = taskStep?.invalidatedAt ? Date.parse(taskStep.invalidatedAt) : NaN
+    const matchingRuns = eligibleRuns.filter((run) => scriptStage(run) === id &&
+      (!Number.isFinite(invalidatedAt) || new Date(run.startedAt).getTime() > invalidatedAt))
     const latest = matchingRuns.filter((run, index) => matchingRuns.findIndex((entry) => entry.target === run.target && entry.path === run.path) === index)
     const run = latest.find(({ status }) => status === 'connecting' || status === 'running')
       ?? latest.find(({ status }) => status !== 'succeeded') ?? latest[0]

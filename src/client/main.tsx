@@ -13,7 +13,7 @@ import { formatLogEvidence, pendingModelSnapshot } from './model'
 import { copyText } from './ui'
 import type { SessionOperationsData } from './SessionOperations'
 import { ascendFramework } from '../../dsh/shared/official-summary.js'
-import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
+import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, realTerminalStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
 import { loadWorkbench, saveWorkbench, type Workbench } from './workbench-preference'
 import './styles.css'
 
@@ -68,12 +68,10 @@ function App({ embedded }: { embedded: boolean }) {
     ? single?.topology ?? (documentPreview && documentPreview.sessionSeq === sessionPreview?.seq ? documentPreview.plan : sessionPreview?.plan)
     : undefined
   const taskPlan = useMemo(() => realDeploymentPlan(currentReal, single?.topology ?? previewPlan, single?.run?.id), [currentReal, previewPlan, single])
-  const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'approved'
-    ? ['success', '方案已批准 · 待开始'] as const
-    : currentReal?.status === 'awaiting-approval' && currentReal.approvalState === 'denied' && !operations?.planApprovalActive
-      ? ['warning', '方案未获批准'] as const
-      : previewPlan && (!currentReal || currentReal.status === 'planning') ? ['pending', '方案预览已同步'] as const
-        : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
+  const [realStatus, realLabel] = currentReal?.status === 'awaiting-approval'
+    ? ['pending', '方案已保存 · 待执行'] as const
+    : previewPlan && (!currentReal || currentReal.status === 'planning') ? ['pending', '方案预览已同步'] as const
+      : currentReal ? realDeploymentStatus[currentReal.status] : ['pending', official ? '已选官方方案' : '待制定方案'] as const
   const displaySnapshot: Snapshot | undefined = pending && {
     ...pending,
     plan: { ...pending.plan, ...taskPlan,
@@ -101,7 +99,7 @@ function App({ embedded }: { embedded: boolean }) {
   }, [embedded])
 
   useEffect(() => {
-    if (currentReal?.status !== 'running') return
+    if (!currentReal || realTerminalStatus.has(currentReal.status)) return
     setNow(Date.now())
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { realDeploymentApproval, realDeploymentPlan } from '../src/client/real-deployment-summary.ts'
+import { realDeploymentPlan } from '../src/client/real-deployment-summary.ts'
 
 const task = { id: 'task-real', model: 'DeepSeek-V4.1-Flash', status: 'planning', planVersion: 0, startedAt: null, finishedAt: null }
 
@@ -68,22 +68,16 @@ test('关联当前方案的实时分发仅覆盖未完成的分发阶段', () =>
   const withoutTask = deploymentStages({ planDeliveryProgress: 'transferring' })
   assert.equal(withoutTask.steps.find(({ id }) => id === 'distribute').status, 'pending')
   for (const status of ['success', 'skipped']) {
-    const view = deploymentStages({ task: { ...running, steps: { distribute: { status } } }, planDeliveryProgress: 'denied' })
+    const view = deploymentStages({ task: { ...running, steps: { distribute: { status } } }, planDeliveryProgress: 'transferring' })
     assert.equal(view.steps.find(({ id }) => id === 'distribute').status, status)
   }
 })
 
-test('待送审与对话审批卡激活不同，新版本不继承旧版本审批', () => {
-  const pending = { ...task, status: 'awaiting-approval', planVersion: 2, approvalState: 'pending', steps: { plan: { status: 'approval' } } }
-  assert.equal(deploymentStages({ task: pending }).current[0].id, 'plan')
-  assert.equal(realDeploymentApproval(pending).label, '待送审')
-  assert.match(realDeploymentApproval(pending, true).detail, /当前 DSH 对话.*审批卡片确认/)
-  const approved = { ...pending, approvalState: 'approved', steps: { inspect: { status: 'success' }, plan: { status: 'success' } } }
-  assert.equal(realDeploymentApproval(approved).label, '已批准')
-  assert.equal(deploymentStages({ task: approved }).current[0].id, 'distribute')
-  assert.equal(deploymentStages({ task: { ...approved, steps: { ...approved.steps, distribute: { status: 'skipped' } } } }).current[0].id, 'prepare')
-  assert.equal(realDeploymentApproval({ ...pending, approvalState: 'denied' }).label, '未批准')
-  assert.equal(realDeploymentApproval({ ...pending, planVersion: 3 }).label, '待送审')
+test('已保存方案推进到分发阶段，跳过分发后推进到资源准备', () => {
+  const saved = { ...task, status: 'planning', planVersion: 2, steps: { plan: { status: 'success' } } }
+  assert.equal(deploymentStages({ task: saved }).current[0].id, 'distribute')
+  const running = { ...saved, status: 'running', steps: { ...saved.steps, distribute: { status: 'skipped' } } }
+  assert.equal(deploymentStages({ task: running }).current[0].id, 'prepare')
 })
 
 test('结束的任务按实际证据保留各阶段状态', () => {
@@ -152,6 +146,25 @@ test('已有任务优先使用该版本的真实执行，前面未登记的阶�
   assert.equal(unrelated.steps[4].status, 'pending')
   const started = deploymentStages({ task: { ...running, steps: { ...running.steps, start: { status: 'success' } } } })
   assert.equal(started.current[0].id, 'verify')
+})
+
+test('前置阶段重开后，工作台不把旧脚本当作当前进度', () => {
+  const invalidatedAt = '2026-12-05T01:01:12.000Z'
+  const running = { ...task, status: 'running', planVersion: 1, steps: {
+    plan: { status: 'success' }, distribute: { status: 'skipped' }, prepare: { status: 'running' },
+    start: { status: 'pending', detail: '需要重新核对', invalidatedAt },
+    verify: { status: 'pending', detail: '需要重新核对', invalidatedAt },
+  } }
+  const oldRun = { taskId: running.id, planVersion: 1, kind: 'script', stage: 'start', status: 'running',
+    target: 'node', path: '/opt/start.sh', startedAt: '2026-12-05T01:01:11.000Z' }
+  const view = deploymentStages({ task: running, runs: [oldRun, { ...oldRun, stage: 'verify', startedAt: invalidatedAt }] })
+  assert.equal(view.current[0].id, 'prepare')
+  assert.equal(view.steps.find(({ id }) => id === 'start').status, 'pending')
+  assert.equal(view.steps.find(({ id }) => id === 'verify').status, 'pending')
+  const prepared = { ...running, steps: { ...running.steps, prepare: { status: 'success' } } }
+  const retry = deploymentStages({ task: prepared, runs: [{ ...oldRun, startedAt: Date.parse(invalidatedAt) + 1 }] })
+  assert.equal(retry.current[0].id, 'start')
+  assert.equal(retry.current[0].status, 'running')
 })
 
 test('单机部署使用后端阶段，超时或失败停在对应位置', () => {
