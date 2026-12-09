@@ -1,7 +1,9 @@
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ChevronRight, Clipboard, FlaskConical, Sparkles, Workflow } from 'lucide-react'
+import { ChevronRight, Clipboard, FlaskConical, Gauge, Image as ImageIcon, Percent, Rocket, Sparkles, Workflow } from 'lucide-react'
 import { DeploymentPanel } from './DeploymentPanel'
+import { DraftLaunch } from './DraftLaunch'
+import { contextDraft, draftTitles, type DraftKind, type DraftContext } from './dialogue-templates'
 import { TestingPanel } from './TestingPanel'
 import { OfficialPlan } from './OfficialPlan'
 import { officialVersions } from '../../dsh/shared/ascend-versions.js'
@@ -12,6 +14,7 @@ import { copyText } from './ui'
 import type { SessionOperationsData } from './SessionOperations'
 import { ascendFramework } from '../../dsh/shared/official-summary.js'
 import { realDeploymentElapsed, realDeploymentPlan, realDeploymentStatus, type DeploymentPlanPreview, type OfficialSelection, type RealDeploymentTask } from './real-deployment-summary'
+import { loadWorkbench, saveWorkbench, type Workbench } from './workbench-preference'
 import './styles.css'
 
 const locationParams = new URLSearchParams(window.location.search)
@@ -35,7 +38,13 @@ function App({ embedded }: { embedded: boolean }) {
   const [operations, setOperations] = useState<WorkbenchSnapshot>()
   const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview; scripts: Script[] }>()
   const [now, setNow] = useState(Date.now)
-  const [workbench, setWorkbench] = useState<'deployment' | 'testing'>('deployment')
+  const [workbench, setWorkbench] = useState(() => loadWorkbench(window))
+  function selectWorkbench(next: Workbench) {
+    saveWorkbench(window, next)
+    setWorkbench(next)
+  }
+  const [testSelection,setTestSelection]=useState<{session?:string;context:DraftContext}>()
+  const captureTest=useCallback((session:string|undefined,context:DraftContext)=>setTestSelection({session,context}),[])
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
   const [monitoringMachineId, setMonitoringMachineId] = useState<string>()
   const [analysis, setAnalysis] = useState<AgentRequest>()
@@ -99,7 +108,7 @@ function App({ embedded }: { embedded: boolean }) {
   }, [currentReal])
 
   function navigate(destination: Destination) {
-    setWorkbench('deployment')
+    selectWorkbench('deployment')
     if (destination.tab === 'monitoring' && destination.machineId !== undefined) setMonitoringMachineId(destination.machineId)
     setNavigation((current) => ({ destination, id: current.id + 1 }))
   }
@@ -111,6 +120,15 @@ function App({ embedded }: { embedded: boolean }) {
   }
 
   const analysisEvidence = analysis?.logs?.map(formatLogEvidence).join('\n\n')
+  const selected=testSelection?.session===operations?.sessionId ? testSelection?.context : undefined
+  const machines=operations?.machines??[]
+  const deployMachine=machines.find(m=>monitoringMachineId && m.id===monitoringMachineId)??(machines.length===1?machines[0]:undefined)
+  const ip=deployMachine?.address??deployMachine?.publicIp??deployMachine?.privateIp
+  const deployment:DraftContext={model:pendingModel,machine:ip?`${ip.includes(':')?'['+ip+']':ip}:${deployMachine?.port??22}`:undefined}
+  const testing:DraftContext={...deployment,...selected}
+  // Deployment stays first in both workbenches: it is the usual starting point.
+  const templateOrder:DraftKind[]=['deploy','performance','accuracy','image']
+  const draftIcons:Record<DraftKind,React.ReactNode>={deploy:<Rocket size={14}/>,accuracy:<Percent size={14}/>,performance:<Gauge size={14}/>,image:<ImageIcon size={14}/>}
   const version = <span className="workbench-version" title={`模型部署插件 v${pluginVersion}`}>v{pluginVersion}</span>
   const scriptPreparation = official
     ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode}
@@ -131,12 +149,13 @@ function App({ embedded }: { embedded: boolean }) {
           <div className="workbench-heading">
             <nav className="workbench-nav" aria-label="工作台">
               <button type="button" id="deployment-workbench-link" aria-controls="deployment-workbench-view" aria-pressed={workbench === 'deployment'}
-                onClick={() => setWorkbench('deployment')}><Workflow size={15} aria-hidden="true" />部署工作台</button>
+                onClick={() => selectWorkbench('deployment')}><Workflow size={15} aria-hidden="true" />部署工作台</button>
               <button type="button" id="testing-workbench-link" aria-controls="testing-workbench-view" aria-pressed={workbench === 'testing'}
-                onClick={() => setWorkbench('testing')}><FlaskConical size={15} aria-hidden="true" />测试工作台</button>
+                onClick={() => selectWorkbench('testing')}><FlaskConical size={15} aria-hidden="true" />测试工作台</button>
             </nav>
             {embedded && version}
           </div>
+          <details className="draft-picker" key={operations?.sessionId}><summary>对话模板</summary><p>选一个模板，先看将要填入的文字，再决定是否放进输入框。不会自动发送。</p><DraftLaunch sessionId={embedded && sessionConnected ? operations?.sessionId : undefined} hint={`已带入 ${testing.model??'〔模型 ID〕'} · ${testing.machine??'〔IP:端口〕'}`} choices={templateOrder.map(kind=>({title:draftTitles[kind],icon:draftIcons[kind],text:contextDraft(kind,kind==='deploy'?{model:deployment.model??selected?.model,machine:deployment.machine??selected?.machine}:testing)}))}/></details>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
           {!displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.probeActivity && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&
@@ -148,7 +167,7 @@ function App({ embedded }: { embedded: boolean }) {
             askAgent={askAgent} operations={operations} realTask={currentReal} previewPlan={previewPlan} loadSavedConnections={embedded && sessionConnected === true} />
         </div>
         <div className="workbench-view" id="testing-workbench-view" hidden={workbench !== 'testing'}>
-          {workbench === 'testing' && <TestingPanel key={operations?.sessionId} sessionId={operations?.sessionId} />}
+          {workbench === 'testing' && <TestingPanel onContext={captureTest} key={operations?.sessionId} sessionId={operations?.sessionId} machines={operations?.machines} />}
         </div>
       </div>
     </div>

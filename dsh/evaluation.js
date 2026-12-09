@@ -1,9 +1,12 @@
+import { bindCases, finishCases, verifiedScore, verifiedSplitLabel } from './case-coverage.js'
+import { bindPerformanceCases } from './domain/performance-cases.js'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { evaluationLoad, performanceResult } from './domain/performance-evaluation.js'
 import { validateTarget } from './domain/ssh-target.js'
 
 export const datasetConfigs = Object.freeze({
@@ -12,6 +15,16 @@ export const datasetConfigs = Object.freeze({
   ceval: 'ceval_gen_0_shot_cot_chat_prompt', mmlu: 'mmlu_gen_0_shot_cot_chat_prompt',
   gpqa: 'gpqa_gen_0_shot_str', math500: 'math500_gen_0_shot_cot_chat_prompt',
 })
+// Performance-only datasets. TextVQA is image+text, so it is never part of the
+// accuracy map above, `service.datasets()`, or `bindCases`: the accuracy path
+// must keep rejecting it. The config name must stay identical to the perf table
+// in evaluation-worker.py, and textvqa stays capped by the domain sample limit.
+export const performanceDatasetConfigs = Object.freeze({
+  gsm8k: datasetConfigs.gsm8k, aime2024: datasetConfigs.aime2024, textvqa: 'textvqa_gen_base64',
+})
+// Every dataset id either mode may submit; the tool schema advertises exactly
+// this set so accuracy-only and performance-only entries are not confused.
+export const evaluationDatasetIds = Object.freeze([...new Set([...Object.keys(datasetConfigs), ...Object.keys(performanceDatasetConfigs)])])
 const offlineImage = () => {
   const value = process.env.DSH_AISBENCH_LCB_SCORER_IMAGE || ''
   return /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/u.test(value) ? value : ''
@@ -20,20 +33,39 @@ const availableDatasets = () => Object.keys(datasetConfigs).filter(id => id !== 
 const shortName = /^[A-Za-z][A-Za-z0-9_]{0,119}$/u
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
 const allowedFile = rootDir => join(rootDir, 'allowed-model-configs.json')
-export const listEvaluationModelConfigs = (rootDir) => {
-  const names = (process.env.DSH_AISBENCH_MODEL_CONFIGS || '').split(',')
+// Optional display metadata in the admin allowlist: {name, modelId, endpoint}.
+// Only expose the service origin, never credentials, paths or query parameters.
+export const evaluationCatalog = (rootDir) => {
+  const entries = (process.env.DSH_AISBENCH_MODEL_CONFIGS || '').split(',')
   if (rootDir) {
     // Host-side allowlist file: same trust plane as the environment variable, but editable without restarting DSH.
     try {
       const parsed = JSON.parse(readFileSync(allowedFile(rootDir), 'utf8'))
-      if (Array.isArray(parsed)) names.push(...parsed.filter(v => typeof v === 'string'))
+      if (Array.isArray(parsed)) entries.push(...parsed)
     } catch (error) { if (error.code !== 'ENOENT') throw new Error('模型配置允许清单不可读：' + allowedFile(rootDir), {cause: error}) }
   }
-  return [...new Set(names.map(s => s.trim()).filter(s => shortName.test(s)))]
+  const catalog = new Map()
+  for (const entry of entries) {
+    const name = typeof entry === 'string' ? entry.trim() : entry?.name
+    if (typeof name !== 'string' || !shortName.test(name)) continue
+    const details = {name}
+    if (typeof entry?.modelId === 'string' && /^[\w./+-]{1,128}$/.test(entry.modelId)) details.modelId = entry.modelId
+    try {
+      const url = new URL(entry.endpoint)
+      if (['https:', 'http:'].includes(url.protocol)) details.endpoint = url.origin
+    } catch { /* Older allowlists only contain config names. */ }
+    catalog.set(name, {...catalog.get(name), ...details})
+  }
+  return [...catalog.values()]
 }
+export const listEvaluationModelConfigs = rootDir => evaluationCatalog(rootDir).map(row => row.name)
 const failure = {
+  'performance-config': '性能任务配置不兼容，无法按确认的流式模式、并发和请求数运行。请核对评测机的受信配置与 AISBench 版本。',
+  'performance-result': '缺少与本次负载匹配的完整性能结果，请在评测机核对该运行的产物；不自动重跑。',
+  'performance-data': '性能数据预检失败，请按精度流程核对相同数据根目录、数据版本及可用样本数。',
   'missing-cli': '评测机的 PATH 中没有 ais_bench，请先准备可信环境。',
   'missing-cwd': '评测机上没有已配置的工作目录。',
+  'aime2024-data': 'AIME 2024 未通过数据预检：需要锁定版本的 30 题 JSONL 和匹配的 SHA-256。',
   'aime2026-data': 'AIME 2026 未通过数据预检：需要锁定版本的 30 题 JSONL 和匹配的 SHA-256。',
   'lcb-isolation': 'LiveCodeBench 需要非 root 评测账号、rootless Podman 及预先装载的离线评分镜像。',
   'lcb-data': 'LiveCodeBench 数据预检失败：需要锁定版本的加载脚本和全部六个经校验的 JSONL 分片。',
@@ -54,7 +86,7 @@ const workerOutputLimit = 512 * 1024
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 
 // stdout is a small worker protocol, never the AISBench terminal. Drain and discard stderr.
-export function readEvaluationWorker(child, progress, signal) {
+export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3600000 + 90000) {
   return new Promise((resolve, reject) => {
     let settled = false, pending = '', size = 0, result
     const decoder = new StringDecoder('utf8')
@@ -68,7 +100,7 @@ export function readEvaluationWorker(child, progress, signal) {
       else resolve(result)
     }
     const abort = () => finish(new Error('评测跟踪已停止。'), true)
-    const timer = setTimeout(abort, 24 * 3600000 + 90000)
+    const timer = setTimeout(abort, timeoutMs)
     function read(line) {
       if (!line.trim()) return
       const message = JSON.parse(line)
@@ -105,13 +137,13 @@ function evaluationRunner(sshStream) {
   return async (run, progress, signal) => {
     const script = await readFile(new URL('./evaluation-worker.py', import.meta.url), 'utf8')
     const data = Buffer.from(JSON.stringify({runId: run.runId, modelConfig: run.modelConfig,
-      datasetConfig: datasetConfigs[run.dataset], lcbImage: run.dataset === 'livecodebench' ? offlineImage() : '', gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
+      ...(run.performance && {performance:run.performance}), datasetConfig: (run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset], verifyExisting: run.verifyExisting === true, lcbImage: run.dataset === 'livecodebench' ? offlineImage() : '', gsm8kTest: process.env.DSH_AISBENCH_GSM8K_TEST || '', cwd: process.env.DSH_AISBENCH_CWD || ''})).toString('base64')
     const argv = ['-I', '-c', script, data]
     signal.throwIfAborted()
     const child = run.location === 'ssh'
       ? sshStream(run.target, ['python3', ...argv.map(quote)], {port: run.port})
       : spawn('python3', argv, { stdio: ['ignore', 'pipe', 'ignore'], shell: false })
-    return readEvaluationWorker(child, progress, signal)
+    return readEvaluationWorker(child, progress, signal, run.verifyExisting ? 60000 : undefined)
   }
 }
 
@@ -139,7 +171,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
       const run = JSON.parse(await readFile(join(dir, `${runId}.json`), 'utf8'))
       if (run.status !== 'running') return run
       const current = active.get(runId)
-      return current ? clone(current) : {...run, status:'incomplete', error:'Host 已失去本次执行跟踪；请核对评测机产物，不自动重跑。'}
+      return current ? clone(current) : finishCases({...run, status:'incomplete', error:'Host 已失去本次执行跟踪；请核对评测机产物，不自动重跑。'})
     } catch (e) { if (e.code === 'ENOENT') return null; throw e }
   }
   async function list(sessionId) {
@@ -158,43 +190,92 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
       if (result && Object.hasOwn(failure, result.failure)) {
         run.status = 'failed'; run.error = failure[result.failure]
         if (Number.isInteger(result.code)) run.exitCode = result.code
+      } else if (run.performance) {
+        const checked = performanceResult(run, result)
+        if (!checked) { run.status = 'incomplete'; run.error = failure['performance-result'] }
+        else {
+          Object.assign(run, checked, {exitCode:0})
+          run.status = checked.performanceEvidence.failed ? 'incomplete' : 'completed'
+          if (run.status === 'incomplete') run.error = '部分正式请求失败，不作为完整性能结果。'
+        }
       } else if (Array.isArray(result?.metrics)) {
         run.metrics = result.metrics.filter(m => m && typeof m.dataset === 'string' && (['accuracy','score','exact_match','f1'].includes(m.metric) || (run.dataset === 'livecodebench' && m.metric === 'pass@1' && m.value >= 0 && m.value <= 100)) && Number.isFinite(m.value) && typeof m.source === 'string' && m.source.startsWith('outputs/') && !m.source.split('/').includes('..')).slice(0,512)
         run.exitCode = 0; run.status = 'incomplete'
         run.error = run.metrics.length ? '读取到本次结果；尚未逐题核对目标 split 的样本完整性，不判定是否达标。' : 'AISBench 已退出，但未读取到可识别的本次结果指标。'
         const ev = result.evidence
-        if (run.dataset === 'gsm8k' && ev?.expected === 1319 && ev.valid === 1319 && Number.isInteger(ev.correct) && ev.correct >= 0 && ev.correct <= 1319 && ev.splitBlob === 'e4c2ff4942b9a78bd74f04141224c11e28d12dc9' && run.metrics.some(m => m.source === ev.source && m.metric === 'accuracy' && Math.abs(m.value - 100 * ev.correct / 1319) <= 1e-6)) {
+        if (verifiedScore(run.dataset, run.metrics, ev) !== null) {
           run.status = 'completed'; run.evidence = ev; delete run.error
         }
       } else throw new Error('invalid worker result')
     } catch {
       run.status = 'failed'; run.error = '无法确认评测执行结果。请核对评测机 Python 3、连接及本次产物；跟踪中断不代表远端任务已停止。'
     }
-    run.finishedAt = iso(); run.logs.push(`${run.finishedAt} ${run.error || '已核对标准 GSM8K test split 的全部 1319 个样本及 accuracy；未设阈值。'}`)
+    Object.assign(run, finishCases(run))
+    const summary = run.error || (run.performance ? `已核对并发上限 ${run.performance.concurrency} 下的 ${run.performanceEvidence.successful} 个请求及性能指标。` : `已核对 ${verifiedSplitLabel(run.dataset)} 全部 ${run.evidence.valid} 个样本及准确率。`)
+    run.finishedAt = iso(); run.logs.push(`${run.finishedAt} ${summary}`)
     try { await store(sessionId, run) } finally { active.delete(run.runId); activeSessions.delete(sessionId) }
   }
-  async function start(sessionId, input, {allowedTargets = [], sshTargets = []} = {}) {
+  async function start(sessionId, input, {allowedTargets = [], sshTargets = [], catalog, projectKey} = {}) {
     lifecycle.signal.throwIfAborted()
     folder(sessionId)
     if (!input || input.confirmed !== true) throw new Error('开始真实推理前需要明确确认。')
-    if (Object.keys(input).some(k => !['location','target','modelConfig','dataset','confirmed'].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
+    const performance = evaluationLoad(input)
+    if (Object.keys(input).some(k => !['location','target','modelConfig','dataset','confirmed','catalogVersion','caseId','caseThreshold','testType','concurrency','numPrompts'].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
+    if (Object.hasOwn(input,'catalogVersion') && (!catalog || input.catalogVersion !== catalog.version)) throw new Error('用例清单版本已变更，请刷新核对后再提交。')
     const {location, target, modelConfig, dataset} = input
     if (!['local','ssh'].includes(location)) throw new Error('评测位置无效。')
     if (location === 'local' && (platform !== 'linux' || target)) throw new Error('本地评测需要 Linux Host，且不接受 SSH 目标。')
     if (location === 'ssh' && (!Array.isArray(allowedTargets) || !allowedTargets.includes(validateTarget(target)))) throw new Error('目标不在本会话已登记机器中。')
-    if (typeof dataset !== 'string' || !Object.hasOwn(datasetConfigs, dataset)) throw new Error('不支持的精度数据集。')
-    if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
+    // Performance-only datasets never reach the accuracy branch, and accuracy
+    // datasets never borrow the perf table: each mode validates its own map.
+    if (performance) {
+      if (typeof dataset !== 'string' || !Object.hasOwn(performanceDatasetConfigs, dataset)) throw new Error('性能模式暂不支持该数据集。')
+    } else {
+      if (typeof dataset !== 'string' || !Object.hasOwn(datasetConfigs, dataset)) throw new Error('不支持的精度数据集。')
+      if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
+    }
     if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     if (activeSessions.has(sessionId) || active.size >= 8) throw new Error('本会话已有任务，或 Host 已达并发上限。')
     const runId = randomUUID(), createdAt = iso()
     const port = location === 'ssh' ? sshTargets.find(machine => machine.target === target)?.port : undefined
-    const run = {runId, testType:'accuracy', status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
-      modelConfig, dataset, createdAt, phase:'submitted', logs:[`${createdAt} 已提交 AISBench 后台执行；原始日志仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-aisbench-${runId}`}
+    const caseCoverage = catalog && (performance ? bindPerformanceCases(catalog,input) : bindCases(catalog,dataset,modelConfig,input))
+    const run = {runId, testType:performance?'performance':'accuracy', ...(performance && {performance,catalogVersion:catalog?.version}), status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
+      ...(typeof projectKey === 'string' && projectKey && {projectKey}), ...(caseCoverage && {caseCoverage}), modelConfig, dataset, createdAt, phase:'submitted', logs:[`${createdAt} 已提交 AISBench 后台执行；原始日志仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-aisbench-${runId}`}
     active.set(runId, run); activeSessions.add(sessionId)
     try { await store(sessionId, run) } catch (e) { active.delete(runId); activeSessions.delete(sessionId); throw e }
     const initial = clone(run)
     void launch(sessionId, run).catch(() => { /* Disk failure: stale running record is returned as incomplete. */ })
     return initial
   }
-  return {start, get, list, localAvailable: platform === 'linux', configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => lifecycle.abort()}
+  const verifying = new Set()
+  async function verifyExisting(sessionId, runId, {catalog, projectKey, allowedTargets = [], sshTargets = []} = {}) {
+    lifecycle.signal.throwIfAborted()
+    const run = await get(sessionId, runId)
+    const old = run?.caseCoverage
+    if (!run || run.testType !== 'accuracy' || run.dataset !== 'aime2024' || catalog?.source !== 'builtin'
+      || !projectKey || run.projectKey !== projectKey || old?.source !== 'builtin' || old.catalogVersion !== catalog.version
+      || old.modelConfig !== run.modelConfig) throw new Error('该运行不属于当前项目和版本的内置 AIME 2024 用例。')
+    if (run.status === 'completed' && run.caseCoverage.covered > 0) return run
+    if (run.status !== 'incomplete' || run.exitCode !== 0 || !run.finishedAt || run.phase !== 'collecting') throw new Error('仅支持复核已正常退出但未核验的 AIME 2024 运行。')
+    const binding = bindCases(catalog, run.dataset, run.modelConfig, {caseId:'ACC-AIME2024'})
+    if (run.location === 'ssh' && (!allowedTargets.includes(run.target) || (sshTargets.find(m=>m.target===run.target)?.port ?? 22) !== (run.port ?? 22))) throw new Error('请重新登记原评测机及 SSH 端口。')
+    if (run.location !== 'ssh' && (run.location !== 'local' || platform !== 'linux')) throw new Error('原评测环境不可用。')
+    if (verifying.has(runId) || verifying.size >= 8) throw new Error('已有复核正在处理，请稍后刷新。')
+    verifying.add(runId)
+    try {
+      let result
+      try { result = await executeRun({...clone(run), verifyExisting:true}, () => {}, lifecycle.signal) }
+      catch { throw new Error('无法读取原评测产物，请检查原评测机连接及临时目录是否仍保留。') }
+      const ev = result?.evidence
+      const score = verifiedScore(run.dataset, run.metrics, ev)
+      if (!Array.isArray(result?.metrics) || score === null || score !== verifiedScore(run.dataset, result.metrics, ev)) throw new Error('原评测产物不足或与已记录的分数不一致，未计入覆盖。')
+      const verifiedAt = iso()
+      const reviewed = finishCases({...run, status:'completed', evidence:ev, caseCoverage:binding, verifiedAt,
+        logs:[...run.logs, `${verifiedAt} 已从原评测产物复核 AIME 2024 全量 ${ev.valid} 题并关联 ACC-AIME2024；未重新推理。`]})
+      delete reviewed.error
+      await store(sessionId, reviewed)
+      return reviewed
+    } finally { verifying.delete(runId) }
+  }
+  return {start, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => lifecycle.abort()}
 }

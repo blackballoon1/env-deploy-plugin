@@ -34,6 +34,8 @@ import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 import { createEvaluationService } from './evaluation.js'
 import { evaluationBindings } from './evaluation-api.js'
+import { evaluationProjects } from './evaluation-project.js'
+import { createCaseCatalog, builtinWorkbookPath } from './case-catalog.js'
 import { createEvaluationTargets } from './tools/evaluation-targets.js'
 
 const route = '/model-deployment'
@@ -50,7 +52,7 @@ const headers = {
 }
 
 export const name = 'model-deployment'
-export const inject = ['webServer', 'connection', 'skills', 'tools']
+export const inject = ['webServer', 'connection', 'skills', 'tools', 'sessions', 'workingDirectory', 'attachments', 'sessionQuery']
 
 async function setupTaskClient(ctx, stream) {
   if (process.env.DSH_DEPLOY_SERVICE_URL || process.env.DSH_DEPLOY_PORT) return requestTaskService
@@ -124,7 +126,9 @@ export async function apply(ctx) {
   const evaluationTargets = createEvaluationTargets()
   const profileDir = process.env.DSH_PROFILE_DIR || process.env.DSH_HOME || join(homedir(), '.dsh')
   const evaluations = createEvaluationService({ rootDir: join(profileDir, 'model-deployment-evaluations'), sshStream: ssh.stream })
-  const evaluation = evaluationBindings(evaluations, evaluationTargets)
+  const evaluation = evaluationBindings(evaluations, evaluationTargets, {
+    catalogs:createCaseCatalog(join(profileDir,'model-deployment-catalogs')), projects:evaluationProjects(ctx,join(profileDir,'model-deployment-project-index')), templatePath:builtinWorkbookPath,
+  })
   ctx.effect(() => () => evaluations.dispose())
   ctx.effect(() => evaluation.tool(ctx))
   ctx.effect(() => ctx.webServer.register({

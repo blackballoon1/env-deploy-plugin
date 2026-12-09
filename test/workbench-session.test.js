@@ -13,7 +13,7 @@ const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
 const call = (seq, name, args, callId = String(seq)) => ({ event: { seq, type: 'tool/call', data: { name, callId, arguments: JSON.stringify(args) } } })
 
-function mount(repos, fetch = async () => ({ ok: false })) {
+function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
   let selected = repos.keys().next().value
   let registration
   let loginView
@@ -54,7 +54,7 @@ function mount(repos, fetch = async () => ({ ok: false })) {
   }
   runInNewContext(client, { window, document: { baseURI: 'http://localhost/' }, URL,
     fetch, AbortController, setTimeout, clearTimeout })
-  const current = { getSnapshot: () => ({ key: selected }), subscribe: (fn) => { onSelect = fn; return () => {} } }
+  const current = { getSnapshot: () => ({ key: selected, ...composer }), subscribe: (fn) => { onSelect = fn; return () => {} } }
   plugin.apply({ effect: (setup) => setup(), locale: { register() {}, bind: () => (key) => key },
     sidebarRightTabs: { register() {} }, slots: { inject: (_name, cb) => cb(), register: ({ name }, component) => {
       if (name === 'sidebar.right.pane.tab') registration = component
@@ -76,6 +76,11 @@ function mount(repos, fetch = async () => ({ ok: false })) {
     render() { render().props.onLoad(); return output.at(-1) },
     renderLive() { render(); return output.at(-1) },
     renderLogin(phase, meta) { return loginView({ phase, block: { meta } }) },
+    draftRequest(data, source=frame, origin=window.location.origin) {
+      const before=output.length
+      onMessage({source,origin,data:{type:'model-deployment:append-draft',...data}})
+      return output.length>before ? output.at(-1) : undefined
+    },
     async loadOlder() {
       onMessage({ source: frame, origin: window.location.origin, data: { type: 'model-deployment:older-scripts' } })
       await Promise.resolve()
@@ -83,6 +88,27 @@ function mount(repos, fetch = async () => ({ ok: false })) {
     },
   }
 }
+
+test('模板消息限定同源工作台与当前会话，通过 DSH 输入动作追加且不提交',()=>{
+  const edits=[], focuses=[]
+  const shell={projection:{detectText:'a\ufffcb'},snapshot:{phase:'plain'},editor:{getRootElement:()=>({isContentEditable:true})},focus:()=>focuses.push(true)}
+  const actions={captureInsertion:()=>({start:0,end:2,draftRev:7}),insertText:(text,span)=>{edits.push([text,{...span}]);return true}}
+  const ctx={get:name=>name==='conversation'&&{input:{for:binding=>binding===ctx&&shell}}}
+  const panel=mount(new Map([['one',{entries:[]}],['two',{entries:[]}]]),undefined,{ctx,props:{inputActions:actions}})
+  panel.render()
+  const req={sessionId:'one',requestId:'test-1',text:'测性能'}
+  assert.equal(panel.draftRequest(req,{}),undefined)
+  assert.equal(panel.draftRequest(req,undefined,'https://other.example'),undefined)
+  assert.equal(panel.draftRequest({...req,sessionId:'two'}).ok,false)
+  assert.equal(panel.draftRequest({...req,text:'x'.repeat(8193)}).ok,false)
+  assert.equal(panel.draftRequest(req).type,'model-deployment:append-draft-result')
+  assert.equal(panel.draftRequest(req).ok,true)
+  assert.deepEqual(edits,[['\n测性能',{start:3,end:3,draftRev:7}]])
+  assert.equal(focuses.length,1)
+  shell.snapshot.phase='sending';assert.equal(panel.draftRequest({...req,requestId:'2'}).ok,false)
+  shell.snapshot.phase='plain';shell.projection.detectText='';assert.equal(panel.draftRequest({...req,requestId:'3'}).ok,true);assert.equal(edits.at(-1)[0],'测性能')
+  panel.select('two');assert.equal(panel.draftRequest(req).ok,false);assert.equal(edits.length,2)
+})
 
 test('侧栏不依赖不存在的 sessionId 属性，并向工作台发送当前会话的记录', () => {
   const repos = new Map()

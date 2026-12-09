@@ -28,7 +28,7 @@ test('rejects missing authorization, shell/code injection and unregistered hosts
   const {service} = await fixture(t, {executeRun:assert.fail})
   assert.deepEqual(listEvaluationModelConfigs(), ['verified_chat'])
   for (const patch of [{confirmed:false}, {modelConfig:'../../x.py'}, {modelConfig:'v; touch /tmp/foo'},
-    {dataset:'__proto__'}, {dataset:'livecodebench'}, {location:'ssh',target:'-oProxyCommand=test'},
+    {dataset:'__proto__'}, {dataset:'textvqa'}, {dataset:'livecodebench'}, {location:'ssh',target:'-oProxyCommand=test'},
     {location:'ssh',target:'unregistered'}, {command:'id'}, {location:'local',target:'other'}]) {
     await assert.rejects(service.start('A', {...request, ...patch}, {allowedTargets:['node-a']}))
   }

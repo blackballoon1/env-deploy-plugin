@@ -17,6 +17,9 @@ import time
 
 # https://api.github.com/repos/openai/grade-school-math/contents/grade_school_math/data/test.jsonl
 GSM8K_BLOB = 'e4c2ff4942b9a78bd74f04141224c11e28d12dc9'
+AIME2024_SHA256 = '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'
+AIME2024_PATH = Path('ais_bench/datasets/aime/aime.jsonl')
+AIME2024_CONFIG = 'aime2024_gen_0_shot_chat_prompt'
 AIME2026_SHA256 = '52822957957a3f577d1e9706c36a66a8108a3f99b6aff424cfb72dff0094a9ee'
 LCB_ABBR = 'lcb_code_generation_v4_v5_v6'
 LCB_COUNT = 443
@@ -28,6 +31,21 @@ LCB_FILES = {
     'test5.jsonl': (557699297, '7f77571c2a6df0c2a72a3277650309f67e01e0008e18117e624633df53f81214'),
     'test6.jsonl': (134303240, 'bb4c364f71921c4495a6ad15abe1a927350b720009f4933e2e71f8af0f6fd1f5'),
 }
+
+# AISBench/benchmark@48cd5261 configs/datasets/textvqa/textvqa_gen_base64.py, pinned
+# by content digest. The val split itself is user-managed, so it is not pinned:
+# instead every selected image is verified, bounded and copied into this run's
+# private snapshot, and every request is re-checked against that copy.
+TEXT_VQA_CONFIG = 'textvqa_gen_base64'
+TEXT_VQA_DATASET = 'textvqa'
+TEXT_VQA_TEMPLATE_SHA256 = '76e5b0ff06da4a5a531eb636cd370a81e9bb361d198cc7d897817b89ba63e0ef'
+TEXT_VQA_PATH = Path('ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl')
+TEXT_VQA_ANNOTATIONS = 'textvqa_val_annotations.json'
+TEXT_VQA_SUFFIX = ' Answer the question using a single word or phrase.'
+TEXT_VQA_MAX_PROMPTS = 32
+TEXT_VQA_IMAGE_LIMIT = 4 * 1024 * 1024
+TEXT_VQA_SNAPSHOT_LIMIT = 32 * 1024 * 1024
+TEXT_VQA_IMAGE_PREFIX = 'data:image/jpeg;base64,'
 
 
 def read_fixed_file(path, length):
@@ -178,6 +196,55 @@ def gsm8k_evidence(root, metrics, split):
     return None
 
 
+def aime2024_split(raw):
+    if hashlib.sha256(raw).hexdigest() != AIME2024_SHA256:
+        return {}
+    rows = [json.loads(line, object_pairs_hook=unique_object) for line in raw.splitlines()]
+    indices = [row['index'] for row in rows]
+    if (len(rows) != 30 or any(type(i) is not int for i in indices) or set(indices) != set(range(30))
+        or len({row['origin_prompt'] for row in rows}) != 30
+        or not all(isinstance(row['origin_prompt'], str) and row['origin_prompt'].strip()
+                   and isinstance(row['gold_answer'], str) and re.fullmatch(r'[0-9]{1,3}', row['gold_answer']) for row in rows)):
+        return {}
+    return dict(zip(indices, rows))
+
+
+def aime2024_evidence(root, metrics, split):
+    # Use the recorded AISBench evaluator decisions (including wrong/truncated answers),
+    # not an alternative scoring policy. Bind every decision to its prediction and reference.
+    acc = [m for m in metrics if m['metric'] == 'accuracy']
+    if len(split) != 30 or len(acc) != 1 or acc[0]['dataset'] != 'aime2024':
+        return None
+    path = root / acc[0]['source']
+    pred = path.parents[2] / 'predictions' / path.parent.name / (path.stem + '.jsonl')
+    if path.resolve() != path or pred.resolve() != pred or not pred.is_file() or pred.stat().st_size > 128 * 1024 * 1024:
+        return None
+    result = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
+    details = result['details']
+    if not isinstance(details, dict) or set(details) != {str(i) for i in split}:
+        return None
+    seen, correct = set(), 0
+    with pred.open('rb') as handle:
+        for line in handle:
+            row = json.loads(line, object_pairs_hook=unique_object)
+            i = row['id']
+            if type(i) is not int or i not in split or i in seen or row.get('success') is not True or row.get('error'):
+                return None
+            seen.add(i)
+            detail = details[str(i)]
+            flag = one_of(detail['correct'], bool)
+            ref = split[i]['gold_answer']
+            if (not isinstance(row['prediction'], str) or not row['prediction'].strip()
+                or row['prediction'] != detail['origin_prediction'] or flag is None
+                or row['gold'] != ref or one_of(detail['references'], str) != ref
+                or not prompt_contains(row['origin_prompt'], split[i]['origin_prompt'])):
+                return None
+            correct += int(flag)
+    if len(seen) == 30 and math.isclose(100 * correct / 30, acc[0]['value'], rel_tol=0, abs_tol=1e-6):
+        return dict(expected=30, valid=30, correct=correct, source=acc[0]['source'], splitSha256=AIME2024_SHA256)
+    return None
+
+
 def collect(directory, livecodebench=False):
     """Only this invocation's AISBench results/<model>/<dataset>.json files."""
     metrics = []
@@ -298,14 +365,504 @@ def run_command(command, cwd, log, timeout, env=None, stdout=None):
         return None
 
 
+def aime2024_result(root, metrics, cwd, raw=None):
+    try:
+        if raw is None:
+            data_root = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
+            raw = read_fixed_file(data_root / AIME2024_PATH, 12963)
+        return aime2024_evidence(root, metrics, aime2024_split(raw))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
+        return None
+
+
+# AISBench/benchmark@48cd5261: configs, CLI fill_test_range_use_num_prompts,
+# DefaultPerfSummarizer and BasePerfMetricCalculator. Unknown schemas fail closed.
+PERF_DATA = {
+    'gsm8k_gen_0_shot_cot_chat_prompt': ('gsm8k', 'gsm8k_gen_0_shot_cot_str_perf', 1319,
+        'd593af85adfd133189b15b40eb2633889a6f3dc99c0d6edaeb29d51b8cb1d9ba'),
+    AIME2024_CONFIG: ('aime2024', AIME2024_CONFIG, 30,
+        'f0b16899bdfac9247f17f6f30f15e2b17efed4ff21a36642f9cda09e4d3a4033'),
+    TEXT_VQA_CONFIG: (TEXT_VQA_DATASET, TEXT_VQA_CONFIG, TEXT_VQA_MAX_PROMPTS, TEXT_VQA_TEMPLATE_SHA256),
+}
+PERF_SUMMARY = '''from ais_bench.benchmark.summarizers import DefaultPerfSummarizer
+from ais_bench.benchmark.calculators import DefaultPerfMetricCalculator
+summarizer = dict(attr='performance', type=DefaultPerfSummarizer,
+    calculator=dict(type=DefaultPerfMetricCalculator, stats_list=['Median','P95']))
+'''
+
+
+def checked_path(path, limit):
+    info = path.lstat()
+    if path.resolve() != path or not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ValueError('unexpected artifact')
+    return path
+
+
+def perf_model(raw, concurrency, abbr, chat_only=False):
+    # Treat even the admin-allowlisted config as data. Never import/run it. Only
+    # permit the literal shape used by upstream vllm_api_{general,stream}_chat.
+    # TextVQA carries a text part and an image part in one chat message, so a
+    # non-chat completion model can never satisfy it.
+    import ast
+    api_types = {'VLLMCustomAPIChat'} if chat_only else {'VLLMCustomAPIChat', 'VLLMCustomAPI'}
+    allowed = {'ais_bench.benchmark.models': api_types,
+               'ais_bench.benchmark.utils.postprocess.model_postprocessors': {'extract_non_reasoning_content'}}
+    imports, model = set(), None
+    for node in ast.parse(raw.decode('utf-8') if isinstance(raw, bytes) else raw).body:
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module in allowed:
+            for alias in node.names:
+                if alias.asname or alias.name not in allowed[node.module]:
+                    raise ValueError('unsupported import')
+                imports.add(alias.name)
+        elif (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+              and node.targets[0].id == 'models' and model is None and isinstance(node.value, ast.List)
+              and len(node.value.elts) == 1):
+            model = node.value.elts[0]
+        else:
+            raise ValueError('not a static model config')
+
+    def fields(expr):
+        if not (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == 'dict' and not expr.args):
+            raise ValueError('expected static dict')
+        if not all(kw.arg for kw in expr.keywords):
+            reject()
+        return unique_object([(kw.arg, kw.value) for kw in expr.keywords])
+
+    def reject():
+        raise ValueError('unsupported model config')
+
+    spec = fields(model)
+    kind = spec.pop('type', None)
+    if not isinstance(kind, ast.Name) or kind.id not in api_types & imports:
+        reject()
+    if 'pred_postprocessor' in spec:
+        post = fields(spec.pop('pred_postprocessor'))
+        if (set(post) != {'type'} or not isinstance(post['type'], ast.Name) or post['type'].id != 'extract_non_reasoning_content'
+            or post['type'].id not in imports):
+            reject()
+    allowed_fields = {'attr','abbr','path','model','stream','request_rate','use_timestamp','retry','api_key',
+                      'host_ip','host_port','url','max_out_len','batch_size','trust_remote_code','generation_kwargs'}
+    if set(spec) - allowed_fields:
+        reject()
+    kwargs = fields(spec.pop('generation_kwargs')) if 'generation_kwargs' in spec else {}
+    if set(kwargs) - {'temperature','top_p','top_k','ignore_eos','seed','repetition_penalty','presence_penalty','frequency_penalty'}:
+        reject()
+    def literal(node):
+        value = ast.literal_eval(node)
+        if type(value) not in (str, int, float, bool):
+            reject()
+        return value
+    data = {k: literal(v) for k,v in spec.items()}
+    if data.get('attr') != 'service' or data.get('trust_remote_code', False) is not False:
+        reject()
+    # The performance summarizer loads the tokenizer to count tokens. Fail before
+    # sending traffic when the trusted config cannot supply a readable one.
+    tokenizer = data.get('path')
+    if not tokenizer or not Path(tokenizer).is_absolute() or not Path(tokenizer).is_dir():
+        reject()
+    if not any((Path(tokenizer) / name).is_file() for name in ('tokenizer.json', 'tokenizer_config.json', 'vocab.json')):
+        reject()
+    data.update(abbr=abbr, stream=True, batch_size=concurrency, retry=1, request_rate=0,
+                use_timestamp=False, trust_remote_code=False, generation_kwargs={k:literal(v) for k,v in kwargs.items()})
+    return ('from ais_bench.benchmark.models import ' + kind.id + '\nmodels = [dict(type=' + kind.id + ','
+            + ','.join(k + '=' + repr(v) for k,v in data.items()) + ')]\n')
+
+
+def bounded_bytes(path, limit):
+    if path.resolve() != path:
+        raise ValueError('unexpected file')
+    with path.open('rb') as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            raise ValueError('unexpected file')
+        data = handle.read(limit + 1)
+    if len(data) != info.st_size:
+        raise ValueError('unexpected file')
+    return data
+
+
+def textvqa_question_id(value):
+    if type(value) is int:
+        return 0 <= value < 10 ** 12
+    return isinstance(value, str) and re.fullmatch(r'[0-9A-Za-z_-]{1,64}', value) is not None
+
+
+def textvqa_rows(source, n):
+    # Structural checks only: the val split is user-managed, so its digest is not
+    # pinned. The image bytes are what must be real, bounded and verified below.
+    if not 1 <= n <= TEXT_VQA_MAX_PROMPTS:
+        raise ValueError('unsupported sample count')
+    raw = bounded_bytes(source, 16 * 1024 * 1024).replace(b'\r\n', b'\n')
+    lines = raw.splitlines()
+    if len(lines) < n:
+        raise ValueError('missing rows')
+    rows, seen = [], set()
+    for line in lines[:n]:
+        row = json.loads(line, object_pairs_hook=unique_object)
+        if not isinstance(row, dict):
+            raise ValueError('unexpected row')
+        qid, question, image = row.get('question_id'), row.get('question'), row.get('image')
+        if (not textvqa_question_id(qid) or qid in seen or not isinstance(question, str)
+            or not question.strip() or len(question) > 2048
+            or not isinstance(image, str) or not image or len(image) > 4096):
+            raise ValueError('unexpected row')
+        seen.add(qid)
+        rows.append(row)
+    return rows
+
+
+def textvqa_answers(directory, wanted):
+    # Official annotations carry [{"answer_id":0,"answer":"...","answer_confidence":"yes"}],
+    # not bare strings, and a few official answers are blank. Performance does not score,
+    # so only the answers of the selected rows are checked, and blank text is accepted.
+    raw = bounded_bytes(directory / TEXT_VQA_ANNOTATIONS, 16 * 1024 * 1024)
+    document = json.loads(raw, object_pairs_hook=unique_object)
+    items = document.get('annotations') if isinstance(document, dict) else None
+    if not isinstance(items, list) or len(items) > 20000:
+        raise ValueError('unexpected annotations')
+    selected, answers = set(wanted), {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue  # Rows outside this batch never decide whether the batch is usable.
+        qid = item.get('question_id')
+        if not textvqa_question_id(qid) or qid not in selected:
+            continue
+        values = item.get('answers')
+        if not isinstance(values, list) or len(values) > 64 or qid in answers:
+            raise ValueError('unexpected annotations')
+        for value in values:
+            text = value.get('answer') if isinstance(value, dict) else value
+            if not isinstance(text, str) or len(text) > 200:
+                raise ValueError('unexpected annotations')
+        answers[qid] = values
+    return {qid: answers[qid] for qid in wanted if qid in answers}
+
+
+def textvqa_image_source(value, dataset_root):
+    """Resolve an official row's image reference to a file under train_images/.
+
+    Official exports use a path relative to the tool root, e.g.
+    data/textvqa/train_images/003a8ae2ef43b901.jpg; only the file name is used and
+    it is re-rooted at <dataset_root>/train_images. Absolute paths are still
+    accepted when they already point inside the data set. Traversal is rejected.
+    """
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        raise ValueError('unexpected image path')
+    reference = Path(value)
+    if '..' in reference.parts:
+        raise ValueError('unexpected image path')
+    if reference.is_absolute():
+        if dataset_root not in reference.parents:
+            raise ValueError('unexpected image path')
+        return reference
+    return dataset_root / 'train_images' / reference.name
+
+
+def textvqa_image(source, limit):
+    # Never block on a FIFO or follow a link: a non-regular target is rejected by
+    # lstat before open, and O_NOFOLLOW plus a second fstat close the race.
+    if source.resolve() != source:
+        raise ValueError('unexpected image path')
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode) or not 4 <= info.st_size <= limit:
+        raise ValueError('unexpected image size')
+    try:
+        descriptor = os.open(source, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
+    except OSError as error:
+        raise ValueError('unexpected image') from error
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or not 4 <= info.st_size <= limit:
+            raise ValueError('unexpected image size')
+        data = b''
+        while len(data) <= info.st_size:
+            block = os.read(descriptor, min(1024 * 1024, info.st_size + 1 - len(data)))
+            if not block:
+                break
+            data += block
+    finally:
+        os.close(descriptor)
+    if len(data) != info.st_size or not data.startswith(b'\xff\xd8\xff'):
+        raise ValueError('unexpected image content')
+    return data
+
+
+def textvqa_snapshot(source, n, snapshot):
+    """Copy the first n TextVQA rows and their real JPEG images into a private,
+    bounded data root the loader can open, rewriting each image path to the copy.
+    """
+    if not 1 <= n <= TEXT_VQA_MAX_PROMPTS:
+        raise ValueError('unsupported sample count')
+    directory = source.parent
+    dataset_root = directory.parent
+    if (source.resolve() != source or directory.resolve() != directory
+        or dataset_root.resolve() != dataset_root or not directory.is_dir() or not dataset_root.is_dir()):
+        raise ValueError('unexpected dataset layout')
+    rows = textvqa_rows(source, n)
+    answers = textvqa_answers(directory, [row['question_id'] for row in rows])
+    if len(answers) != len(rows):
+        raise ValueError('missing annotations')
+    images, payloads, total = [], [], 0
+    for row in rows:
+        data = textvqa_image(textvqa_image_source(row['image'], dataset_root), TEXT_VQA_IMAGE_LIMIT)
+        total += len(data)
+        if total > TEXT_VQA_SNAPSHOT_LIMIT:
+            raise ValueError('oversized image snapshot')
+        images.append(dict(sha256=hashlib.sha256(data).hexdigest(), size=len(data)))
+        payloads.append(data)
+    images_dir = snapshot / 'images'
+    images_dir.mkdir(parents=True)
+    paths = []
+    for image, data in zip(images, payloads):
+        destination = images_dir / (image['sha256'] + '.jpg')
+        if not destination.exists():
+            destination.write_bytes(data)
+        paths.append(str(destination.resolve()))
+    target = snapshot / TEXT_VQA_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for row, path in zip(rows, paths):
+        entry = dict(row)
+        entry['image'] = path
+        copied.append(entry)
+    target.write_bytes(b'\n'.join(
+        json.dumps(entry, ensure_ascii=False, allow_nan=False).encode('utf-8') for entry in copied) + b'\n')
+    target.with_name(TEXT_VQA_ANNOTATIONS).write_bytes(json.dumps(
+        {'annotations': [dict(question_id=row['question_id'], answers=answers[row['question_id']]) for row in rows]},
+        ensure_ascii=False, allow_nan=False).encode('utf-8'))
+    return snapshot, [row['question'] for row in rows], images
+
+
+def perf_snapshot(args, cwd, root, dataset, n):
+    base = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
+    snapshot = root / 'data'
+    if dataset == TEXT_VQA_DATASET:
+        return textvqa_snapshot(base / TEXT_VQA_PATH, n, snapshot)
+    if dataset == 'aime2024':
+        raw = read_fixed_file(checked_path(base / AIME2024_PATH, 12963), 12963)
+        if not aime2024_split(raw):
+            raise ValueError('unverified split')
+        rows = raw.splitlines()[:n]
+        target = snapshot / AIME2024_PATH
+        questions = [json.loads(line)['origin_prompt'] for line in rows]
+    else:
+        source = Path(args.get('gsm8kTest') or base / 'ais_bench/datasets/gsm8k/test.jsonl')
+        target = snapshot / 'ais_bench/datasets/gsm8k/test.jsonl'
+        for file, digest in [(source.with_name('train.jsonl'), '7d97154b91aef28d01c3301741c81ce90039a4b1'), (source, GSM8K_BLOB)]:
+            raw = checked_path(file, 5*1024*1024).read_bytes().replace(b'\r\n', b'\n')
+            if hashlib.sha1(('blob %d\0' % len(raw)).encode() + raw).hexdigest() != digest:
+                raise ValueError('unverified split')
+            if digest != GSM8K_BLOB:
+                target.parent.mkdir(parents=True)
+                target.with_name('train.jsonl').write_bytes(raw)
+        rows = raw.splitlines()[:n]
+        questions = [json.loads(line)['question'] for line in rows]
+    if len(questions) != n:
+        raise ValueError('missing rows')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Physical cap as well as CLI cap: never let an ignored --num-prompts
+    # expand a small request into a full data-set run.
+    target.write_bytes(b'\n'.join(rows) + b'\n')
+    return snapshot, questions, None
+
+
+def textvqa_prompt(prompt, question, image):
+    """One chat message whose two parts are exactly this question and this image.
+
+    Upstream vllm_custom_api_chat.py records output.input = messages and
+    MMPromptTemplate emits a standard content list ({'type':'text'} and
+    {'type':'image_url'} with a data: URI). Anything else is not this sample.
+    """
+    if not (isinstance(image, dict) and set(image) == {'sha256', 'size'}
+            and isinstance(image['sha256'], str) and re.fullmatch(r'[a-f0-9]{64}', image['sha256'])
+            and type(image['size']) is int and 0 < image['size'] <= TEXT_VQA_IMAGE_LIMIT):
+        return False
+    if not (isinstance(prompt, list) and len(prompt) == 1 and isinstance(prompt[0], dict)):
+        return False
+    message = prompt[0]
+    if set(message) - {'role', 'content', 'prompt_mm'} or 'role' not in message or 'content' not in message:
+        return False
+    if message['role'] not in ('user', 'HUMAN'):
+        return False
+    content = message['content']
+    if not isinstance(content, list) or len(content) != 2:
+        return False
+    text_part = image_part = None
+    for part in content:
+        if not isinstance(part, dict):
+            return False
+        kind = part.get('type')
+        if kind == 'text' and text_part is None and set(part) == {'type', 'text'}:
+            text_part = part
+        elif kind == 'image_url' and image_part is None and set(part) == {'type', 'image_url'}:
+            image_part = part
+        else:
+            return False
+    if text_part is None or image_part is None:
+        return False
+    if text_part['text'] != question + TEXT_VQA_SUFFIX:
+        return False
+    url = image_part['image_url']
+    if not (isinstance(url, dict) and set(url) == {'url'} and isinstance(url['url'], str)):
+        return False
+    if not url['url'].startswith(TEXT_VQA_IMAGE_PREFIX):
+        return False
+    if len(url['url']) != len(TEXT_VQA_IMAGE_PREFIX) + 4 * ((image['size'] + 2) // 3):
+        return False
+    payload = url['url'][len(TEXT_VQA_IMAGE_PREFIX):]
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        return False
+    return (len(raw) == image['size'] and hashlib.sha256(raw).hexdigest() == image['sha256']
+            and base64.b64encode(raw).decode('ascii') == payload)
+
+
+def detail_prompt(prompt, dataset, question, image):
+    return textvqa_prompt(prompt, question, image) if dataset == TEXT_VQA_DATASET else prompt_contains(prompt, question)
+
+
+def perf_result(root, abbr, dataset, load, questions, images=None):
+    import csv, io
+    n, concurrency = load['numPrompts'], load['concurrency']
+    if dataset == TEXT_VQA_DATASET and (not isinstance(images, list) or len(images) != n):
+        raise ValueError('missing image evidence')
+    files = list((root / 'outputs').glob('*/performances/*/' + dataset + '.json'))
+    if len(files) != 1 or files[0].parent.name != abbr or files[0].stem != dataset:
+        raise ValueError('ambiguous summary')
+    common = checked_path(files[0], 256*1024)
+    summary = json.loads(common.read_bytes(), object_pairs_hook=unique_object)
+    def total(key):
+        row = summary[key]
+        if not isinstance(row, dict) or set(row) != {'total'}:
+            raise ValueError('unsupported stage')
+        return row['total']
+    for key, expected in [('Total Requests',n), ('Success Requests',n), ('Failed Requests',0), ('Max Concurrency',concurrency)]:
+        v = total(key)
+        if type(v) is not int or v != expected:
+            raise ValueError('load mismatch')
+    details = checked_path(common.with_name(dataset + '_details.jsonl'), 128*1024*1024)
+    seen = set()
+    with details.open('rb') as f:
+        for line in f:
+            row = json.loads(line, object_pairs_hook=unique_object)
+            i = row['id']
+            if (type(i) is not int or not 0 <= i < n or i in seen or row.get('data_abbr') != dataset
+                or row.get('success') is not True or row.get('error_info') or not isinstance(row.get('prediction'),str)
+                or not row['prediction'].strip()
+                or not detail_prompt(row['input'], dataset, questions[i], images[i] if images else None)):
+                raise ValueError('invalid detail')
+            seen.add(i)
+    if len(seen) != n:
+        raise ValueError('missing evidence')
+    metrics = []
+    def metric(name, raw, unit, path):
+        if not isinstance(raw,str) or not re.fullmatch(r'(?:[0-9]+(?:\.[0-9]+)?)(?:[eE][+-]?[0-9]+)? ' + re.escape(unit), raw):
+            raise ValueError('invalid metric or unit')
+        value = float(raw.split()[0])
+        if not math.isfinite(value):
+            raise ValueError('nonfinite metric')
+        metrics.append(dict(metric=name,value=value,unit=unit,source=path.relative_to(root).as_posix(),dataset=dataset))
+    metric('output_throughput',total('Output Token Throughput'),'token/s',common)
+    metric('request_throughput',total('Request Throughput'),'req/s',common)
+    stats = checked_path(common.with_suffix('.csv'),256*1024)
+    reader = csv.DictReader(io.StringIO(stats.read_text(encoding='utf-8')), strict=True)
+    if reader.fieldnames != ['Performance Parameters','Stage','Median','P95','N']:
+        raise ValueError('unknown CSV')
+    latency = {}
+    for row in reader:
+        name = row['Performance Parameters']
+        if name not in ('TTFT','E2EL'):
+            continue
+        if None in row or row['Stage'] != 'total' or row['N'] != str(n) or name in latency:
+            raise ValueError('invalid CSV row')
+        latency[name] = row
+    for name, key in [('TTFT','ttft'),('E2EL','e2e')]:
+        metric(key+'_p50',latency[name]['Median'],'ms',stats)
+        metric(key+'_p95',latency[name]['P95'],'ms',stats)
+        if metrics[-1]['value'] < metrics[-2]['value']:
+            raise ValueError('invalid quantiles')
+    return {'metrics':metrics,'performanceEvidence':dict(concurrency=concurrency,numPrompts=n,successful=n,failed=0,
+            source=common.relative_to(root).as_posix(),details=details.relative_to(root).as_posix())}
+
+
+def performance_run(args, executable, cwd, root):
+    errors = (ValueError, OSError, TypeError, KeyError, IndexError, RecursionError, SyntaxError, OverflowError)
+    try:
+        dataset, config, size, digest = PERF_DATA[args['datasetConfig']]
+        load = args['performance']
+        if not isinstance(load,dict) or set(load) != {'concurrency','numPrompts'}:
+            raise ValueError('invalid load')
+        c,n = load['concurrency'],load['numPrompts']
+        if type(c) is not int or type(n) is not int or not 1 <= c <= 64 or not c <= n <= size:
+            raise ValueError('invalid load')
+        name = args['modelConfig']
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,119}',name):
+            raise ValueError('invalid model')
+        configs = cwd / 'ais_bench/benchmark/configs'
+        matches = list((configs/'models').rglob(name+'.py'))
+        if len(matches) != 1:
+            raise ValueError('ambiguous or missing model')
+        prefix = 'dsh_perf_' + args['runId'].replace('-','')
+        model = perf_model(checked_path(matches[0],64*1024).read_bytes(), c, prefix,
+                           chat_only=dataset == TEXT_VQA_DATASET)
+        template = checked_path(configs/'datasets'/dataset/(config+'.py'),64*1024).read_bytes().replace(b'\r\n',b'\n')
+        if hashlib.sha256(template).hexdigest() != digest:
+            raise ValueError('unreviewed dataset config')
+        private = root/'configs'
+        for folder, text in [('datasets',template),('models',model.encode()),('summarizers',PERF_SUMMARY.encode())]:
+            dest = private/folder/(prefix+'_'+folder+'.py')
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(text)
+    except errors:
+        return {'failure':'performance-config'}
+    try:
+        snapshot, questions, images = perf_snapshot(args,cwd,root,dataset,n)
+    except errors:
+        return {'failure':'performance-data'}
+    command = [executable,'--config-dir',str(private),'--models',prefix+'_models','--datasets',prefix+'_datasets',
+               '--summarizer',prefix+'_summarizers','--mode','perf','--num-prompts',str(n),'--num-warmups','0',
+               '--work-dir',str(root/'outputs')]
+    env = dict(os.environ,AIS_BENCH_DATASETS_CACHE=str(snapshot),HF_HUB_OFFLINE='1',HF_DATASETS_OFFLINE='1')
+    with (root/'aisbench.log').open('xb') as log:
+        emit({'phase':'evaluating'})
+        code = run_command(command,cwd,log,24*3600,env=env)
+    if code is None:
+        return {'failure':'timeout'}
+    if code != 0:
+        return {'failure':'cli-exit','code':code}
+    emit({'phase':'collecting'})
+    import csv
+    try:
+        return perf_result(root,prefix,dataset,load,questions,images)
+    except errors + (csv.Error,):
+        return {'failure':'performance-result'}
+
+
 def run(args):
-    emit({'phase': 'preflight'})
     os.umask(0o077)
+    if not re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', args['runId']):
+        raise ValueError('invalid run ID')
+    if args.get('datasetConfig') == TEXT_VQA_CONFIG and 'performance' not in args:
+        # TextVQA is performance-only in this plugin. The accuracy path would stream
+        # the whole val split with unbounded image bytes instead of a bounded batch.
+        return {'failure': 'performance-config'}
     root = Path('/tmp', 'dsh-aisbench-' + args['runId'])
-    root.mkdir(mode=0o700, exist_ok=False)
     base = Path('/tmp/poc/bench')
-    executable = shutil.which('ais_bench')
     installed = base / '.venv/bin/ais_bench'
+    executable = shutil.which('ais_bench')
+    if args.get('verifyExisting') is True:
+        # Evidence-only path: no subprocess, no configuration import and no remote writes.
+        if args['datasetConfig'] != AIME2024_CONFIG or root.resolve() != root:
+            return {'metrics': [], 'evidence': None}
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+            return {'metrics': [], 'evidence': None}
+        cwd = Path(args['cwd'] or (base / 'benchmark' if not executable or Path(executable).resolve() == installed.resolve() else Path.home()))
+        metrics = collect(root / 'outputs')
+        return {'metrics': metrics, 'evidence': aime2024_result(root, metrics, cwd)}
+    emit({'phase': 'preflight'})
+    root.mkdir(mode=0o700, exist_ok=False)
     if not executable and installed.is_file() and os.access(installed, os.X_OK):
         # /tmp is shared. Never execute from another user's or writable installation.
         chain = [installed, *[p for p in installed.parents if p not in (Path('/tmp'), Path('/'))]]
@@ -317,11 +874,27 @@ def run(args):
         return {'failure': 'missing-cli'}
     if not cwd.is_dir():
         return {'failure': 'missing-cwd'}
+    if 'performance' in args:
+        return performance_run(args, executable, cwd, root)
     config = args['datasetConfig']
     lcb = config == 'livecodebench_0_shot_chat_v4_v5_v6'
     env = None
     container = None
-    if config == 'aime2026_gen_0_shot_chat_prompt' or lcb:
+    aime2024_raw = None
+    if config == AIME2024_CONFIG:
+        try:
+            data_root = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
+            aime2024_raw = read_fixed_file(data_root / AIME2024_PATH, 12963)
+            if not aime2024_split(aime2024_raw):
+                return {'failure': 'aime2024-data'}
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            return {'failure': 'aime2024-data'}
+        snapshot = root / 'aime2024-dataset'
+        data = snapshot / AIME2024_PATH
+        data.parent.mkdir(parents=True)
+        data.write_bytes(aime2024_raw)
+        env = dict(os.environ, AIS_BENCH_DATASETS_CACHE=str(snapshot))
+    elif config == 'aime2026_gen_0_shot_chat_prompt' or lcb:
         data_root = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
         env = dict(os.environ, AIS_BENCH_DATASETS_CACHE=str(data_root))
         if lcb:
@@ -416,7 +989,9 @@ def run(args):
     emit({'phase': 'collecting'})
     metrics = collect(output, livecodebench=lcb)
     evidence = None
-    if config == 'gsm8k_gen_0_shot_cot_chat_prompt':
+    if config == AIME2024_CONFIG:
+        evidence = aime2024_result(root, metrics, cwd, aime2024_raw)
+    elif config == 'gsm8k_gen_0_shot_cot_chat_prompt':
         try:
             split = verified_split(Path(args.get('gsm8kTest') or cwd / 'ais_bench/datasets/gsm8k/test.jsonl'))
             evidence = gsm8k_evidence(root, metrics, split)

@@ -6,11 +6,13 @@
 
 Agent 使用 `prepare_ascend_official_scripts` 生成官方脚本预览，保存完整正文，并用同一 SHA-256 交付。用户也可以选择插件的单机快速模式，在「脚本」审阅插件生成的正文、目标、写入路径和 SHA-256。自定义脚本和配置保存到工作区后，通过 `record_ascend_scripts` 同步到同一页。
 
-总览显示任务摘要、部署进度、机器探测状态、脚本入口和部署拓扑。脚本分发属于第 2 阶段「部署方案」，第 3 阶段「资源准备」检查或获取镜像和权重。「机器」分别显示公网 IP 和内网 IP，P/D 分离方案使用确认的内网地址互联。查看脚本文件、分发结果或执行输出时，可进入「脚本」「日志」页。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含精度测试、性能测试和硬件测试，当前提供结果展示界面。
+总览显示任务摘要、部署进度、机器探测状态、脚本入口和部署拓扑。脚本分发属于第 2 阶段「部署方案」，第 3 阶段「资源准备」检查或获取镜像和权重。「机器」分别显示公网 IP 和内网 IP，P/D 分离方案使用确认的内网地址互联。查看脚本文件、分发结果或执行输出时，可进入「脚本」「日志」页。顶部可以在「部署工作台」和「测试工作台」之间切换。测试工作台包含 POC 离线用例总览、精度测试、性能测试和长稳记录。
 
 **真实精度评测**：在 Linux 评测机预装 Python 3、可通过 PATH 调用的 `ais_bench`、数据集及绑定实际服务入口的模型配置。管理员在 DSH Host 环境设置 `DSH_AISBENCH_MODEL_CONFIGS`（逗号分隔的可信 AISBench 配置短名），也可沿用当前 profile 下 `model-deployment-evaluations` 目录内的模型允许清单（JSON 字符串数组）。必要时指定 `DSH_AISBENCH_CWD`（评测机上的可信目录）。Windows Host 使用当前会话已登记的 Linux SSH 目标，复用部署插件的 SSH 连接和登记端口。Host 重启后，已有评测记录仍可查看；启动新任务前可重新登记评测机。无需启动额外的任务服务。
 
-对话直接说「帮我对 qwen3.8 用 AISBench 在 GSM8K 数据集上做精度测试」，无需点名 Skill。在同一会话中部署后续测时，复用已经核实的服务入口和与其匹配的受信配置。也可以打开「测试工作台」选配置和数据集并确认。两种入口共享当前会话的后台任务；测试页打开时定期读取运行阶段、实测指标、错误和产物位置。聊天不输出原始评测日志；工作台只显示少量阶段记录，完整原始日志和逐题明细留在评测机。未核验完整性的分数只作参考；性能和长稳执行尚未接入。
+对话直接说「帮我对 qwen3.8 用 AISBench 在 GSM8K 数据集上做精度测试」，无需点名 Skill。在同一会话中部署后续测时，复用已经核实的服务入口和与其匹配的受信配置。也可以打开「测试工作台」选配置和数据集并确认。两种入口共享当前会话的后台任务；测试页打开时定期读取运行阶段、实测指标、错误和产物位置。聊天不输出原始评测日志；工作台只显示少量阶段记录，完整原始日志和逐题明细留在评测机。未核验完整性的分数只作参考；长稳仅展示已有记录。
+
+**真实性能评测**：在「测试工作台 → 性能测试」复用同一评测机、服务配置和已准备的数据集：GSM8K、AIME 2024 用于纯文本，TextVQA 用于文本 + 图像，指定并发上限与请求数，核对后执行 AISBench 性能模式。也可以说「用 GLM 的 GSM8K 做性能测试，并发 4，32 个请求，先预览」。性能报告按运行给出请求吞吐、输出吞吐、首 token 及端到端延迟，不产生准确率。参数限制、准备和产物口径见[性能手册](skills/vllm-ascend-test-execution/performance.md)。
 
 页面顺序、固定字段和数据更新规则见[右侧工作台结构](docs/workbench-layout.md)。
 
@@ -96,7 +98,7 @@ node dsh/task-service-cli.js --data ./deployments
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.33.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.39.tgz`。
 
 ```sh
 npm ci
@@ -110,7 +112,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.33.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.39.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「POC测试」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -123,7 +125,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.33.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.39.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

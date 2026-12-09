@@ -417,6 +417,7 @@ window.__ModuleLoader__.load({
             ? { model: draft.model, version: draft.version, section: draft.section } : selected)
           const frame = useRef(null)
           const sendSession = useRef(undefined)
+          const draftReceipts = useRef(new Map())
           // 版本戳：插件重新构建后 iframe 地址变化，浏览器会加载新产物。
           const [build, setBuild] = useState('')
           const [ready, setReady] = useState(false)
@@ -483,6 +484,31 @@ window.__ModuleLoader__.load({
             }
             const onReady = (event) => {
               if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+              if (event.data?.type === 'model-deployment:append-draft') {
+                const target = frame.current?.contentWindow
+                const { requestId, text } = event.data
+                if (!target || typeof requestId !== 'string' || !/^[\w.:-]{1,128}$/.test(requestId)) return
+                const done = error => target.postMessage({ type: 'model-deployment:append-draft-result', requestId, ok: !error, ...(error && {error}) }, origin)
+                const binding = current.getSnapshot()
+                if (!sessionId || binding.key !== sessionId || event.data.sessionId !== sessionId) return done('当前会话已切换，请重新打开模板。')
+                if (typeof text !== 'string' || !text.trim() || text.length > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffc]/u.test(text)) return done('模板文本为空、过长或包含无效字符。')
+                const key = JSON.stringify([sessionId,requestId]), receipts = draftReceipts.current
+                if (receipts.has(key)) return done()
+                try {
+                  const conversation = binding.ctx?.get('conversation')
+                  const shell = conversation?.input.for(binding.ctx), actions = binding.props?.inputActions
+                  // Detect coordinates treat each reference/quote chip as one character;
+                  // using draft.length or replacing the selected range would damage it.
+                  const draft = shell?.projection?.detectText
+                  if (typeof draft !== 'string' || !shell.editor?.getRootElement()?.isContentEditable || shell.snapshot.phase !== 'plain' || conversation.blocks?.storeFor(sessionId).getSnapshot() !== undefined || !actions || typeof shell.focus !== 'function') return done('当前对话输入框不可编辑。')
+                  const span = actions.captureInsertion()
+                  if (!actions.insertText((draft && !draft.endsWith('\n') ? '\n' : '') + text, {...span,start:draft.length,end:draft.length})) return done('草稿已变化，请重试。')
+                  receipts.set(key,true)
+                  if (receipts.size > 128) receipts.delete(receipts.keys().next().value)
+                  shell.focus()
+                } catch { return done('当前 DSH 无法填入或聚焦草稿，请检查输入框。') }
+                return done()
+              }
               if (event.data?.type === 'model-deployment:ready') send()
               if (event.data?.type === 'model-deployment:older-scripts' && sessionId && currentSessionId() === sessionId) {
                 const target = frame.current?.contentWindow

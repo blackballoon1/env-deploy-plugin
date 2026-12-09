@@ -106,6 +106,8 @@ printf '%s  %s\n' "$DATA_SHA256" "$archive" | sha256sum -c -
 unzip -n "$archive"
 ```
 
+AIME 2024 覆盖核验固定使用 AISBench README 所指的 OpenCompass 数据包中的 30 题。工作台校验解压后的 `aime.jsonl` SHA-256 `9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507`；这是已核对数据版本的内容指纹，不是发布方签名。运行后按题号核对题目、参考答案、预测和评分明细，并复算准确率；聊天摘要或仅有汇总分数不计覆盖。
+
 ### AIME 2026：下载后即可做数据预检
 
 [锁定提交的 AISBench AIME 2026 README](https://github.com/AISBench/benchmark/blob/48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d/ais_bench/benchmark/configs/datasets/aime2026/README_en.md) 指向 [ModelScope evalscope/aime26](https://modelscope.cn/datasets/evalscope/aime26/summary)。默认取 AIME I + II 共 30 题，不覆盖 AIME 2024。以下为获授权后的 Linux 准备命令：使用发布方固定 revision，SHA-256 已与下载内容核对。投放前先核对工作台实际运行的 `AIS_BENCH_DATASETS_CACHE`；若配置了覆盖，脚本中根目录要换成该值（包含 `ais_bench/datasets` 的上级根，而不是数据叶子目录）。

@@ -66,6 +66,33 @@ class ResultEvidence(unittest.TestCase):
             self.assertIsNone(verify())
             self.assertEqual(worker['verified_split'](pred), [])
 
+    def test_aime2024_matches_samples_and_rejects_partial_or_corrupt_outputs(self):
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        with fixture_dir() as tmp:
+            root = tmp.resolve()
+            source = 'outputs/stamp/results/chat/aime2024.json'
+            result = root / source
+            result.parent.mkdir(parents=True)
+            pred = root / 'outputs/stamp/predictions/chat/aime2024.jsonl'
+            pred.parent.mkdir(parents=True)
+            split = {i:dict(origin_prompt='Question %d?' % i, gold_answer='3') for i in range(30)}
+            rows = [dict(id=i, prediction='response', gold='3', success=True,
+                         origin_prompt=[{'prompt': row['origin_prompt']}]) for i,row in split.items()]
+            details = {str(i):dict(correct=[i < 27], references=['3'], origin_prediction='response') for i in split}
+            metrics = [dict(source=source, metric='accuracy', dataset='aime2024', value=90)]
+            def verify(items):
+                result.write_text(json.dumps(dict(accuracy=90, details=details)))
+                pred.write_text('\n'.join(map(json.dumps,items)))
+                return worker['aime2024_evidence'](root,metrics,split)
+            self.assertEqual(verify(rows[::-1])['correct'],27)
+            self.assertIsNone(verify(rows[:-1]))
+            self.assertIsNone(verify(rows[:-1] + rows[:1]))
+            for changes in ({'success':False},{'prediction':''},{'gold':'4'},{'origin_prompt':'wrong question'}):
+                self.assertIsNone(verify([{**rows[0],**changes},*rows[1:]]))
+            details['29']['correct'] = [1]
+            self.assertIsNone(verify(rows))
+            self.assertEqual(worker['aime2024_split'](b'invalid'),{})
+
     def test_missing_result_no_score(self):
         with fixture_dir() as tmp:
             self.assertEqual(collect(Path(tmp, 'missing')), [])

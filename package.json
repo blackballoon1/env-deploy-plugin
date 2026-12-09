@@ -2,7 +2,7 @@
   "name": "dsh-plugin-model-deployment",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.33",
+  "version": "0.1.39",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -17,6 +17,7 @@
     "dist",
     "docs",
     "locale",
+    "resources/baselines",
     "skills"
   ],
   "dsh": {
@@ -58,6 +59,8 @@
     "vite": "^7.3.6"
   },
   "dependencies": {
-    "ssh2": "^1.17.0"
+    "saxes": "6.0.0",
+    "ssh2": "^1.17.0",
+    "yauzl": "3.4.0"
   }
 }

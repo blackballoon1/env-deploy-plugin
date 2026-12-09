@@ -1,0 +1,132 @@
+import {createHash, randomUUID} from 'node:crypto'
+import {mkdir, readFile, writeFile, rename, rm, readdir} from 'node:fs/promises'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {validatePerformanceRule} from './domain/performance-cases.js'
+import {parseCaseWorkbook, maxWorkbookBytes} from './infrastructure/storage/case-workbook.js'
+
+export const builtinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v1.xlsx', import.meta.url))
+export {maxWorkbookBytes}
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const isVersion = value => typeof value === 'string' && /^(?:xlsx|rules)-[0-9a-f]{64}$/.test(value)
+const absent = e => e.code === 'ENOENT'
+// Administrator-authored execution contract. Never infer parameters or acceptance from
+// cell prose. Editing ANY definition cell drops the binding, even in the builtin file.
+const trustedCases = [
+  [{id:'ACC-GSM8K',module:'精度',title:'GSM8K 全量精度验收（示例）',steps:'使用 AISBench 运行 GSM8K 标准 test 全量 1319 题，核对逐题样本完整度和准确率。',result:'示例预期：准确率不低于 80%，非客户验收标准。'}, {dataset:'gsm8k',scope:'full',threshold:80}],
+  [{id:'ACC-AIME2024',module:'精度',title:'AIME 2024 全量精度测量',steps:'运行 AIME 2024 全量测试，核对题数，记录准确率。',result:''}, {dataset:'aime2024',scope:'full',threshold:null}],
+]
+export function builtinExecutionRow(row) {
+  if(row.schema!=='poc-v1') return row
+  const trusted = trustedCases.find(([definition]) => Object.entries(definition).every(([key,value]) => row[key] === value))
+  return {...row,...(trusted?.[1] ?? {dataset:'',scope:'unspecified',threshold:null})}
+}
+const oldModules = {accuracy:'精度',performance:'性能',stability:'长稳',reliability:'可靠性'}
+function legacyManifest(catalog) {
+  return {...catalog,cases:catalog.cases.map(c=>c.schema ? c : {...c,schema:'legacy-v1',module:c.module??oldModules[c.kind]??c.kind,steps:c.steps??'',result:c.result??''})}
+}
+const utf8 = 'utf8'
+async function atomicJson(path, obj) {
+  const temporary = path + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, JSON.stringify(obj), {mode:0o600, flag:'wx'})
+    await rename(temporary,path)
+  } finally {await rm(temporary,{force:true})}
+}
+
+export function createCaseCatalog(rootDir) {
+  let baseline
+  const locks = new Map()
+  function directory(owner) {
+    if (typeof owner !== 'string' || !/^[a-zA-Z0-9][\w.:-]{0,199}$/.test(owner)) throw new Error('需要有效的当前会话')
+    return join(rootDir,'case-catalogs',hash(owner))
+  }
+  async function builtin() {
+    if (!baseline) {
+      const bytes = await readFile(builtinWorkbookPath)
+      const parsed=await parseCaseWorkbook(bytes)
+      baseline = {version:'builtin-poc-v1-'+hash(bytes),source:'builtin',...parsed,cases:parsed.cases.map(builtinExecutionRow)}
+    }
+    return structuredClone(baseline)
+  }
+  async function getVersion(dir,version) {
+    if (version === 'builtin' || version === (await builtin()).version) return builtin()
+    if (!isVersion(version)) throw new Error('用例清单版本无效')
+    try {return legacyManifest(JSON.parse(await readFile(join(dir,version+'.json'),utf8)))}
+    catch(e) {if(absent(e)) throw new Error('当前会话没有此预览版本'); throw e}
+  }
+  return {
+    async active(owner) {
+      const dir = directory(owner)
+      let version
+      try {version = JSON.parse(await readFile(join(dir,'active.json'),utf8))}
+      catch(e) {if(absent(e)) return builtin(); throw e}
+      return getVersion(dir,version)
+    },
+    async pending(owner) {
+      const dir=directory(owner)
+      try { const v=JSON.parse(await readFile(join(dir,'preview.json'),utf8)); return v ? getVersion(dir,v) : null }
+      catch(e) {if(absent(e)) return null; throw e}
+    },
+    async preview(owner,input,filename) {
+      const dir = directory(owner)
+      if (!(input instanceof Uint8Array) || !input.length || input.byteLength > maxWorkbookBytes) throw new Error('需要不超过 1 MiB 的 XLSX 文件')
+      const bytes = Buffer.from(input), version = 'xlsx-'+hash(bytes)
+      const previous = locks.get(dir) || Promise.resolve()
+      const task = previous.catch(()=>{}).then(async()=>{
+        await mkdir(dir,{recursive:true,mode:0o700})
+        const existing = await readdir(dir)
+        if(existing.includes(version+'.json')) {await atomicJson(join(dir,'preview.json'),version); return getVersion(dir,version)}
+        if(existing.filter(n=>isVersion(n.slice(0,-5)) && n.endsWith('.json')).length >= 64) throw new Error('本会话清单版本数达到上限（64）')
+        const parsed = await parseCaseWorkbook(bytes)
+        const safeName = typeof filename === 'string' ? filename.split(/[\\/]/).pop()?.replace(/[\x00-\x1f\x7f]/g,'').slice(0,120) : undefined
+        const catalog = {version,source:'uploaded',...parsed,...(safeName ? {name:safeName} : {})}
+        // Immutable original bytes first; only a completed manifest makes the preview activatable.
+        const original = join(dir,version+'.xlsx'), temp = original+'.'+randomUUID()+'.tmp'
+        try {await writeFile(temp,bytes,{flag:'wx',mode:0o600}); await rename(temp,original)} finally {await rm(temp,{force:true})}
+        await atomicJson(join(dir,version+'.json'),catalog)
+        await atomicJson(join(dir,'preview.json'),version)
+        return catalog
+      })
+      locks.set(dir,task)
+      try {return await task} finally {if(locks.get(dir)===task) locks.delete(dir)}
+    },
+    // A rule proposal is a new, immutable catalog, not a mutation of an active
+    // workbook. Existing runs remain bound to the version that was reviewed.
+    async previewPerformanceRule(owner,baseVersion,caseId,rule) {
+      validatePerformanceRule(rule)
+      const base = await this.active(owner)
+      if (base.version !== baseVersion) throw new Error('清单已变更，请重新查看用例。')
+      const row = base.cases.find(c=>c.id===caseId)
+      if (base.source!=='uploaded' || row?.kind!=='performance' || row.schema!=='poc-v1') throw new Error('仅可为已启用的自定义五列表中的性能用例预览规则。内置用例定义不可改写。')
+      const fixed=(await builtin()).cases.find(c=>c.id==='PERF-001')
+      if(fixed && ['module','title','steps','result'].every(k=>row[k]===fixed[k]))throw new Error('这条用例仍要求固定输入长度，不能绑定自然长度执行器。')
+      const dir=directory(owner), cases=base.cases.map(c=>c.id===caseId?{...c,performanceRule:structuredClone(rule)}:c)
+      const version='rules-'+hash(JSON.stringify([base.version,caseId,rule]))
+      const catalog={...base,version,baseVersion:base.version,cases}
+      const task=(locks.get(dir)||Promise.resolve()).catch(()=>{}).then(async()=>{
+        await mkdir(dir,{recursive:true,mode:0o700})
+        const names=await readdir(dir)
+        if(!names.includes(version+'.json') && names.filter(n=>n.endsWith('.json') && isVersion(n.slice(0,-5))).length>=64)throw new Error('项目清单版本数达到上限（64）')
+        await atomicJson(join(dir,version+'.json'),catalog)
+        await atomicJson(join(dir,'preview.json'),version)
+        return catalog
+      })
+      locks.set(dir,task)
+      try{return await task}finally{if(locks.get(dir)===task)locks.delete(dir)}
+    },
+    async activate(owner,version) {
+      const dir=directory(owner)
+      const task=(locks.get(dir)||Promise.resolve()).catch(()=>{}).then(async()=>{
+        const catalog=await getVersion(dir,version)
+        if(catalog.baseVersion && catalog.baseVersion!==(await this.active(owner)).version) throw new Error('规则预览基于旧清单，请在当前版本重新预览。')
+        await mkdir(dir,{recursive:true,mode:0o700})
+        await atomicJson(join(dir,'active.json'),catalog.source === 'builtin' ? 'builtin' : version)
+        await atomicJson(join(dir,'preview.json'),null)
+        return catalog
+      })
+      locks.set(dir,task)
+      try{return await task}finally{if(locks.get(dir)===task)locks.delete(dir)}
+    }
+  }
+}
