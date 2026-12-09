@@ -7,17 +7,32 @@ const safeId=(v?:string)=>v && /^[\w./+-]{1,128}$/.test(v) ? v : undefined
 const machine=(v?:string)=>v==='DSH Host 本地'||v && /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:]+\]):\d{1,5}$/i.test(v) ? v : '〔IP:端口〕'
 const model=(v?:string)=>safeId(v) || '〔模型 ID〕'
 const limits:Record<string,number>={gsm8k:1319,aime2024:30,textvqa:32}
-const dataLabel=(v:string)=>({gsm8k:'GSM8K',textvqa:'TextVQA',aime2024:'AIME 2024'}[v]??v)
+const dataLabel=(v:string)=>({gsm8k:'GSM8K',textvqa:'TextVQA',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',gpqa:'GPQA',math500:'MATH-500',livecodebench:'LiveCodeBench'}[v]??v)
 const load=(c:DraftContext,dataset:string)=>{
-  const cap=limits[dataset]??1319, n=c.numPrompts, p=c.concurrency
-  return `并发上限 ${Number.isInteger(p)&&p!>=1&&p!<=Math.min(64,cap)?p:'〔并发〕'}，正式请求数 ${Number.isInteger(n)&&n!>=1&&n!<=cap&&n!>=(p??1)?n:'〔请求数〕'}`
+  const cap=limits[dataset]??1319, pv=c.concurrency??NaN, nv=c.numPrompts??NaN
+  const floor=Number.isInteger(pv)&&pv>=1?pv:1
+  const p=Number.isInteger(pv)&&pv>=1&&pv<=Math.min(64,cap)?pv:'〔并发〕'
+  const n=Number.isInteger(nv)&&nv>=1&&nv<=cap&&nv>=floor?nv:'〔请求数〕'
+  return `并发上限 ${p}，正式请求数 ${n}`
+}
+// 对话模板用用户自己的说法“我要在…机器下，在…数据集上做…”，账密只留占位符，
+// 不把会话里拿到过的任何凭据写进草稿。
+const credentials='机器信息账密如下：〔主机、账号、密码〕'
+const loadPair=(c:DraftContext,dataset:string)=>{
+  const cap=limits[dataset]??1319, pv=c.concurrency??NaN, nv=c.numPrompts??NaN
+  const floor=Number.isInteger(pv)&&pv>=1?pv:1
+  const p=Number.isInteger(pv)&&pv>=1&&pv<=Math.min(64,cap)?pv:'〔并发〕'
+  const n=Number.isInteger(nv)&&nv>=1&&nv<=cap&&nv>=floor?nv:'〔请求数〕'
+  return `并发数：${p}，请求数：${n}`
 }
 export function contextDraft(kind:DraftKind,c:DraftContext) {
   const m=model(c.model), h=machine(c.machine)
-  if(kind==='deploy')return `请为 ${h} 上部署 ${m} 拟定方案。先列出所需信息和检查项，只预览，不下载、不部署、不启动服务。`
-  if(kind==='accuracy')return `请预览在 ${h} 用 ${dataLabel(safeId(c.accuracyDataset)??'gsm8k')} 评测 ${m} 精度的计划，列出样本范围、关联用例和已确认的阈值；未设阈值只记录成绩。不要启动评测。`
+  // 部署模板写死本项目的路径与版本约定；模型和机器仍取当前选择，账密由用户补。
+  if(kind==='deploy')return `我现在需要部署 ${m} 1P1D 分离，版本采用 v0.30.0，模型权重下载在 /tmp/poc/model 下（如已下载请提供路径），脚本在 /tmp/poc/script（如已下载请提供路径），docker 容器挂载在 /tmp/poc 下。机器信息如下：${h}（先只预览方案，不要下载、部署或启动服务）`
+  if(kind==='accuracy')return `我要在 ${h} 机器下，在 ${dataLabel(safeId(c.accuracyDataset)??'gsm8k')} 数据集上对 ${m} 做精度测试，${credentials}`
+  // 图文只有 TextVQA 一个图文数据集；文本性能沿用表单里选的 GSM8K / AIME 2024。
   const ds=kind==='image'?'textvqa':c.performanceDataset==='aime2024'?'aime2024':'gsm8k'
-  return `请预览在 ${h} 对 ${m} 做 ${dataLabel(ds)} ${ds==='textvqa'?'图文性能测试（每题一张图片）':'纯文本性能测试'}的计划，${load(c,ds)}。列出拟验证的用例和不匹配原因，不启动评测。`
+  return `我要在 ${h} 机器下，在 ${dataLabel(ds)} 数据集上对 ${m} 做${ds==='textvqa'?'性能图文测试':'性能文本测试'}，${loadPair(c,ds)}，${credentials}`
 }
 interface AcceptanceRow {id:string;performanceRule?:{dataset:string;inputLength:string;metrics:string[];concurrency:number;numPrompts:number;thresholds?:{metric:string;op:string;value:number}[];modelConfig?:string}}
 const units:Record<string,string>={ttft_p50:'ms',ttft_p95:'ms',e2e_p50:'ms',e2e_p95:'ms',output_throughput:'token/s',request_throughput:'req/s'}

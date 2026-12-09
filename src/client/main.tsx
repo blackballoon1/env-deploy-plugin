@@ -153,7 +153,7 @@ function App({ embedded }: { embedded: boolean }) {
             </nav>
             {embedded && version}
           </div>
-          <details className="draft-picker" key={operations?.sessionId}><summary>对话模板</summary><p>选一个模板，先看将要填入的文字，再决定是否放进输入框。不会自动发送。</p><DraftLaunch sessionId={embedded && sessionConnected ? operations?.sessionId : undefined} hint={`已带入 ${testing.model??'〔模型 ID〕'} · ${testing.machine??'〔IP:端口〕'}`} choices={templateOrder.map(kind=>({title:draftTitles[kind],icon:draftIcons[kind],text:contextDraft(kind,kind==='deploy'?{model:deployment.model??selected?.model,machine:deployment.machine??selected?.machine}:testing)}))}/></details>
+          <details className="draft-picker" key={operations?.sessionId}><summary>对话提示词模板</summary><p>选一个模板，先看将要填入的文字，再决定是否放进输入框。不会自动发送。</p><DraftLaunch sessionId={embedded && sessionConnected ? operations?.sessionId : undefined} hint={`已带入 ${testing.model??'〔模型 ID〕'} · ${testing.machine??'〔IP:端口〕'}`} choices={templateOrder.map(kind=>({title:draftTitles[kind],icon:draftIcons[kind],text:contextDraft(kind,kind==='deploy'?{model:deployment.model??selected?.model,machine:deployment.machine??selected?.machine}:testing)}))}/></details>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
           {!displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.probeActivity && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&

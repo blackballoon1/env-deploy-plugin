@@ -44,6 +44,25 @@ test('chat and workbench share session runs; only bounded phase logs reach the w
   assert.equal(status.runId, 'one'); assert.equal(status.logs, undefined)
 })
 
+test('performance runs keep measured metrics for the workbench and tolerate legacy records without metrics', async () => {
+  const legacy = {runId:'old', status:'completed', modelConfig:'cfg', dataset:'gsm8k', logs:[]}
+  const perf = {runId:'perf', testType:'performance', status:'completed', modelConfig:'cfg', dataset:'textvqa',
+    performance:{concurrency:4, numPrompts:32}, performanceEvidence:{concurrency:4, numPrompts:32, successful:32, failed:0},
+    metrics:[{dataset:'textvqa', metric:'request_throughput', value:1.3153, unit:'req/s', source:'outputs/a/performances/dsh_perf_x/textvqa.json'},
+      {dataset:'textvqa', metric:'ttft_p95', value:8475, unit:'ms', source:'outputs/a/performances/dsh_perf_x/textvqa.csv'}], logs:['done']}
+  const service = {configs:()=>['cfg'], async list() { return [perf, legacy] }, async get(id, runId) { return [perf, legacy].find(r => r.runId === runId) }}
+  const api = evaluationBindings(service, new Map())
+  const body = await (await api.resource(new Request(`${base}?sessionId=s1`))).json()
+  const byId = Object.fromEntries(body.runs.map(r => [r.runId, r]))
+  assert.deepEqual(byId.old.metrics, [])
+  assert.equal(byId.perf.testType, 'performance')
+  assert.deepEqual(byId.perf.metrics.map(m => m.metric), ['request_throughput','ttft_p95'])
+  assert.deepEqual(byId.perf.performanceEvidence, {concurrency:4, numPrompts:32, successful:32, failed:0})
+  const tool = api.tool(ctx)
+  const status = await tool.execute({action:'status', runId:'perf'}, caller)
+  assert.deepEqual(status.metrics, [{metric:'request_throughput', value:1.3153, unit:'req/s'},{metric:'ttft_p95', value:8475, unit:'ms'}])
+})
+
 test('targets come from same-session registration and successful SSH login', async () => {
   const targets = createEvaluationTargets()
   const machines = registerMachineInfoTool(ctx, undefined, targets.record)

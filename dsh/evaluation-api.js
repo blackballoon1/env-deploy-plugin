@@ -11,9 +11,10 @@ const performanceRuleSchema={type:'object',additionalProperties:false,required:[
 const name = 'run_ascend_evaluation'
 const brief = r => ({runId:r.runId, status:r.status, phase:r.phase, dataset:r.dataset, modelConfig:r.modelConfig,
   ...(r.performance && {testType:'performance',performance:r.performance,catalogVersion:r.catalogVersion,...(r.performanceEvidence && {performanceEvidence:r.performanceEvidence})}),
-  ...(r.caseCoverage && {caseCoverage:r.caseCoverage}), metrics:r.metrics.slice(0,r.performance?32:3).map(({metric,value,unit})=>({metric,value,...(unit && {unit})})),
+  ...(r.caseCoverage && {caseCoverage:r.caseCoverage}), metrics:(Array.isArray(r.metrics)?r.metrics:[]).slice(0,r.performance?32:3).map(({metric,value,unit})=>({metric,value,...(unit && {unit})})),
   ...(r.evidence && {samples: {expected:r.evidence.expected, valid:r.evidence.valid, correct:r.evidence.correct}}), ...(r.error && {note:r.error})})
-const workbenchRun = r => ({...r, logs:r.logs.slice(-5).map(line => line.slice(0,300)), metrics:r.metrics.slice(0,40)})
+// 旧记录可能没有 metrics 字段；这里兜底成空数组，避免整份运行列表因为一条旧记录读不出来。
+const workbenchRun = r => ({...r, logs:(r.logs??[]).slice(-5).map(line => line.slice(0,300)), metrics:Array.isArray(r.metrics)?r.metrics.slice(0,40):[]})
 const ownerId = id => {
   if(typeof id!=='string' || !/^[a-zA-Z0-9][\w.:-]{0,199}$/.test(id)) throw new Error('需要有效的当前 DSH 会话。')
   return id

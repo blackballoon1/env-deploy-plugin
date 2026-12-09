@@ -27,14 +27,30 @@ interface Run { caseCoverage?:RunCases
   runId: string; testType: TestType; status: keyof typeof statuses; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
-  performance?: { concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number }
+  performance?: { concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
   metrics: {dataset: string; metric: string; value: number; unit?: string; source: string}[]; artifactDir?: string; error?: string
 }
 
 type PlanEntry = {id:string;title:string;reason:string}
 type PerformancePlan = {matched:PlanEntry[];unmatched:PlanEntry[]}
+// 性能指标按“吞吐在前、延迟在后”的固定顺序展示，未知指标保留原名追加，
+// 这样即便评测端新增指标也不会被静默丢弃。
+const performanceMetrics = [
+  {metric:'request_throughput', label:'请求吞吐', unit:'req/s'},
+  {metric:'output_throughput', label:'输出吞吐', unit:'token/s'},
+  {metric:'ttft_p50', label:'首 token 延迟 P50', unit:'ms'},
+  {metric:'ttft_p95', label:'首 token 延迟 P95', unit:'ms'},
+  {metric:'e2e_p50', label:'端到端延迟 P50', unit:'ms'},
+  {metric:'e2e_p95', label:'端到端延迟 P95', unit:'ms'},
+] as const
+const performanceLabels = new Map<string,string>(performanceMetrics.map(row=>[row.metric,row.label]))
+function metricText(value:number) {
+  const rounded = Math.round(value*100)/100
+  return Number.isFinite(rounded) ? String(rounded) : String(value)
+}
 function readPerformancePlan(raw:unknown): PerformancePlan | undefined {
-  if (raw === undefined) return undefined // Older hosts only support standalone runs.
+  // 后端在负载不合法时会显式返回 null；这与旧版后端不提供字段同样按“无预览”处理。
+  if (raw === undefined || raw === null) return undefined // Older hosts only support standalone runs.
   const plan = raw as PerformancePlan
   const ids = new Set<string>()
   for (const rows of [plan?.matched,plan?.unmatched]) {
@@ -49,6 +65,14 @@ function readPerformancePlan(raw:unknown): PerformancePlan | undefined {
 function PerformanceMapping({plan}:{plan?:PerformancePlan}) {
   if (!plan) return <p>后端未提供性能用例映射预览；只能按独立测量核对，不声明覆盖。</p>
   return <div aria-label="性能用例映射"><strong>{plan.matched.length ? `拟验证 ${plan.matched.length} 条用例（待运行证据核验）` : '无匹配用例，预计新增覆盖 0 条'}</strong>{[...plan.matched.map(c=>({...c,label:'拟验证'})),...plan.unmatched.map(c=>({...c,label:'不匹配'}))].map(c=><p key={c.id}>{c.label}：{c.id} · {c.title} — {c.reason}</p>)}</div>
+}
+// 性能测试的实测指标单独成块：中文名称 + 原始键名 + 单位，读不到时说明原因，
+// 不把“还没跑完”“没有产物”“指标缺失”混成同一句话。
+function PerformanceMetrics({metrics,status,evidence}:{metrics:Run['metrics'];status:Run['status'];evidence?:{successful?:number;failed?:number}}) {
+  if (!metrics.length) return <p>{status === 'running' ? '评测进行中，完成后在此显示吞吐与延迟指标。' : status === 'failed' ? '本次执行失败，没有可用的性能指标。' : `尚无实测指标${evidence?.successful ? `（已成功 ${evidence.successful} 个请求，但未读到吞吐/延迟产物）` : ''}。`}</p>
+  const ordered = performanceMetrics.flatMap(row => metrics.filter(m => m.metric === row.metric))
+  const rest = metrics.filter(m => !performanceLabels.has(m.metric))
+  return <dl className="test-metrics perf-metrics" aria-label="性能实测指标">{[...ordered,...rest].map((m,i) => <div key={`${m.metric}-${i}`}><dt>{performanceLabels.get(m.metric) ?? m.metric}<small>{m.metric}</small></dt><dd><strong>{metricText(m.value)}</strong> {m.unit}</dd></div>)}</dl>
 }
 
 async function request(url: string, init: RequestInit) {
@@ -68,7 +92,8 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
       {run.testType === 'performance' && <>
         <div><dt>数据集</dt><dd>{datasets[run.dataset as keyof typeof datasets] ?? run.dataset}</dd></div>
         {run.performance && <><div><dt>并发数</dt><dd>{run.performance.concurrency}</dd></div><div><dt>计划样本数</dt><dd>{run.performance.numPrompts}</dd></div></>}
-        <div><dt>成功样本数</dt><dd>{run.performanceEvidence?.successful ?? '尚无实测数据'}</dd></div>
+        <div><dt>成功请求数</dt><dd>{run.performanceEvidence?.successful ?? '尚无实测数据'}</dd></div>
+        {Number.isSafeInteger(run.performanceEvidence?.failed) && <div><dt>失败请求数</dt><dd>{run.performanceEvidence?.failed}</dd></div>}
       </>}
       <div><dt>运行 ID</dt><dd>{run.runId}</dd></div>
       <div><dt>评测端</dt><dd>{run.location === 'local' ? 'DSH Host 本地' : machine}</dd></div>
@@ -81,7 +106,9 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
     {run.testType !== 'stability' && <CaseResults value={run.caseCoverage}/>}
     {onVerify && <button type="button" className="secondary-button" disabled={verifying} onClick={onVerify}>{verifying?"正在复核…":"复核原产物并关联 ACC-AIME2024（不重跑）"}</button>}
     {run.error && <p className="eval-error">{run.error}</p>}
-    {run.metrics?.length > 0 ? <dl className="test-metrics">{run.metrics.map((m,i) => <div key={i}><dt>{m.dataset ? `${m.dataset} · ` : ''}{m.metric}<small>{m.source}</small></dt><dd>{m.value} {m.unit}</dd></div>)}</dl> : <p>尚无实测指标。</p>}
+    {run.testType === 'performance'
+      ? <PerformanceMetrics metrics={run.metrics ?? []} status={run.status} evidence={run.performanceEvidence}/>
+      : run.metrics?.length > 0 ? <dl className="test-metrics">{run.metrics.map((m,i) => <div key={i}><dt>{m.dataset ? `${m.dataset} · ` : ''}{m.metric}<small>{m.source}</small></dt><dd>{m.value} {m.unit}</dd></div>)}</dl> : <p>尚无实测指标。</p>}
     {run.artifactDir && <p>评测端产物目录：<code>{run.artifactDir}</code></p>}
     {run.logs?.length > 0 && <details><summary>执行日志（{run.logs.length} 条）</summary><pre>{run.logs.join('\n')}</pre></details>}
   </article>
@@ -225,6 +252,7 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
         </>}
       </div>
       {isPerformance && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
+      {isPerformance && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
       {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '评测将使用当前会话登记的 SSH 连接和端口。'}</p>}
       {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}
       <p>{planFor===planKey?planText:isPerformance?'正在读取性能计划…':'正在匹配用例…'}（仅预览，不消耗推理资源）</p>

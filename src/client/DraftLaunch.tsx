@@ -19,7 +19,7 @@ export function DraftLaunch({choices,sessionId,hint}:{choices:Choice[];sessionId
   function pick(choice:Choice){if(choices.length===1){void insert(choice.text);return}setOpen(choice.title);setDraft(choice.text);setStatus('');setFallback('')}
   const selected=choices.find(choice=>choice.title===open)
   return <div className="draft-launch">
-    <div className="draft-chips" role="group" aria-label="对话模板">{choices.map(choice=><button type="button" key={choice.title} className={`draft-chip${choice.title===open?' is-selected':''}`} aria-pressed={choice.title===open} disabled={busy} onClick={()=>pick(choice)}>{choice.icon}{choice.title}</button>)}</div>
+    <div className="draft-chips" role="group" aria-label="对话提示词模板">{choices.map(choice=><button type="button" key={choice.title} className={`draft-chip${choice.title===open?' is-selected':''}`} aria-pressed={choice.title===open} disabled={busy} onClick={()=>pick(choice)}>{choice.icon}{choice.title}</button>)}</div>
     {selected&&<div className="draft-preview">
       {hint&&<small>{hint}</small>}
       <label>将要填入的内容<textarea rows={5} value={draft} onChange={event=>setDraft(event.target.value)}/></label>
