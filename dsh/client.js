@@ -368,9 +368,103 @@ window.__ModuleLoader__.load({
           return () => listeners.delete(notify)
         }
 
-        function Panel({ t }) {
-          // The sidebar body slot injects tabInfo, not a top-level sessionId.
+        const templateKinds = ['deploy', 'performance', 'accuracy', 'image']
+        const templateTitles = { deploy: '部署模型', performance: '测性能', accuracy: '测精度', image: '测图文性能' }
+        const visiblePanels = new Map()
+        const currentTemplates = (sessionId) => {
+          for (const panel of visiblePanels.values()) {
+            if (panel.sessionId === sessionId && panel.choices) return panel.choices
+          }
+        }
+        const notifyTemplates = () => { for (const notify of listeners) notify() }
+        const validDraft = (text) => typeof text === 'string' && text.trim() && text.length <= 8192 && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffc]/u.test(text)
+        function appendToComposer(sessionId, text) {
+          const binding = current.getSnapshot()
+          if (!sessionId || binding.key !== sessionId) return '当前会话已切换，请重新打开模板。'
+          if (!validDraft(text)) return '模板文本为空、过长或包含无效字符。'
+          try {
+            const conversation = binding.ctx?.get('conversation')
+            const shell = conversation?.input.for(binding.ctx), actions = binding.props?.inputActions
+            // Detect coordinates count reference/quote chips as one character.
+            const draft = shell?.projection?.detectText
+            if (typeof draft !== 'string' || !shell.editor?.getRootElement()?.isContentEditable || shell.snapshot.phase !== 'plain' || conversation.blocks?.storeFor(sessionId).getSnapshot() !== undefined || !actions) return '当前对话输入框不可编辑。'
+            const span = actions.captureInsertion()
+            if (!actions.insertText((draft && !draft.endsWith('\n') ? '\n' : '') + text, {...span,start:draft.length,end:draft.length})) return '草稿已变化，请重试。'
+            try { shell.focus?.() } catch { /* Insertion already succeeded; do not invite a duplicate. */ }
+          } catch { return '当前 DSH 无法填入草稿，请检查输入框。' }
+        }
+
+        function ComposerTemplates({ sessionId }) {
+          const activeId = useSyncExternalStore(subscribeCurrent, currentSessionId)
+          const choices = useSyncExternalStore(subscribe, () => activeId && (!sessionId || sessionId === activeId) ? currentTemplates(activeId) : undefined)
+          return choices ? createElement(ComposerTemplatePicker, { key: activeId, sessionId: activeId, choices }) : null
+        }
+
+        function ComposerTemplatePicker({ sessionId, choices }) {
+          const [selected, setSelected] = useState('')
+          const [draft, setDraft] = useState('')
+          const [status, setStatus] = useState('')
+          const [open, setOpen] = useState(false)
+          const choose = (key) => { setSelected(key); setDraft(choices[key]); setStatus('') }
+          const insert = () => {
+            if (!currentTemplates(sessionId)) return setStatus('请先打开当前会话的 POC测试工作台。')
+            const error = appendToComposer(sessionId, draft)
+            if (error) return setStatus(error)
+            setSelected(''); setDraft(''); setStatus('已追加到草稿末尾，尚未发送。')
+          }
+          // The dock stretches across the whole conversation column while the composer
+          // card is narrower and centered. Match that card and center the toggle, so the
+          // entry sits directly above the middle of the input box instead of its edge.
+          return createElement('details', {
+            'data-poc-composer-templates': '',
+            style: {
+              boxSizing: 'border-box',
+              // The composer card sits inside a root padded by the side clearance and caps
+              // at the card max width; matching that box keeps the toggle centered exactly
+              // above the input instead of stretching across the whole conversation column.
+              width: 'calc(100% - var(--dsh-composer-side-clearance, 16px) - var(--dsh-composer-side-clearance, 16px))',
+              maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
+              marginInline: 'auto',
+              textAlign: 'center',
+              fontSize: '13px',
+              lineHeight: '20px',
+              color: 'var(--dsw-alias-label-secondary, #6b7280)',
+            },
+            onToggle: (event) => {
+              const expanded = Boolean(event.currentTarget.open)
+              setOpen(expanded)
+              if (!expanded) { setSelected(''); setDraft(''); setStatus('') }
+            },
+          },
+            createElement('summary', {
+              style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '999px', cursor: 'pointer', listStyle: 'none' },
+            }, '对话提示词模板', createElement('span', {
+              'aria-hidden': 'true',
+              style: { display: 'inline-block', fontSize: '10px', lineHeight: 1, transition: 'transform .15s', transform: open ? 'rotate(180deg)' : 'none' },
+            }, '▾')),
+            createElement('div', { role: 'group', 'aria-label': '对话提示词模板', style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '8px', marginBlock: '8px 4px' } },
+              ...templateKinds.map((key) => createElement('button', { type: 'button', key, 'aria-pressed': selected === key, onClick: () => choose(key) }, templateTitles[key]))),
+            selected && createElement('div', { style: { width: '100%', maxWidth: 'min(560px, 100%)', marginInline: 'auto', marginBlock: '0 6px' } },
+              createElement('textarea', { 'aria-label': '模板预览', value: draft, rows: 4, onChange: (event) => setDraft(event.target.value), style: { width: '100%', boxSizing: 'border-box', resize: 'vertical' } }),
+              createElement('button', { type: 'button', disabled: !draft.trim(), onClick: insert }, '填入对话框'),
+              createElement('span', { style: { marginInlineStart: '8px', fontSize: '12px' } }, '只填入草稿，不会发送。')),
+            status && createElement('div', { role: 'status', style: { marginBlock: '0 6px' } }, status))
+        }
+
+        function Panel({ t, useTabInfo, sessionId: tabSessionId }) {
+          // The sidebar body slot provides useTabInfo; the session adapter still
+          // owns draft insertion and guards against stale sessions.
+          const tabInfo = useTabInfo?.()
           const sessionId = useSyncExternalStore(subscribeCurrent, currentSessionId)
+          const visible = (!tabSessionId || tabSessionId === sessionId) && tabInfo?.tab?.visible === true
+          const templatePanel = useRef({ sessionId: undefined, choices: undefined })
+          useEffect(() => {
+            const panel = templatePanel.current
+            if (!sessionId || !visible) return
+            visiblePanels.set(panel, panel)
+            notifyTemplates()
+            return () => { visiblePanels.delete(panel); notifyTemplates() }
+          }, [sessionId, visible])
           const state = useSyncExternalStore(subscribe, () => sessions.get(sessionId))
           const [persisted, setPersisted] = useState(undefined)
           const saved = persisted?.sessionId === sessionId ? persisted : undefined
@@ -458,29 +552,30 @@ window.__ModuleLoader__.load({
             }
             const onReady = (event) => {
               if (event.origin !== origin || event.source !== frame.current?.contentWindow) return
+              if (event.data?.type === 'model-deployment:composer-templates') {
+                if (!sessionId || currentSessionId() !== sessionId || event.data.sessionId !== sessionId) return
+                const choices = Object.fromEntries(templateKinds.map((key) => [key, event.data.choices?.[key]]))
+                if (!Object.values(choices).every(validDraft)) return
+                const panel = templatePanel.current
+                if (panel.sessionId === sessionId && templateKinds.every((key) => panel.choices?.[key] === choices[key])) return
+                panel.sessionId = sessionId
+                panel.choices = choices
+                if (visiblePanels.has(panel)) notifyTemplates()
+                return
+              }
               if (event.data?.type === 'model-deployment:append-draft') {
                 const target = frame.current?.contentWindow
                 const { requestId, text } = event.data
                 if (!target || typeof requestId !== 'string' || !/^[\w.:-]{1,128}$/.test(requestId)) return
                 const done = error => target.postMessage({ type: 'model-deployment:append-draft-result', requestId, ok: !error, ...(error && {error}) }, origin)
-                const binding = current.getSnapshot()
-                if (!sessionId || binding.key !== sessionId || event.data.sessionId !== sessionId) return done('当前会话已切换，请重新打开模板。')
-                if (typeof text !== 'string' || !text.trim() || text.length > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffc]/u.test(text)) return done('模板文本为空、过长或包含无效字符。')
+                if (!sessionId || currentSessionId() !== sessionId || event.data.sessionId !== sessionId) return done('当前会话已切换，请重新打开模板。')
+                if (!validDraft(text)) return done('模板文本为空、过长或包含无效字符。')
                 const key = JSON.stringify([sessionId,requestId]), receipts = draftReceipts.current
                 if (receipts.has(key)) return done()
-                try {
-                  const conversation = binding.ctx?.get('conversation')
-                  const shell = conversation?.input.for(binding.ctx), actions = binding.props?.inputActions
-                  // Detect coordinates treat each reference/quote chip as one character;
-                  // using draft.length or replacing the selected range would damage it.
-                  const draft = shell?.projection?.detectText
-                  if (typeof draft !== 'string' || !shell.editor?.getRootElement()?.isContentEditable || shell.snapshot.phase !== 'plain' || conversation.blocks?.storeFor(sessionId).getSnapshot() !== undefined || !actions || typeof shell.focus !== 'function') return done('当前对话输入框不可编辑。')
-                  const span = actions.captureInsertion()
-                  if (!actions.insertText((draft && !draft.endsWith('\n') ? '\n' : '') + text, {...span,start:draft.length,end:draft.length})) return done('草稿已变化，请重试。')
-                  receipts.set(key,true)
-                  if (receipts.size > 128) receipts.delete(receipts.keys().next().value)
-                  shell.focus()
-                } catch { return done('当前 DSH 无法填入或聚焦草稿，请检查输入框。') }
+                const error = appendToComposer(sessionId, text)
+                if (error) return done(error)
+                receipts.set(key,true)
+                if (receipts.size > 128) receipts.delete(receipts.keys().next().value)
                 return done()
               }
               if (event.data?.type === 'model-deployment:ready') send()
@@ -533,6 +628,9 @@ window.__ModuleLoader__.load({
           key: id,
           locale: namespace,
         }, Panel)))
+        ctx.effect(() => ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock', id: `${id}.templates`, order: 30,
+        }, ComposerTemplates)))
         for (const key of loginTools) {
           ctx.effect(() => ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
             name: 'tool.call.toolview', key, locale: namespace,

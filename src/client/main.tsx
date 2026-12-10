@@ -1,9 +1,8 @@
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ChevronRight, Clipboard, FlaskConical, Gauge, Image as ImageIcon, Percent, Rocket, Sparkles, Workflow } from 'lucide-react'
+import { ChevronRight, Clipboard, FlaskConical, Sparkles, Workflow } from 'lucide-react'
 import { DeploymentPanel } from './DeploymentPanel'
-import { DraftLaunch } from './DraftLaunch'
-import { contextDraft, draftTitles, type DraftKind, type DraftContext } from './dialogue-templates'
+import { contextDraft, type DraftKind, type DraftContext } from './dialogue-templates'
 import { TestingPanel } from './TestingPanel'
 import { OfficialPlan } from './OfficialPlan'
 import { officialVersions } from '../../dsh/shared/ascend-versions.js'
@@ -134,7 +133,12 @@ function App({ embedded }: { embedded: boolean }) {
   const testing:DraftContext={...deployment,...selected}
   // Deployment stays first in both workbenches: it is the usual starting point.
   const templateOrder:DraftKind[]=['deploy','performance','accuracy','image']
-  const draftIcons:Record<DraftKind,React.ReactNode>={deploy:<Rocket size={14}/>,accuracy:<Percent size={14}/>,performance:<Gauge size={14}/>,image:<ImageIcon size={14}/>}
+  const templateChoices = templateOrder.map(kind => ({ kind, text: contextDraft(kind, kind === 'deploy' ? { model: deployment.model ?? selected?.model, machine: deployment.machine ?? selected?.machine } : testing) }))
+  const serializedChoices = JSON.stringify(Object.fromEntries(templateChoices.map(({ kind, text }) => [kind, text])))
+  useEffect(() => {
+    if (!embedded || !sessionConnected || !currentSessionId) return
+    window.parent.postMessage({ type: 'model-deployment:composer-templates', sessionId: currentSessionId, choices: JSON.parse(serializedChoices) }, window.location.origin)
+  }, [embedded, sessionConnected, currentSessionId, serializedChoices])
   const version = <span className="workbench-version" title={`模型部署插件 v${pluginVersion}`}>v{pluginVersion}</span>
   const scriptPreparation = official
     ? <OfficialPlan key={officialKey} {...official} onMode={resolveMode}
@@ -161,7 +165,6 @@ function App({ embedded }: { embedded: boolean }) {
             </nav>
             {embedded && version}
           </div>
-          <details className="draft-picker" key={operations?.sessionId}><summary>对话提示词模板</summary><p>选一个模板，先看将要填入的文字，再决定是否放进输入框。不会自动发送。</p><DraftLaunch sessionId={embedded && sessionConnected ? operations?.sessionId : undefined} hint={`已带入 ${testing.model??'〔模型 ID〕'} · ${testing.machine??'〔IP:端口〕'}`} choices={templateOrder.map(kind=>({title:draftTitles[kind],icon:draftIcons[kind],text:contextDraft(kind,kind==='deploy'?{model:deployment.model??selected?.model,machine:deployment.machine??selected?.machine}:testing)}))}/></details>
         </div>
         <div className="workbench-view" id="deployment-workbench-view" hidden={workbench !== 'deployment'}>
           {!displaySnapshot && !operations?.machines?.length && !operations?.probe?.length && !operations?.probeActivity && !operations?.scripts?.length && !operations?.delivery && !operations?.batchDelivery && !operations?.runView && !operations?.logView &&

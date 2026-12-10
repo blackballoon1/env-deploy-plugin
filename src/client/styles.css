@@ -1,6 +1,3 @@
-.draft-picker { margin-block: .4rem; }
-.draft-picker summary { cursor: pointer; font-weight: 600; }
-.draft-picker > p { margin: .3rem 0 .5rem; font-size: .78rem; color: var(--muted, #64748b); }
 .draft-launch { display: flex; flex-direction: column; gap: .5rem; }
 .draft-chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); gap: .4rem; }
 .draft-chip { display: flex; align-items: center; justify-content: center; gap: .35rem; padding: .5rem .6rem; border: 1px solid var(--border, #dbe3ee); border-radius: .55rem; background: #fff; color: inherit; font: inherit; font-size: .82rem; cursor: pointer; transition: border-color .15s, box-shadow .15s, background-color .15s; }

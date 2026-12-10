@@ -1,4 +1,8 @@
-# DSH 模型部署插件
+# DSH POC离线测试插件
+
+**用户安装：**从 [GitHub Releases 最新正式版](https://github.com/blackballoon1/env-deploy-plugin/releases/latest) 下载 `.tgz` 和 `SHA256SUMS`，按[插件使用指南](docs/插件使用指南.md)校验并安装，无需克隆或构建。
+
+**维护者发布：**推送到 `poc-ye` 后，[Actions](https://github.com/blackballoon1/env-deploy-plugin/actions/workflows/package.yml) 运行检查并保存按提交号区分的测试包（14 天）。正式发布时先更新包版本、锁文件和指南示例，提交并推送到 `poc-ye`，再从同一提交创建与包版本匹配的标签，例如 `git tag v0.1.40`、`git push github refs/tags/v0.1.40`（`github` 指向 GitHub 仓库）。标签流水线验证分支归属、版本和测试，通过后将已校验的包及 SHA-256 清单上传至 Release。不要重用已发布的版本号。
 
 在 DeepSeek Harness 的会话右侧打开部署工作台，可以切换「总览」「机器」「脚本」「监控」和「日志」。工作台读取当前会话的机器、部署方案及执行数据，支持审阅方案和复制日志证据到 DSH 对话中。
 
@@ -104,7 +108,7 @@ node dsh/task-service-cli.js --data ./deployments
 
 ## 构建与安装
 
-通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.39.tgz`。
+通过 Git 分发时，先克隆仓库或下载源码，然后在源码目录使用 Node.js 22.17 或更高版本执行以下命令。Git 源码不含构建目录 `dist/`。`npm pack` 会先构建，再生成 `dsh-plugin-model-deployment-0.1.40.tgz`。
 
 ```sh
 npm ci
@@ -118,7 +122,7 @@ npm pack
 先用 ⌘Q 退出 DSH Desktop，再将安装包添加到 Desktop profile。macOS 可在项目目录运行：
 
 ```sh
-"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.39.tgz --offline
+"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh" plugin --profile desktop add ./dsh-plugin-model-deployment-0.1.40.tgz --offline
 ```
 
 重启 DSH Desktop，展开右侧栏，从「开始」页打开「POC测试」。工作台顶部会显示已加载的插件版本。在 DSH 对话中发起部署后，可在右侧跟踪进度。若 profile 通过链接加载本地工作区，执行 `npm run build` 后完整退出并重开 DSH Desktop 即可。仅关闭窗口或刷新页面会保留原来的插件进程。
@@ -131,7 +135,7 @@ npm pack
 
 ```sh
 dsh --profile model-deployment-demo --from-default-profile web --dump-config
-dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.39.tgz --offline
+dsh plugin --profile model-deployment-demo add ./dsh-plugin-model-deployment-0.1.40.tgz --offline
 dsh --profile model-deployment-demo
 ```
 

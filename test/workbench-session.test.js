@@ -17,6 +17,8 @@ const call = (seq, name, args, callId = String(seq)) => ({ event: { seq, type: '
 function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
   let selected = repos.keys().next().value
   let registration
+  let composerSlot
+  let tabVisible = false
   let loginView
   let plugin
   let onSelect
@@ -59,6 +61,7 @@ function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
   plugin.apply({ effect: (setup) => setup(), locale: { register() {}, bind: () => (key) => key },
     sidebarRightTabs: { register() {} }, slots: { inject: (_name, cb) => cb(), register: ({ name }, component) => {
       if (name === 'sidebar.right.pane.tab') registration = component
+      if (name === 'conversation.input.dock') composerSlot = component
       if (name === 'tool.call.toolview') loginView = component
     } },
     uiSession: { adapter: { current } }, sessions: { retain: (key) => ({ release() {}, binding: { eventSource: {
@@ -70,8 +73,12 @@ function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
       onEvent()
     } } } }) },
   })
-  const render = () => { effectIndex = 0; refIndex = 0; stateIndex = 0; return registration(slotProps) }
+  const render = () => { effectIndex = 0; refIndex = 0; stateIndex = 0; return registration({ ...slotProps, useTabInfo: () => ({ tab: { visible: tabVisible } }) }) }
+  let pickerIndex
   return {
+    showTab(visible) { tabVisible = visible; render() },
+    composerEntry: (sessionId) => composerSlot({ sessionId }),
+    renderPicker(entry) { pickerIndex ??= states.length; stateIndex = pickerIndex; return entry.type(entry.props) },
     select(key) { selected = key; onSelect() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
     render() { render().props.onLoad(); return output.at(-1) },
@@ -109,6 +116,35 @@ test('模板消息限定同源工作台与当前会话，通过 DSH 输入动作
   shell.snapshot.phase='sending';assert.equal(panel.draftRequest({...req,requestId:'2'}).ok,false)
   shell.snapshot.phase='plain';shell.projection.detectText='';assert.equal(panel.draftRequest({...req,requestId:'3'}).ok,true);assert.equal(edits.at(-1)[0],'测性能')
   panel.select('two');assert.equal(panel.draftRequest(req).ok,false);assert.equal(edits.length,2)
+})
+
+test('原生输入框模板仅在当前工作台可见，编辑后追加且不发送', () => {
+  const edits = []
+  const shell = { projection: { detectText: '原草稿' }, snapshot: { phase: 'plain' }, editor: { getRootElement: () => ({ isContentEditable: true }) } }
+  const ctx = { get: () => ({ input: { for: () => shell } }) }
+  const inputActions = { captureInsertion: () => ({ start: 0, end: 1 }), insertText: (text, span) => { edits.push([text, { ...span }]); return true }, submit() { assert.fail('不得自动发送') } }
+  const panel = mount(new Map([['one', { entries: [] }], ['two', { entries: [] }]]), undefined, { ctx, props: { inputActions } })
+  panel.render()
+  const message = { type: 'model-deployment:composer-templates', sessionId: 'one', choices: { deploy: '部署草稿', performance: '性能草稿', accuracy: '精度草稿', image: '图文草稿' } }
+  panel.showTab(true)
+  panel.draftRequest(message, {})
+  panel.draftRequest({ ...message, sessionId: 'two' })
+  assert.equal(panel.composerEntry('one'), null)
+  panel.draftRequest(message)
+  panel.showTab(false)
+  assert.equal(panel.composerEntry('one'), null)
+  panel.showTab(true)
+  assert.equal(panel.composerEntry('two'), null)
+  const entry = panel.composerEntry('one')
+  const picker = () => panel.renderPicker(entry)
+  picker().children[1].children[0].props.onClick()
+  assert.equal(picker().children[2].children[0].props.value, '部署草稿')
+  assert.equal(edits.length, 0)
+  picker().children[2].children[0].props.onChange({ target: { value: '修改后的草稿' } })
+  picker().children[2].children[1].props.onClick()
+  assert.deepEqual(edits, [['\n修改后的草稿', { start: 3, end: 3 }]])
+  panel.select('two')
+  assert.equal(panel.composerEntry('two'), null)
 })
 
 test('侧栏不依赖不存在的 sessionId 属性，并向工作台发送当前会话的记录', () => {
