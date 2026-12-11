@@ -1,10 +1,10 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-model-deployment',
+  id: 'dsh-plugin-poctest',
   factory(require) {
     const { createElement, useEffect, useRef, useState, useSyncExternalStore } = require('react')
     const namespace = 'modelDeployment'
     const kind = 'model-deployment'
-    const id = 'dsh-plugin-model-deployment'
+    const id = 'dsh-plugin-poctest'
     const labels = {
       zh: { title: 'POC测试', description: '查看目标机器、脚本交付、部署拓扑、NPU 监控和日志' },
       en: { title: 'POC Testing', description: 'View target machines, script delivery, deployment topology, NPU metrics, and logs' },

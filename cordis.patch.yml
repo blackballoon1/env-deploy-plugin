@@ -1,3 +1,3 @@
 - insert:
-    - id: model-deployment
-      name: dsh-plugin-model-deployment
+    - id: poctest
+      name: dsh-plugin-poctest

@@ -1016,7 +1016,7 @@ SQLite 中的部署方案版本作为权威记录，plan.json 作为对应版本
 
 ## 17. 推荐项目结构
 
-    dsh-plugin-model-deployment/
+    dsh-plugin-poctest/
     ├── package.json
     ├── tsconfig.json
     ├── src/

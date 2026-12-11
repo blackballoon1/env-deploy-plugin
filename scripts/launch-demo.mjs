@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
-const archive = join(root, `dsh-plugin-model-deployment-${version}.tgz`)
+const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const archive = join(root, `${name}-${version}.tgz`)
 const macCli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const winCli = `${process.env.LOCALAPPDATA ?? ''}\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd`
 const cli = process.env.DSH_CLI ?? (existsSync(macCli) ? macCli : existsSync(winCli) ? winCli : 'dsh')

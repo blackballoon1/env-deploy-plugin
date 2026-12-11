@@ -42,6 +42,7 @@ jobs:
           packages=(*.tgz)
           test "${#packages[@]}" -eq 1
           pkg="${packages[0]}"
+          [[ "$pkg" == dsh-plugin-poctest-*.tgz ]]
           tar -tzf "$pkg" > "$RUNNER_TEMP/package-files.txt"
           for entry in package.json cordis.patch.yml dsh/host.js dsh/client.js dist/index.html dist/host/ascend-docs.js locale/zh.json resources/baselines/poc-offline-v1.xlsx skills/vllm-ascend-deployment/SKILL.md skills/vllm-ascend-log-diagnosis/SKILL.md skills/vllm-ascend-test-execution/SKILL.md; do
             grep -Fxq "package/$entry" "$RUNNER_TEMP/package-files.txt"
@@ -50,7 +51,7 @@ jobs:
           sha256sum --check SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: poc-plugin-${{ github.sha }}
+          name: dsh-plugin-poctest-${{ github.sha }}
           path: ${{ runner.temp }}/plugin-package/
           if-no-files-found: error
           retention-days: 14
@@ -65,7 +66,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: poc-plugin-${{ github.sha }}
+          name: dsh-plugin-poctest-${{ github.sha }}
           path: package
       - name: Publish tested package and checksum
         working-directory: package
