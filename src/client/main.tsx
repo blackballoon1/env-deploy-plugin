@@ -37,10 +37,13 @@ function App({ embedded }: { embedded: boolean }) {
   const [operations, setOperations] = useState<WorkbenchSnapshot>()
   const [formPreview, setFormPreview] = useState<{ key: string; sessionSeq?: number; plan: DeploymentPlanPreview; scripts: Script[] }>()
   const [now, setNow] = useState(Date.now)
-  const [workbench, setWorkbench] = useState(() => loadWorkbench(window))
+  const preferenceSession = operations?.sessionConnected ? operations.sessionId : undefined
+  const restoredWorkbench = useMemo(() => loadWorkbench(window, preferenceSession), [preferenceSession])
+  const [selection, setSelection] = useState<{ sessionId?: string; view: Workbench }>()
+  const workbench = selection && selection.sessionId === preferenceSession ? selection.view : restoredWorkbench
   function selectWorkbench(next: Workbench) {
-    saveWorkbench(window, next)
-    setWorkbench(next)
+    saveWorkbench(window, preferenceSession, next)
+    setSelection({ sessionId: preferenceSession, view: next })
   }
   const [testSelection,setTestSelection]=useState<{session?:string;context:DraftContext}>()
   const captureTest=useCallback((session:string|undefined,context:DraftContext)=>setTestSelection({session,context}),[])

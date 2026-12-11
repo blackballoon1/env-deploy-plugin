@@ -400,6 +400,39 @@ window.__ModuleLoader__.load({
           return choices ? createElement(ComposerTemplatePicker, { key: activeId, sessionId: activeId, choices }) : null
         }
 
+        const templateHints = { deploy: '准备模型与服务', performance: '看吞吐与延迟', accuracy: '评估回答准确率', image: '评估图文请求性能' }
+        const glyphs = {
+          library: 'M4 6h12v14H4z M8 3h12v13 M7 10h6 M7 14h4',
+          deploy: 'm12 3 8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9',
+          performance: 'M4 18a9 9 0 1 1 16 0 M12 14l4-5 M7 18h10',
+          accuracy: 'M20 12a8 8 0 1 1-8-8 M8 11l4 4 9-10',
+          image: 'M3 4h18v16H3z M4 17l5-5 4 4 3-3 4 4 M8 8h1', arrow: 'm6 9 6 6 6-6',
+        }
+        function icon(name, flipped) {
+          return createElement('svg', { width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: false, style: flipped ? { transform: 'rotate(180deg)' } : undefined }, createElement('path', { d: glyphs[name] }))
+        }
+        const pickerCss = `
+          .poc-picker { box-sizing:border-box; width:calc(100% - 2 * var(--dsh-composer-side-clearance,16px)); max-width:var(--dsh-composer-card-max-width,952px); margin:4px auto; text-align:start; color:inherit; font:inherit; font-size:13px; }
+          .poc-picker summary,.poc-picker button { box-sizing:border-box; display:inline-flex; align-items:center; gap:6px; border:1px solid transparent; border-radius:7px; cursor:pointer; font:inherit; line-height:1.35; color:inherit; background:transparent; padding:6px 9px; }
+          .poc-picker summary { list-style:none; width:max-content; color:var(--dsw-alias-label-secondary,inherit); }
+          .poc-picker summary::-webkit-details-marker { display:none; }
+          .poc-picker summary svg:last-child { width:12px; }
+          .poc-picker summary:hover,.poc-picker[open] summary,.poc-picker button:hover { background:color-mix(in srgb,currentColor 7%,transparent); }
+          .poc-picker-body { box-sizing:border-box; width:min(100%,520px); margin:6px 0 8px; padding:8px; background:color-mix(in srgb,currentColor 3%,transparent); border-radius:14px; }
+          .poc-picker-choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:3px; }
+          .poc-picker-choices button { display:grid; grid-template-columns:32px 1fr; column-gap:10px; row-gap:2px; text-align:start; padding:8px; border:0; border-radius:9px; font-weight:600; }
+          .poc-picker-choices button svg { grid-row:span 2; align-self:center; box-sizing:content-box; padding:8px; border-radius:9px; color:var(--dsw-alias-label-secondary,inherit); background:color-mix(in srgb,currentColor 6%,transparent); }
+          .poc-picker-choices small { grid-column:2; font-size:11px; font-weight:400; color:var(--dsw-alias-label-secondary,inherit); }
+          .poc-picker-choices button[aria-pressed=true] { background:color-mix(in srgb,#6582dc 15%,transparent); box-shadow:inset 3px 0 #7893e0; }
+          .poc-picker-preview { margin:8px 4px 2px; padding-top:10px; border-top:1px solid color-mix(in srgb,currentColor 12%,transparent); }
+          .poc-picker-preview strong { display:block; padding-inline:3px; font-size:12px; }
+          .poc-picker textarea { display:block; box-sizing:border-box; width:100%; margin:6px 0 8px; padding:9px 10px; resize:vertical; background:transparent; color:inherit; border:1px solid color-mix(in srgb,currentColor 16%,transparent); border-radius:8px; font:inherit; line-height:1.6; }
+          .poc-picker-actions { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:6px; } .poc-picker-actions small { font-size:11px; color:var(--dsw-alias-label-secondary,inherit); }
+          .poc-picker-actions button { color:white; background:#405bb3; padding:7px 12px; } .poc-picker-actions button:hover { background:#354d99; }
+          .poc-picker button:disabled { opacity:.5; cursor:not-allowed; } .poc-picker :focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+          .poc-picker [role=status] { margin-top:8px; }
+        `
+
         function ComposerTemplatePicker({ sessionId, choices }) {
           const [selected, setSelected] = useState('')
           const [draft, setDraft] = useState('')
@@ -412,43 +445,24 @@ window.__ModuleLoader__.load({
             if (error) return setStatus(error)
             setSelected(''); setDraft(''); setStatus('已追加到草稿末尾，尚未发送。')
           }
-          // The dock stretches across the whole conversation column while the composer
-          // card is narrower and centered. Match that card and center the toggle, so the
-          // entry sits directly above the middle of the input box instead of its edge.
           return createElement('details', {
-            'data-poc-composer-templates': '',
-            style: {
-              boxSizing: 'border-box',
-              // The composer card sits inside a root padded by the side clearance and caps
-              // at the card max width; matching that box keeps the toggle centered exactly
-              // above the input instead of stretching across the whole conversation column.
-              width: 'calc(100% - var(--dsh-composer-side-clearance, 16px) - var(--dsh-composer-side-clearance, 16px))',
-              maxWidth: 'var(--dsh-composer-card-max-width, 952px)',
-              marginInline: 'auto',
-              textAlign: 'center',
-              fontSize: '13px',
-              lineHeight: '20px',
-              color: 'var(--dsw-alias-label-secondary, #6b7280)',
-            },
+            'data-poc-composer-templates': '', className: 'poc-picker',
             onToggle: (event) => {
-              const expanded = Boolean(event.currentTarget.open)
-              setOpen(expanded)
-              if (!expanded) { setSelected(''); setDraft(''); setStatus('') }
+              setOpen(event.currentTarget.open)
+              if (!event.currentTarget.open) { setSelected(''); setDraft(''); setStatus('') }
             },
           },
-            createElement('summary', {
-              style: { display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '2px 8px', borderRadius: '999px', cursor: 'pointer', listStyle: 'none' },
-            }, '对话提示词模板', createElement('span', {
-              'aria-hidden': 'true',
-              style: { display: 'inline-block', fontSize: '10px', lineHeight: 1, transition: 'transform .15s', transform: open ? 'rotate(180deg)' : 'none' },
-            }, '▾')),
-            createElement('div', { role: 'group', 'aria-label': '对话提示词模板', style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '8px', marginBlock: '8px 4px' } },
-              ...templateKinds.map((key) => createElement('button', { type: 'button', key, 'aria-pressed': selected === key, onClick: () => choose(key) }, templateTitles[key]))),
-            selected && createElement('div', { style: { width: '100%', maxWidth: 'min(560px, 100%)', marginInline: 'auto', marginBlock: '0 6px' } },
-              createElement('textarea', { 'aria-label': '模板预览', value: draft, rows: 4, onChange: (event) => setDraft(event.target.value), style: { width: '100%', boxSizing: 'border-box', resize: 'vertical' } }),
-              createElement('button', { type: 'button', disabled: !draft.trim(), onClick: insert }, '填入对话框'),
-              createElement('span', { style: { marginInlineStart: '8px', fontSize: '12px' } }, '只填入草稿，不会发送。')),
-            status && createElement('div', { role: 'status', style: { marginBlock: '0 6px' } }, status))
+            createElement('summary', { title: '选择并预览提示词模板' }, icon('library'), '提示词模板', icon('arrow', open)),
+            createElement('style', null, pickerCss),
+            createElement('div', { className: 'poc-picker-body' },
+              createElement('div', { role: 'group', 'aria-label': '选择提示词模板', className: 'poc-picker-choices' },
+                ...templateKinds.map((key) => createElement('button', { type: 'button', key, 'aria-pressed': selected === key, onClick: () => choose(key) }, icon(key), templateTitles[key], createElement('small', null, templateHints[key])))),
+              selected && createElement('div', { className: 'poc-picker-preview' },
+                createElement('strong', null, templateTitles[selected] + ' · 草稿预览'),
+                createElement('textarea', { 'aria-label': '模板预览', value: draft, rows: 4, onChange: (event) => setDraft(event.target.value) }),
+                createElement('div', { className: 'poc-picker-actions' }, createElement('small', null, '可编辑，不会自动发送。'),
+                  createElement('button', { type: 'button', disabled: !draft.trim(), onClick: insert }, '填入对话框'))),
+              status && createElement('div', { role: 'status' }, status)))
         }
 
         function Panel({ t, useTabInfo, sessionId: tabSessionId }) {

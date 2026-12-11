@@ -519,3 +519,16 @@ mark { padding: 0 1px; border-radius: 2px; background: #ffe8a8; color: #533309; 
 .case-table-scroll {overflow-x:auto; max-height:24rem; margin-block:8px;} .case-table-scroll table {width:100%; border-collapse:collapse; text-align:left;} .case-table-scroll th,.case-table-scroll td {padding:6px 8px; border-bottom:1px solid var(--border); vertical-align:top;} .case-table-scroll th {background:var(--surface); position:sticky; top:0;} 
 
 .poc-case-list { min-width:0; display:grid; gap:8px; } .poc-case-list td { white-space:pre-wrap; } .poc-case-list table { min-width:38rem; } .poc-summary ul { display:flex; flex-wrap:wrap; gap:4px 14px; padding:4px 0; list-style:none; }
+.poc-count,.poc-filters { display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; }
+.poc-count { padding:10px 12px; border-radius:8px; background:var(--raised); }
+.poc-count progress { width:6rem; height:5px; accent-color:var(--blue); }
+.poc-count small,.poc-row small,.poc-manage small { color:var(--muted); font-size:11px; }
+.poc-filters label { display:inline-flex; align-items:center; gap:4px; }
+.poc-rows { min-width:0; }
+.poc-row { border-bottom:1px solid var(--border); }
+.poc-row summary,.poc-manage summary { cursor:pointer; padding:9px 3px; }
+.poc-row summary small { display:inline-block; margin-inline-start:8px; padding:2px 6px; background:var(--raised); border-radius:4px; }
+.poc-row-detail,.poc-manage>div { display:grid; gap:8px; padding:4px 8px 12px 18px; }
+.poc-row-detail p { white-space:pre-line; margin:0; }
+.poc-row-detail b { margin-inline-end:8px; }
+.poc-manage { border-top:1px solid var(--border); }
