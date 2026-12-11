@@ -38,7 +38,7 @@ ls "$DS/train_images" | wc -l                       # 须覆盖前 N 条用到�
 
 `plan` 给出当前清单中各性能条目的 `matched` / `unmatched`（在 `performancePlan` 下），包括编号、标题和依据。核对时列出匹配项和不匹配原因。匹配数是**拟验证数**，不是新增覆盖数；同一编号重复运行只计一次。没有匹配也可以独立测量，但新增覆盖为 0。内置 `PERF-001` 要固定输入长度，不能用自然长度的真实题目替代。
 
-为**已启用的自定义五列清单**登记规则：先 `catalog` 读取用例原文；仅当全部要求都可表达时，才提出规则。用 `rule_preview(catalogVersion:<当前版本>,caseId:<编号>,performanceRule:<规则>)` 生成新版本，不改当前清单。不从 Excel 的“结果”自动提取阈值，不将额外环境、固定输出长度、时长、实际 RPS 或峰值并发要求简化成并发上限。向用户展示原文、负载、指标单位、阈值（或仅测量）及影响；确认后才 `activate(catalogVersion:<规则预览返回的完整版本>,confirmed:true)`。启用会切换整个项目清单，旧版运行不会追认；启用规则不等于授权运行。
+为**已启用的自定义五列或七列清单**登记规则：先 `catalog` 读取用例原文；仅当全部要求都可表达时，才提出规则。用 `rule_preview(catalogVersion:<当前版本>,caseId:<编号>,performanceRule:<规则>)` 生成新版本，不改当前清单。不从 Excel 的“结果”自动提取阈值，不将额外环境、固定输出长度、时长、实际 RPS 或峰值并发要求简化成并发上限。向用户展示原文、负载、指标单位、阈值（或仅测量）及影响；确认后才 `activate(catalogVersion:<规则预览返回的完整版本>,confirmed:true)`。启用会切换整个项目清单，旧版运行不会追认；启用规则不等于授权运行。
 
 例如规则 `{"dataset":"gsm8k","inputLength":"natural","concurrency":4,"numPrompts":32,"metrics":["request_throughput","ttft_p95"]}` 表示按真实题目长度、最多同时 4 请求、总计 32 个请求，仅测量请求吞吐和首 token 延迟 P95。可加 `modelConfig` 限定配置；已明确门槛时才加如 `"thresholds":[{"metric":"ttft_p95","op":"<=","value":500}]`。时间单位 ms，吞吐单位 req/s 或 token/s。模态随数据集确定（TextVQA 为图文）。
 

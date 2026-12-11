@@ -80,7 +80,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
       try {const url=new URL(request.url),q=url.searchParams
         if(request.method==='GET'){
           const owner=ownerId(q.get('sessionId')), c=await context(owner)
-          if(q.get('view')==='template' && templatePath)return new Response(await readFile(templatePath),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="poc-offline-v1.xlsx"','cache-control':'no-store'}})
+          if(q.get('view')==='template' && templatePath)return new Response(await readFile(templatePath),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="poc-offline-v2.xlsx"','cache-control':'no-store'}})
           const opts=options(owner),cfg=q.get('modelConfig')||opts.modelConfigs[0]||'', dataset=q.get('dataset')||'gsm8k',runs=await service.list(owner)
           let performancePlan
           if(c.catalog && q.get('testType')==='performance' && q.has('concurrency') && q.has('numPrompts')){

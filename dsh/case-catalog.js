@@ -5,7 +5,9 @@ import {fileURLToPath} from 'node:url'
 import {validatePerformanceRule} from './domain/performance-cases.js'
 import {parseCaseWorkbook, maxWorkbookBytes} from './infrastructure/storage/case-workbook.js'
 
-export const builtinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v1.xlsx', import.meta.url))
+export const legacyBuiltinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v1.xlsx', import.meta.url))
+export const builtinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v2.xlsx', import.meta.url))
+export const templateWorkbookPath = builtinWorkbookPath
 export {maxWorkbookBytes}
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const isVersion = value => typeof value === 'string' && /^(?:xlsx|rules)-[0-9a-f]{64}$/.test(value)
@@ -16,10 +18,15 @@ const trustedCases = [
   [{id:'ACC-GSM8K',module:'精度',title:'GSM8K 全量精度验收（示例）',steps:'使用 AISBench 运行 GSM8K 标准 test 全量 1319 题，核对逐题样本完整度和准确率。',result:'示例预期：准确率不低于 80%，非客户验收标准。'}, {dataset:'gsm8k',scope:'full',threshold:80}],
   [{id:'ACC-AIME2024',module:'精度',title:'AIME 2024 全量精度测量',steps:'运行 AIME 2024 全量测试，核对题数，记录准确率。',result:''}, {dataset:'aime2024',scope:'full',threshold:null}],
 ]
+function originalDefinition(row) {
+  return [row.module,row.title,row.steps,row.schema==='poc-v2'?row.expectedResult:row.result]
+}
 export function builtinExecutionRow(row) {
-  if(row.schema!=='poc-v1') return row
-  const trusted = trustedCases.find(([definition]) => Object.entries(definition).every(([key,value]) => row[key] === value))
-  return {...row,...(trusted?.[1] ?? {dataset:'',scope:'unspecified',threshold:null})}
+  if(row.schema!=='poc-v1' && row.schema!=='poc-v2') return row
+  const definition = row.schema==='poc-v2' ? {...row,result:row.expectedResult} : row
+  const trusted = trustedCases.find(([expected]) => Object.entries(expected).every(([key,value]) => definition[key] === value))
+  const isCleanBuiltin = row.schema!=='poc-v2' || (!row.preconditions && !row.result && !row.executedAt)
+  return {...row,...(isCleanBuiltin && trusted ? trusted[1] : {dataset:'',scope:'unspecified',threshold:null})}
 }
 const oldModules = {accuracy:'精度',performance:'性能',stability:'长稳',reliability:'可靠性'}
 function legacyManifest(catalog) {
@@ -35,17 +42,34 @@ async function atomicJson(path, obj) {
 }
 
 export function createCaseCatalog(rootDir) {
-  let baseline
+  let baseline, legacyBaseline
   const locks = new Map()
   function directory(owner) {
     if (typeof owner !== 'string' || !/^[a-zA-Z0-9][\w.:-]{0,199}$/.test(owner)) throw new Error('需要有效的当前会话')
     return join(rootDir,'case-catalogs',hash(owner))
   }
+  async function legacyBuiltin() {
+    if (!legacyBaseline) {
+      const bytes = await readFile(legacyBuiltinWorkbookPath)
+      const parsed = await parseCaseWorkbook(bytes)
+      legacyBaseline = {version:'builtin-poc-v1-'+hash(bytes),source:'builtin',...parsed,cases:parsed.cases.map(builtinExecutionRow)}
+    }
+    return legacyBaseline
+  }
   async function builtin() {
     if (!baseline) {
       const bytes = await readFile(builtinWorkbookPath)
-      const parsed=await parseCaseWorkbook(bytes)
-      baseline = {version:'builtin-poc-v1-'+hash(bytes),source:'builtin',...parsed,cases:parsed.cases.map(builtinExecutionRow)}
+      const parsed = await parseCaseWorkbook(bytes)
+      const legacy = await legacyBuiltin()
+      const legacyIds = new Map(legacy.cases.map(row=>[JSON.stringify(originalDefinition(row)),row.id]))
+      const seen = new Set()
+      const cases = parsed.cases.map(row=>{
+        const id = legacyIds.get(JSON.stringify(originalDefinition(row))) ?? row.id
+        if(seen.has(id)) throw new Error('内置基线用例定义重复')
+        seen.add(id)
+        return builtinExecutionRow({...row,id})
+      })
+      baseline = {version:'builtin-poc-v2-'+hash(bytes),source:'builtin',...parsed,cases}
     }
     return structuredClone(baseline)
   }
@@ -61,6 +85,7 @@ export function createCaseCatalog(rootDir) {
       let version
       try {version = JSON.parse(await readFile(join(dir,'active.json'),utf8))}
       catch(e) {if(absent(e)) return builtin(); throw e}
+      if (typeof version==='string' && version.startsWith('builtin-poc-v1-') && version===(await legacyBuiltin()).version) return builtin()
       return getVersion(dir,version)
     },
     async pending(owner) {
@@ -98,9 +123,9 @@ export function createCaseCatalog(rootDir) {
       const base = await this.active(owner)
       if (base.version !== baseVersion) throw new Error('清单已变更，请重新查看用例。')
       const row = base.cases.find(c=>c.id===caseId)
-      if (base.source!=='uploaded' || row?.kind!=='performance' || row.schema!=='poc-v1') throw new Error('仅可为已启用的自定义五列表中的性能用例预览规则。内置用例定义不可改写。')
+      if (base.source!=='uploaded' || row?.kind!=='performance' || !['poc-v1','poc-v2'].includes(row.schema)) throw new Error('仅可为已启用的自定义五列或七列表中的性能用例预览规则。内置用例定义不可改写。')
       const fixed=(await builtin()).cases.find(c=>c.id==='PERF-001')
-      if(fixed && ['module','title','steps','result'].every(k=>row[k]===fixed[k]))throw new Error('这条用例仍要求固定输入长度，不能绑定自然长度执行器。')
+      if(fixed && ['module','title','steps'].every(k=>row[k]===fixed[k]) && (row.schema==='poc-v2' || row.result===(fixed.expectedResult ?? fixed.result)))throw new Error('这条用例仍要求固定输入长度，不能绑定自然长度执行器。')
       const dir=directory(owner), cases=base.cases.map(c=>c.id===caseId?{...c,performanceRule:structuredClone(rule)}:c)
       const version='rules-'+hash(JSON.stringify([base.version,caseId,rule]))
       const catalog={...base,version,baseVersion:base.version,cases}

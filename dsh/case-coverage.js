@@ -13,7 +13,8 @@ const verifiedSplits = new Map([
 ])
 export const verifiedSplitLabel = dataset => verifiedSplits.get(dataset)?.label
 const fields = ['id','title','kind','dataset','threshold','scope']
-const original = ['schema','module','steps','result']
+const original = ['schema','module','steps','result','preconditions','expectedResult','executedAt']
+const isPoc = row => row.schema==='poc-v1' || row.schema==='poc-v2'
 // A one-run explicit mapping is separate from the imported human-readable result.
 export function planCases(catalog, dataset, _modelConfig, selection={}) {
   const {caseId, caseThreshold}=selection, rows=catalog?.cases??[]
@@ -22,7 +23,7 @@ export function planCases(catalog, dataset, _modelConfig, selection={}) {
   if(caseId!==undefined){
     const row=rows.find(c=>c.id===caseId)
     if(!row || row.kind!=='accuracy')throw new Error('编号不存在或不是可关联的精度用例。')
-    if(row.schema==='poc-v1' && !row.dataset){
+    if(isPoc(row) && !row.dataset){
       if(dataset!=='gsm8k' || !Number.isFinite(caseThreshold) || caseThreshold<0 || caseThreshold>100)throw new Error('未配置执行映射：需要确认该编号仅验证 GSM8K 标准全量精度，并明确 0–100 的独立阈值。')
       candidates=[{...row,dataset,scope:'full',threshold:caseThreshold,mapping:'explicit-full-gsm8k'}]
     }else{
@@ -79,7 +80,7 @@ export function coverageSummary(catalog,runs,modelConfig) {
     for (const row of finishCases(run).caseCoverage.cases) {
       const c = current.get(row.id)
       if (!c || !coveredStatus(row.status)) continue
-      const explicit=row.mapping==='explicit-full-gsm8k' && c.schema==='poc-v1' && !c.dataset && row.dataset==='gsm8k' && row.scope==='full'
+      const explicit=row.mapping==='explicit-full-gsm8k' && isPoc(c) && !c.dataset && row.dataset==='gsm8k' && row.scope==='full'
       const compare=explicit ? ['id','kind','title',...original] : [...fields,...original.filter(k=>Object.hasOwn(row,k))]
       if(performance ? (c.kind==='performance' && [...fields,...original].every(k=>c[k]===row[k]) && isDeepStrictEqual(c.performanceRule,row.performanceRule)) : compare.every(k=>c[k]===row[k])) {
         const at = run.finishedAt ?? run.createdAt ?? ''

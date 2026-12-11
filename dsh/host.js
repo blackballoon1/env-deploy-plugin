@@ -37,7 +37,7 @@ import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './t
 import { createEvaluationService } from './evaluation.js'
 import { evaluationBindings } from './evaluation-api.js'
 import { evaluationProjects } from './evaluation-project.js'
-import { createCaseCatalog, builtinWorkbookPath } from './case-catalog.js'
+import { createCaseCatalog, templateWorkbookPath } from './case-catalog.js'
 import { createEvaluationTargets } from './tools/evaluation-targets.js'
 
 const route = '/model-deployment'
@@ -129,7 +129,7 @@ export async function apply(ctx) {
   const profileDir = process.env.DSH_PROFILE_DIR || process.env.DSH_HOME || join(homedir(), '.dsh')
   const evaluations = createEvaluationService({ rootDir: join(profileDir, 'model-deployment-evaluations'), sshStream: ssh.stream })
   const evaluation = evaluationBindings(evaluations, evaluationTargets, {
-    catalogs:createCaseCatalog(join(profileDir,'model-deployment-catalogs')), projects:evaluationProjects(ctx,join(profileDir,'model-deployment-project-index')), templatePath:builtinWorkbookPath,
+    catalogs:createCaseCatalog(join(profileDir,'model-deployment-catalogs')), projects:evaluationProjects(ctx,join(profileDir,'model-deployment-project-index')), templatePath:templateWorkbookPath,
   })
   ctx.effect(() => () => evaluations.dispose())
   ctx.effect(() => evaluation.tool(ctx))

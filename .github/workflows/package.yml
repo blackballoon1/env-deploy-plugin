@@ -44,7 +44,7 @@ jobs:
           pkg="${packages[0]}"
           [[ "$pkg" == dsh-plugin-poctest-*.tgz ]]
           tar -tzf "$pkg" > "$RUNNER_TEMP/package-files.txt"
-          for entry in package.json cordis.patch.yml dsh/host.js dsh/client.js dist/index.html dist/host/ascend-docs.js locale/zh.json resources/baselines/poc-offline-v1.xlsx skills/vllm-ascend-deployment/SKILL.md skills/vllm-ascend-log-diagnosis/SKILL.md skills/vllm-ascend-test-execution/SKILL.md; do
+          for entry in package.json cordis.patch.yml dsh/host.js dsh/client.js dist/index.html dist/host/ascend-docs.js locale/zh.json resources/baselines/poc-offline-v1.xlsx resources/baselines/poc-offline-v2.xlsx skills/vllm-ascend-deployment/SKILL.md skills/vllm-ascend-log-diagnosis/SKILL.md skills/vllm-ascend-test-execution/SKILL.md; do
             grep -Fxq "package/$entry" "$RUNNER_TEMP/package-files.txt"
           done
           sha256sum "$pkg" > SHA256SUMS

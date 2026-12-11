@@ -5,11 +5,11 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
-import {builtinWorkbookPath,builtinExecutionRow,createCaseCatalog,maxWorkbookBytes} from '../dsh/case-catalog.js'
+import {legacyBuiltinWorkbookPath,templateWorkbookPath,builtinExecutionRow,createCaseCatalog,maxWorkbookBytes} from '../dsh/case-catalog.js'
 
 // Create stored (uncompressed) XML test variants of the genuine editable baseline.
-async function variant(change) {
-  const zip = await yauzl.fromBufferPromise(await readFile(builtinWorkbookPath))
+async function variant(change, path=legacyBuiltinWorkbookPath) {
+  const zip = await yauzl.fromBufferPromise(await readFile(path))
   const entries = new Map()
   for await(const e of zip.eachEntry()) {
     const chunks=[]; for await(const b of await zip.openReadStreamPromise(e)) chunks.push(b)
@@ -30,10 +30,10 @@ const ws='xl/worksheets/sheet1.xml'
 async function store(t) {const dir=await mkdtemp(join(tmpdir(),'catalog-'));t.after(()=>rm(dir,{recursive:true,force:true}));return [createCaseCatalog(dir),dir]}
 
 test('baseline, isolated preview, explicit activation, immutable original, restart and restore',async t=>{
-  const [catalog,dir]=await store(t), original=await readFile(builtinWorkbookPath)
+  const [catalog,dir]=await store(t), original=await readFile(legacyBuiltinWorkbookPath)
   const base=await catalog.active('one'); assert.equal(base.source,'builtin');assert.equal(base.cases[0].scope,'full');assert.equal(base.cases[0].threshold,80);assert.deepEqual(base.cases.map(c=>c.kind),['accuracy','accuracy','performance','stability','reliability'])
   assert.deepEqual(base.cases.slice(0,2).map(c=>[c.id,c.dataset,c.scope,c.threshold]),[['ACC-GSM8K','gsm8k','full',80],['ACC-AIME2024','aime2024','full',null]])
-  const upload=await catalog.preview('one',original,'C:\\fakepath\\客户.xlsx');assert.equal(upload.source,'uploaded');assert.equal(upload.name,'客户.xlsx');assert.ok(upload.cases.every(c=>c.threshold===null && c.dataset==='' && c.scope==='unspecified'));assert.equal(upload.cases[0].result,base.cases[0].result);assert.equal(upload.cases[0].schema,'poc-v1')
+  const upload=await catalog.preview('one',original,'C:\\fakepath\\客户.xlsx');assert.equal(upload.source,'uploaded');assert.equal(upload.name,'客户.xlsx');assert.ok(upload.cases.every(c=>c.threshold===null && c.dataset==='' && c.scope==='unspecified'));assert.equal(upload.cases[0].result,base.cases[0].expectedResult);assert.equal(upload.cases[0].schema,'poc-v1')
   assert.deepEqual(await catalog.active('one'),base);await assert.rejects(catalog.activate('other',upload.version));await assert.rejects(catalog.activate('../other','builtin'))
   await catalog.activate('one',upload.version);assert.deepEqual(await createCaseCatalog(dir).active('one'),upload)
   const [owner]=await readdir(join(dir,'case-catalogs'));assert.deepEqual(await readFile(join(dir,'case-catalogs',owner,upload.version+'.xlsx')),original)
@@ -67,7 +67,7 @@ test('unknown modules and operational text are preserved verbatim, never interpr
 })
 test('builtin execution contract must match every definition field exactly',async t=>{
   const [catalog]=await store(t);const [row]=(await catalog.active('one')).cases
-  assert.equal(row.dataset,'gsm8k');for(const key of ['id','title','module','steps','result']){
+  assert.equal(row.dataset,'gsm8k');for(const key of ['id','title','module','steps','expectedResult','result','preconditions','executedAt']){
     const changed=builtinExecutionRow({...row,[key]:row[key]+' '});assert.equal(changed.dataset,'');assert.equal(changed.threshold,null);assert.equal(changed.scope,'unspecified')
   }
 })
@@ -88,6 +88,34 @@ test('rejects malformed files, macros, external targets, DTD, formulas, duplicat
       m=>m.set(ws,m.get(ws).replace('<is>','<f>1+1</f><is>')),
       m=>m.set(ws,m.get(ws).replace('ACC-AIME2024','ACC-GSM8K')),
       m=>m.set(ws,m.get(ws).replace('r="D2"','r="XFD2"'))
-    ].map(variant))]) await assert.rejects(catalog.preview('one',bytes))
+    ].map(change=>variant(change)))]) await assert.rejects(catalog.preview('one',bytes))
   assert.equal((await catalog.active('one')).source,'builtin')
+})
+
+test('legacy default pointer resolves to v2, but the old version cannot be activated',async t=>{
+  const [catalog,dir]=await store(t)
+  await catalog.activate('one','builtin')
+  const [owner]=await readdir(join(dir,'case-catalogs'))
+  const old='builtin-poc-v1-787947e9460e8ad4a27caa31e0dd6e469c55767643dfa6feb890d48b71b148fa'
+  await writeFile(join(dir,'case-catalogs',owner,'active.json'),JSON.stringify(old))
+  const current=await createCaseCatalog(dir).active('one')
+  assert.match(current.version,/^builtin-poc-v2-/)
+  assert.ok(current.cases.every(row=>row.schema==='poc-v2'))
+  assert.deepEqual(current.cases.map(row=>row.id),['ACC-GSM8K','ACC-AIME2024','PERF-001','STAB-001','REL-001'])
+  await assert.rejects(catalog.activate('one',old),/版本无效/)
+})
+
+test('seven-column download imports with separate original fields and stable IDs',async t=>{
+  const [catalog,dir]=await store(t), original=await catalog.active('one')
+  const draft=await catalog.preview('one',await readFile(templateWorkbookPath),'seven.xlsx')
+  assert.deepEqual(draft.cases.map(c=>c.id),['POC-0001','POC-0002','POC-0003','POC-0004','POC-0005'])
+  const [row]=draft.cases
+  assert.deepEqual(row,{id:'POC-0001',schema:'poc-v2',module:'精度',title:original.cases[0].title,preconditions:'',steps:original.cases[0].steps,expectedResult:original.cases[0].expectedResult,result:'',executedAt:'',kind:'accuracy',dataset:'',scope:'unspecified',threshold:null})
+  assert.deepEqual(await catalog.active('one'),original)
+  await catalog.activate('one',draft.version)
+  assert.deepEqual(await createCaseCatalog(dir).active('one'),draft)
+  await assert.rejects(catalog.previewPerformanceRule('one',draft.version,'POC-0003',{dataset:'gsm8k',inputLength:'natural',concurrency:4,numPrompts:32,metrics:['ttft_p95']}),/固定输入长度/)
+  const filled=await variant(m=>m.set(ws,m.get(ws).replace(/<row r="6"[^>]*>.*?<\/row>/,row=>row.replace(/<c r="[FG]6"[^>]*><\/c>/g,'').replace('</row>','<c r="F6" t="inlineStr"><is><t>PASS</t></is></c><c r="G6" t="inlineStr"><is><t>2026-12-11 14:00</t></is></c></row>'))),templateWorkbookPath)
+  const last=(await catalog.preview('one',filled)).cases.at(-1)
+  assert.equal(last.result,'PASS'); assert.equal(last.executedAt,'2026-12-11 14:00')
 })

@@ -10,6 +10,7 @@ const allowPart = /^(?:\[Content_Types\]\.xml|_rels\/\.rels|docProps\/(?:app|cor
 const workbookMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
 const headers = new Map(Object.entries({ id:'id',用例编号:'id',用例ID:'id', title:'title',用例名称:'title', kind:'kind',类型:'kind',测试类型:'kind', dataset:'dataset',数据集:'dataset', threshold:'threshold',精度阈值:'threshold',阈值:'threshold',scope:'scope',范围:'scope',测试范围:'scope' }))
 const pocHeaders = new Map([['编号','id'],['模块','module'],['事项','title'],['操作步骤','steps'],['结果','result']])
+const baselineHeaders = new Map([['模块','module'],['测试验证项','title'],['预置条件','preconditions'],['测试步骤','steps'],['预期结果','expectedResult'],['测试结果','result'],['执行时间','executedAt']])
 const kinds = new Map(Object.entries({accuracy:'accuracy',精度:'accuracy',精度测试:'accuracy',performance:'performance',性能:'performance',性能测试:'performance',stability:'stability',长稳:'stability',长稳测试:'stability',可靠性:'reliability',可靠性测试:'reliability',reliability:'reliability'}))
 
 function parseXml(xml, onOpen, onText, onClose) {
@@ -65,17 +66,19 @@ function table(xml, shared, percentStyles) {
   if (rows.length < 2) fail('缺少表头或用例')
   const labels = Array.from(rows.shift(), s=>(s || '').trim())
   const poc = labels.length === 5 && labels.every(s=>pocHeaders.has(s))
-  const columns = labels.map(s=>(poc ? pocHeaders : headers).get(s)), names = new Set(columns)
-  if (names.size !== columns.length || names.has(undefined) || (!poc && (labels.length !== 6 || !['id','kind','title','dataset','scope','threshold'].every(x=>names.has(x))))) fail('需要五个唯一表头：编号、模块、事项、操作步骤、结果；也支持旧六列模板，不支持额外的约束列')
+  const baseline = labels.length === 7 && labels.every(s=>baselineHeaders.has(s))
+  const columns = labels.map(s=>(baseline ? baselineHeaders : poc ? pocHeaders : headers).get(s)), names = new Set(columns)
+  if (names.size !== columns.length || names.has(undefined) || (!baseline && !poc && (labels.length !== 6 || !['id','kind','title','dataset','scope','threshold'].every(x=>names.has(x))))) fail('需要七个唯一表头：模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间；也支持旧五列及六列模板')
   const seen = new Set()
   return rows.map((row,i)=>{
     if (row.slice(columns.length).some(Boolean)) fail(`第 ${i+1} 条含无表头的值`)
     const raw = Object.fromEntries(columns.map((c,j)=>[c,row[j] || '']))
-    const id = poc ? raw.id : raw.id.trim()
+    const id = baseline ? `POC-${String(i+1).padStart(4,'0')}` : poc ? raw.id : raw.id.trim()
     if (!/^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,95}$/u.test(id) || seen.has(id) || !raw.title.trim()) fail(`第 ${i+1} 条编号重复、无效或缺少事项`)
     seen.add(id)
-    if (poc) {
+    if (poc || baseline) {
       if(!raw.module.trim()) fail(`第 ${i+1} 条缺少模块`)
+      if(baseline) return {...raw,id,schema:'poc-v2',kind:kinds.get(raw.module.trim().toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}
       return {id,schema:'poc-v1',module:raw.module,title:raw.title,steps:raw.steps,result:raw.result,kind:kinds.get(raw.module.trim().toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}
     }
     const {title,kind:rawKind,dataset,scope,threshold} = Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,v.trim()]))

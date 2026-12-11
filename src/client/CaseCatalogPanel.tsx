@@ -3,7 +3,7 @@ import { acceptanceDraft, type DraftContext } from './dialogue-templates'
 import { useEffect, useState } from 'react'
 
 export type Kind = 'accuracy'|'performance'|'stability'|'reliability'|'other'
-export interface CaseRow {schema?:'poc-v1'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:{dataset:string;concurrency:number;numPrompts:number;inputLength:string;metrics:string[];modelConfig?:string;thresholds?:{metric:string;op:string;value:number}[]}}
+export interface CaseRow {schema?:'poc-v1'|'poc-v2'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;preconditions?:string;expectedResult?:string;executedAt?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:{dataset:string;concurrency:number;numPrompts:number;inputLength:string;metrics:string[];modelConfig?:string;thresholds?:{metric:string;op:string;value:number}[]}}
 export interface Catalog {name:string;version:string;source:string;cases:CaseRow[]}
 type CaseEvidence = {id:string; runId?:string; status:string; score?:number; samples?:{expected:number;valid:number;correct:number}}
 export interface Coverage {modelConfig:string;total:number;covered:number;coveredIds:string[];byModule?:{module:string;total:number;covered:number}[];caseResults?:CaseEvidence[]}
@@ -42,10 +42,14 @@ function List({catalog,coverage,preview=false,onOpenRun,acceptance}:{acceptance?
     <div className="poc-filters"><select aria-label="模块筛选" value={selected} onChange={e=>{setSelected(e.target.value);setLimit(20)}}><option value="">全部模块</option>{modules.map(m=><option key={m}>{m}</option>)}</select>{coverage && <label><input type="checkbox" checked={onlyMissing} onChange={e=>{setOnlyMissing(e.target.checked);setLimit(20)}}/> 只看未覆盖</label>}</div>
     <div className="poc-rows">{rows.slice(0,limit).map(c=>{const ev=evidence.get(c.id);return <details key={c.id} className="poc-row"><summary><span>{c.title}</span>{!preview && coverage && <small>{ev ? states[ev.status]??ev.status : covered(c.id)?'已覆盖':'未覆盖'}</small>}</summary>
       <div className="poc-row-detail"><small>{c.id} · {moduleName(c)}</small>
-      {c.steps && <p><b>操作步骤</b>{c.steps}</p>}{c.result && <p><b>原表结果</b>{c.result}</p>}
+      {c.schema==='poc-v2' ? <>
+        <p><b>预置条件</b>{c.preconditions || '—'}</p><p><b>测试步骤</b>{c.steps || '—'}</p>
+        <p><b>预期结果</b>{c.expectedResult || '—'}</p><p><b>测试结果（原表）</b>{c.result || '—'}</p>
+        <p><b>执行时间（原表）</b>{c.executedAt || '—'}</p>
+      </> : <>{c.steps && <p><b>操作步骤</b>{c.steps}</p>}{c.result && <p><b>原表结果</b>{c.result}</p>}</>}
       {c.dataset && <p><b>数据集</b>{c.dataset}</p>}{c.scope && <p><b>范围</b>{c.scope}</p>}{c.threshold!=null && <p><b>精度阈值</b>≥ {c.threshold}%</p>}
       {c.kind==='performance' && <Capability row={c} source={catalog.source} preview={preview}/>}
-      {!preview && catalog.source==='uploaded' && c.schema==='poc-v1' && c.kind==='performance' && acceptance?.(c)}
+      {!preview && catalog.source==='uploaded' && (c.schema==='poc-v1' || c.schema==='poc-v2') && c.kind==='performance' && acceptance?.(c)}
       {ev && <div><CoverageCell entry={ev} onOpenRun={onOpenRun}/></div>}</div></details>})}</div>
     {!rows.length && <p>{catalog.cases.length?'当前筛选下没有用例。':'清单暂无用例。'}</p>}
     {rows.length>limit && <button type="button" className="secondary-button" onClick={()=>setLimit(limit+20)}>显示更多（{limit} / {rows.length}）</button>}
@@ -62,7 +66,7 @@ export function CaseCatalogPanel({sessionId,catalog,pendingCatalog,coverage,conf
     {catalog ? <><strong>{catalog.source==='builtin'?'内置示例基线':'项目已启用'}：{catalog.name}</strong>
     <label>模型配置  {configs.length>1?<select value={config} onChange={e=>setConfig(e.target.value)}>{configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}</select>:<output>{modelLabel(config)||'尚未选择'}</output>}</label>
     <List key={catalog.version} catalog={catalog} acceptance={row=><DraftLaunch sessionId={sessionId} choices={[{title:'生成验收对话',text:acceptanceDraft(row,draftContext??{},row.performanceRule?.modelConfig?modelLabel(row.performanceRule.modelConfig):undefined)}]}/>} onOpenRun={onOpenRun} coverage={coverage?.modelConfig===config && config?coverage:undefined}/></>:<p>正在读取项目清单…</p>}
-    <details className="poc-manage"><summary>管理清单</summary><div><a href={`./evaluations?${new URLSearchParams({view:'template',sessionId})}`} download>下载 POC 基线 Excel</a>{catalog && <small>当前版本：{shortVersion(catalog.version)}</small>}
+    <details className="poc-manage"><summary>管理清单</summary><div><a href={`./evaluations?${new URLSearchParams({view:'template',sessionId})}`} download>下载 POC 基线 Excel（七列）</a>{catalog && <small>当前版本：{shortVersion(catalog.version)}</small>}
     <label>导入项目 Excel（仅预览）<input type="file" accept=".xlsx" disabled={busy} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void preview(f)}}/></label>
     {catalog?.source==='uploaded' && <div><button disabled={busy} onClick={()=>reset?activate('builtin'):setReset(true)}>{reset?'确认恢复内置基线':'恢复内置基线'}</button>{reset && <button onClick={()=>setReset(false)}>取消</button>}</div>}</div></details>
     {draft && <div><h3>待启用：{draft.name} · {shortVersion(draft.version)}</h3><p>共 {draft.cases.length} 条。确认后整份替换当前清单，不合并；历史运行保留当时的版本。</p><List key={draft.version} catalog={draft} preview/><button disabled={busy} className="primary-button" onClick={()=>activate(draft.version)}>确认启用此清单</button> <button disabled={busy} onClick={()=>{setDraft(undefined);setMsg('已收起预览，本项目清单不变。')}}>收起预览</button></div>}
