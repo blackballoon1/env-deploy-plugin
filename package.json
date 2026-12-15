@@ -2,7 +2,7 @@
   "name": "dsh-plugin-poctest",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.46",
+  "version": "0.1.47",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
