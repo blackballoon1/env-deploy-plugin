@@ -3,9 +3,11 @@
 // TextVQA is performance-only and stays deliberately small: the first cut is one
 // conservative batch, not the full data set. Keep this cap identical to the
 // AISBench perf table in evaluation-worker.py.
+import { fixedPrefixLoad, fixedPrefixSchema } from './fixed-prefix.js'
 const maxSamples = Object.freeze({gsm8k:1319,aime2024:30,textvqa:32})
-export const performanceOptions = Object.freeze({datasets:Object.freeze(Object.keys(maxSamples)),maxConcurrency:64,maxSamples})
+export const performanceOptions = Object.freeze({datasets:Object.freeze(Object.keys(maxSamples)),maxConcurrency:64,maxSamples,fixedPrefix:true,fixedPrefixRamp:true})
 export function evaluationLoad(input) {
+  if (Object.keys(fixedPrefixSchema).some(k=>k in input)) return fixedPrefixLoad(input)
   if (input.testType === undefined || input.testType === 'accuracy') {
     if ('concurrency' in input || 'numPrompts' in input) throw new Error('并发和请求数仅适用于性能测试，请明确选择测试类型。')
     return null

@@ -125,7 +125,7 @@ test('原生输入框模板仅在当前工作台可见，编辑后追加且不�
   const inputActions = { captureInsertion: () => ({ start: 0, end: 1 }), insertText: (text, span) => { edits.push([text, { ...span }]); return true }, submit() { assert.fail('不得自动发送') } }
   const panel = mount(new Map([['one', { entries: [] }], ['two', { entries: [] }]]), undefined, { ctx, props: { inputActions } })
   panel.render()
-  const message = { type: 'model-deployment:composer-templates', sessionId: 'one', choices: { deploy: '部署草稿', performance: '性能草稿', accuracy: '精度草稿', image: '图文草稿' } }
+  const message = { type: 'model-deployment:composer-templates', sessionId: 'one', choices: { deploy: '部署草稿', performance: '性能草稿', fixedPrefix:'定长草稿', accuracy: '精度草稿', image: '图文草稿', cases: '查询项目进度' } }
   panel.showTab(true)
   panel.draftRequest(message, {})
   panel.draftRequest({ ...message, sessionId: 'two' })
@@ -140,8 +140,12 @@ test('原生输入框模板仅在当前工作台可见，编辑后追加且不�
   const find = (node, predicate) => node && typeof node === 'object' && (predicate(node) ? node : node.children.map(child => find(child, predicate)).find(Boolean))
   const control = (predicate) => find(picker(), predicate).props
   const preview = () => control(node => node.props?.['aria-label'] === '模板预览')
+  control(node => node.type === 'button' && node.children.includes('POC 用例进度')).onClick()
+  assert.equal(preview().value, '查询项目进度')
   control(node => node.type === 'button' && node.children.includes('部署模型')).onClick()
   assert.equal(preview().value, '部署草稿')
+  control(node => node.type === 'button' && node.children.includes('定长上下文与前缀缓存')).onClick()
+  assert.equal(preview().value, '定长草稿')
   assert.equal(edits.length, 0)
   preview().onChange({ target: { value: '修改后的草稿' } })
   control(node => node.type === 'button' && node.children.includes('填入对话框')).onClick()

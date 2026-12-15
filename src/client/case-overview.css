@@ -1,0 +1,34 @@
+.poc-case-list,.poc-row-detail,.case-editor,.case-editor fieldset {min-width:0;grid-template-columns:minmax(0,1fr)}
+.case-rates {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:8px}
+.case-rates>div {display:grid;grid-template-columns:1fr auto;align-items:baseline;gap:5px;padding:11px 10px;border:1px solid var(--border);border-radius:10px;background:var(--canvas);font-variant-numeric:tabular-nums}
+.case-rates span,.case-rates progress {grid-column:1/-1}
+.case-rates span,.case-muted,.case-rates small,.case-id {font-size:11px;color:var(--muted);line-height:1.6}
+.case-rates strong {font-size:18px;letter-spacing:-.4px}
+.case-rates>div:first-child {color:var(--blue);border-color:var(--blue-line);background:var(--blue-subtle)}
+.case-rates progress,.case-modules progress {height:5px;accent-color:var(--blue);width:100%;min-width:0}
+.case-modules {font-size:12px;margin-bottom:6px}
+.case-modules button {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;text-align:left;padding:8px 5px;border-bottom:1px solid var(--border)}
+.case-modules button:hover {background:var(--blue-subtle)}
+.case-id {font-family:var(--mono);margin-right:4px}
+.case-search,.case-editor :is(input:not([type=checkbox]),textarea),.case-entry input {display:block;box-sizing:border-box;width:100%;min-width:0;min-height:34px;background:var(--surface);color:var(--text);border:1px solid var(--border-strong);border-radius:7px;padding:6px 8px;font:inherit}
+.case-editor select,.poc-filters select {min-width:0;max-width:100%}
+.poc-case-list .poc-filters {gap:6px;font-size:12px}
+.poc-case-list .poc-filters select {flex:1 1 100px}
+.poc-row .case-badges {display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 0 15px}
+.poc-row .case-badges small {margin:0}
+.case-badges [data-tone=completed],.case-badges [data-tone=passed] {background:var(--green-subtle);color:var(--green)}
+.case-badges [data-tone=failed],.case-badges [data-tone=error] {background:var(--red-subtle);color:var(--red)}
+.case-badges [data-tone=running],.case-badges [data-tone=measured] {background:var(--blue-subtle);color:var(--blue)}
+.case-badges [data-tone=blocked],.case-badges [data-tone=unverified] {background:var(--amber-subtle);color:var(--amber)}
+.case-editor fieldset,.case-entry {min-inline-size:0;display:grid;gap:9px;padding:12px;border-radius:9px;border:1px solid var(--border);margin:3px 0;background:var(--canvas);line-height:1.5}
+.case-entry {border:0;font-size:12px;gap:4px;overflow-wrap:anywhere}
+.case-editor legend {padding:0 5px;font-weight:600}
+.case-fields {display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,143px),1fr))}
+.case-editor label,.case-entry label {display:grid;min-width:0;gap:4px;font-size:12px;color:var(--soft)}
+.case-checks,.case-actions {display:flex;gap:7px;flex-wrap:wrap}
+.case-checks label {display:flex;align-items:center}
+.case-threshold {display:grid;grid-template-columns:minmax(0,1fr) 48px minmax(50px,.55fr) auto;gap:5px}
+.case-editor p {font-size:12px}
+.case-editor .primary-button,.poc-row .secondary-button {height:auto;white-space:normal}
+.case-focus {border-left:3px solid var(--blue);padding:8px 10px;background:var(--blue-subtle);font-size:12px;border-radius:6px;margin:0 15px 12px;line-height:1.6}
+.case-focus button {margin-left:6px;color:var(--blue)}

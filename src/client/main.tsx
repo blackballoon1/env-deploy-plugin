@@ -135,7 +135,7 @@ function App({ embedded }: { embedded: boolean }) {
   const deployment:DraftContext={model:pendingModel,machine:ip?`${ip.includes(':')?'['+ip+']':ip}:${deployMachine?.port??22}`:undefined}
   const testing:DraftContext={...deployment,...selected}
   // Deployment stays first in both workbenches: it is the usual starting point.
-  const templateOrder:DraftKind[]=['deploy','performance','accuracy','image']
+  const templateOrder:DraftKind[]=['deploy','performance','fixedPrefix','accuracy','image','cases']
   const templateChoices = templateOrder.map(kind => ({ kind, text: contextDraft(kind, kind === 'deploy' ? { model: deployment.model ?? selected?.model, machine: deployment.machine ?? selected?.machine } : testing) }))
   const serializedChoices = JSON.stringify(Object.fromEntries(templateChoices.map(({ kind, text }) => [kind, text])))
   useEffect(() => {

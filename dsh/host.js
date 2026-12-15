@@ -35,6 +35,7 @@ import { registerSshExecTool } from './tools/ssh-tools.js'
 import { registerScriptPreviewTool } from './tools/script-preview.js'
 import { liveLogResponse, registerLogWatchTool, registerRealLogQuery } from './tools/live-log-tools.js'
 import { createEvaluationService } from './evaluation.js'
+import { createCaseRecords } from './case-management.js'
 import { evaluationBindings } from './evaluation-api.js'
 import { evaluationProjects } from './evaluation-project.js'
 import { createCaseCatalog, templateWorkbookPath } from './case-catalog.js'
@@ -129,6 +130,7 @@ export async function apply(ctx) {
   const profileDir = process.env.DSH_PROFILE_DIR || process.env.DSH_HOME || join(homedir(), '.dsh')
   const evaluations = createEvaluationService({ rootDir: join(profileDir, 'model-deployment-evaluations'), sshStream: ssh.stream })
   const evaluation = evaluationBindings(evaluations, evaluationTargets, {
+    records:createCaseRecords(join(profileDir,'model-deployment-case-records')),
     catalogs:createCaseCatalog(join(profileDir,'model-deployment-catalogs')), projects:evaluationProjects(ctx,join(profileDir,'model-deployment-project-index')), templatePath:templateWorkbookPath,
   })
   ctx.effect(() => () => evaluations.dispose())

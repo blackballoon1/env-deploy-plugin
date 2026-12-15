@@ -368,8 +368,8 @@ window.__ModuleLoader__.load({
           return () => listeners.delete(notify)
         }
 
-        const templateKinds = ['deploy', 'performance', 'accuracy', 'image']
-        const templateTitles = { deploy: '部署模型', performance: '测性能', accuracy: '测精度', image: '测图文性能' }
+        const templateKinds = ['deploy', 'performance', 'fixedPrefix', 'accuracy', 'image', 'cases']
+        const templateTitles = { deploy: '部署模型', performance: '真实数据集性能', fixedPrefix: '定长上下文与前缀缓存', accuracy: '测精度', image: '测图文性能', cases: 'POC 用例进度' }
         const visiblePanels = new Map()
         const currentTemplates = (sessionId) => {
           for (const panel of visiblePanels.values()) {
@@ -400,11 +400,13 @@ window.__ModuleLoader__.load({
           return choices ? createElement(ComposerTemplatePicker, { key: activeId, sessionId: activeId, choices }) : null
         }
 
-        const templateHints = { deploy: '准备模型与服务', performance: '看吞吐与延迟', accuracy: '评估回答准确率', image: '评估图文请求性能' }
+        const templateHints = { deploy: '准备模型与服务', performance: '比较自然输入的吞吐与延迟', fixedPrefix: '比较三组定长请求，可选 SLA 并发爬升', accuracy: '评估回答准确率', image: '评估图文请求性能', cases: '查询覆盖、验收和待处理用例' }
         const glyphs = {
+          cases: 'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',
           library: 'M4 6h12v14H4z M8 3h12v13 M7 10h6 M7 14h4',
           deploy: 'm12 3 8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 4.5 8-4.5 M12 12v9',
           performance: 'M4 18a9 9 0 1 1 16 0 M12 14l4-5 M7 18h10',
+          fixedPrefix: 'M3 5h18 M3 12h14 M3 19h10',
           accuracy: 'M20 12a8 8 0 1 1-8-8 M8 11l4 4 9-10',
           image: 'M3 4h18v16H3z M4 17l5-5 4 4 3-3 4 4 M8 8h1', arrow: 'm6 9 6 6 6-6',
         }
@@ -456,7 +458,7 @@ window.__ModuleLoader__.load({
             createElement('style', null, pickerCss),
             createElement('div', { className: 'poc-picker-body' },
               createElement('div', { role: 'group', 'aria-label': '选择提示词模板', className: 'poc-picker-choices' },
-                ...templateKinds.map((key) => createElement('button', { type: 'button', key, 'aria-pressed': selected === key, onClick: () => choose(key) }, icon(key), templateTitles[key], createElement('small', null, templateHints[key])))),
+                ...templateKinds.filter(key=>validDraft(choices[key])).map((key) => createElement('button', { type: 'button', key, 'aria-pressed': selected === key, onClick: () => choose(key) }, icon(key), templateTitles[key], createElement('small', null, templateHints[key])))),
               selected && createElement('div', { className: 'poc-picker-preview' },
                 createElement('strong', null, templateTitles[selected] + ' · 草稿预览'),
                 createElement('textarea', { 'aria-label': '模板预览', value: draft, rows: 4, onChange: (event) => setDraft(event.target.value) }),
@@ -569,7 +571,7 @@ window.__ModuleLoader__.load({
               if (event.data?.type === 'model-deployment:composer-templates') {
                 if (!sessionId || currentSessionId() !== sessionId || event.data.sessionId !== sessionId) return
                 const choices = Object.fromEntries(templateKinds.map((key) => [key, event.data.choices?.[key]]))
-                if (!Object.values(choices).every(validDraft)) return
+                if (!templateKinds.every(key=>validDraft(choices[key]) || (key==='cases' && choices[key]===undefined))) return
                 const panel = templatePanel.current
                 if (panel.sessionId === sessionId && templateKinds.every((key) => panel.choices?.[key] === choices[key])) return
                 panel.sessionId = sessionId

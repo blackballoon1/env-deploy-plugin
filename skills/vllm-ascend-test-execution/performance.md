@@ -1,6 +1,6 @@
 # AISBench 在线性能测试：并发、吞吐与延迟
 
-使用 [vLLM Ascend v0.30.0「执行性能评估」](https://docs.vllm.ai/projects/ascend/zh-cn/v0.30.0/developer_guide/evaluation/using_ais_bench.html#2-aisbench) 的 `--mode perf`，从本次 `performances/` 下的产物取数。不是精度 `--mode all`，也不是服务端累计计数的前后差。纯文本用 GSM8K（性能专用模板）或 AIME 2024；图文用 TextVQA（`textvqa_gen_base64`），每个请求包含问题和对应图像。其他数据集、多并发档位、合成固定长度负载和长稳尚未接入，不静默换用例。
+使用 [vLLM Ascend v0.30.0「执行性能评估」](https://docs.vllm.ai/projects/ascend/zh-cn/v0.30.0/developer_guide/evaluation/using_ais_bench.html#2-aisbench) 的 `--mode perf`，从本次 `performances/` 下的产物取数。不是精度 `--mode all`，也不是服务端累计计数的前后差。纯文本用 GSM8K（性能专用模板）或 AIME 2024；图文用 TextVQA（`textvqa_gen_base64`），每个请求包含问题和对应图像。此 AISBench 分支不提供固定长度、指定前缀或自动并发摸高。定长合成输入、目标输出及单/多前缀缓存对照使用独立的[定长测试手册](fixed-prefix.md)，不要用自然题目替代定长负载。
 
 ## 复用精度评测准备
 

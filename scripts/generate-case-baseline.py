@@ -31,9 +31,17 @@ ws.freeze_panes = 'A2'
 wb.save(out)
 reopened = load_workbook(out, data_only=False)
 try:
-    assert reopened.sheetnames == ['POC 离线基线']
-    assert [tuple(v or '' for v in row) for row in reopened.active.values] == rows
-    assert reopened.active.freeze_panes == 'A2' and reopened.active['A1'].font.bold
-    assert not any(c.data_type == 'f' for row in reopened.active for c in row)
+    checks = (
+        (reopened.sheetnames == ['POC 离线基线'], '工作表名称或数量不符合预期'),
+        ([tuple(v or '' for v in row) for row in reopened.active.values] == rows,
+         '工作表内容与生成数据不一致'),
+        (reopened.active.freeze_panes == 'A2' and reopened.active['A1'].font.bold,
+         '冻结窗格或表头样式不符合预期'),
+        (not any(c.data_type == 'f' for row in reopened.active for c in row),
+         '工作簿中不应包含公式'),
+    )
+    failures = [message for passed, message in checks if not passed]
+    if failures:
+        raise RuntimeError('生成的基线工作簿校验失败：' + '；'.join(failures))
 finally:
     reopened.close()

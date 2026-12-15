@@ -14,7 +14,7 @@ test('evaluation UI reviews isolated performance plans and reports mock evidence
   try {
     await build({entryPoints:['test/fixtures/testing-panel-browser.tsx'],outfile:path.join(dir,'bundle.js'),bundle:true,jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}})
     const html=path.join(dir,'index.html')
-    await writeFile(html,'<!doctype html><meta charset="utf-8"><div id="root"></div><script src="bundle.js"></script>')
+    await writeFile(html,'<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="bundle.css"><div id="root"></div><script src="bundle.js"></script>')
     const {stdout}=await promisify(execFile)(chrome,['--headless','--disable-gpu','--disable-background-networking','--no-first-run',`--user-data-dir=${path.join(dir,'profile')}`,'--virtual-time-budget=12000','--dump-dom',pathToFileURL(html).href],{timeout:30000,maxBuffer:2**20})
     assert.equal(stdout.match(/<title>(.*?)<\/title>/)?.[1],'UI PASS')
   } finally {await rm(dir,{recursive:true,force:true,maxRetries:3,retryDelay:200})}

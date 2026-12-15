@@ -108,7 +108,7 @@ unzip -n "$archive"
 
 AIME 2024 覆盖核验固定使用 AISBench README 所指的 OpenCompass 数据包中的 30 题。工作台校验解压后的 `aime.jsonl` SHA-256 `9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507`；这是已核对数据版本的内容指纹，不是发布方签名。运行后按题号核对题目、参考答案、预测和评分明细，并复算准确率；聊天摘要或仅有汇总分数不计覆盖。
 
-### AIME 2026：下载后即可做数据预检
+### AIME 2026：锁定题目与评测配置后做全量核验
 
 [锁定提交的 AISBench AIME 2026 README](https://github.com/AISBench/benchmark/blob/48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d/ais_bench/benchmark/configs/datasets/aime2026/README_en.md) 指向 [ModelScope evalscope/aime26](https://modelscope.cn/datasets/evalscope/aime26/summary)。默认取 AIME I + II 共 30 题，不覆盖 AIME 2024。以下为获授权后的 Linux 准备命令：使用发布方固定 revision，SHA-256 已与下载内容核对。投放前先核对工作台实际运行的 `AIS_BENCH_DATASETS_CACHE`；若配置了覆盖，脚本中根目录要换成该值（包含 `ais_bench/datasets` 的上级根，而不是数据叶子目录）。
 
@@ -126,7 +126,7 @@ printf '%s  %s\n' '52822957957a3f577d1e9706c36a66a8108a3f99b6aff424cfb72dff0094a
 ln -- "$file" "$dest/aime2026.jsonl"    # 目标已存在则失败；应先核验、复用已有文件
 ```
 
-工作台用例 ID `aime2026`。提交前确认锁定版本含上述原生配置，校验数据哈希、30 个唯一题目、ID 1–30、每个 `answer` 为 0–999 的整数。报告 `accuracy`；没有逐题完整性证据时不判定达标。
+工作台数据集 ID `aime2026`。提交前确认题目数据的 SHA-256、30 个唯一题目、ID 1–30 及整数答案正确。自动 POC 覆盖还会对 AISBench 评测端的 `aime2026_gen_0_shot_chat_prompt.py` 做锁定提交内容校验（commit `48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d`）；配置缺失或版本不符不阻止普通评测，但该运行不能自动计入已核验覆盖。仅有合计 accuracy、缺题、题目答案/预测与逐题评分不一致，均待核验。AIME 2024 与 AIME 2026 是不同数据集及独立用例，绝不跨年替代。
 
 ### LiveCodeBench：下载固定快照，配置隔离评分后再提交
 

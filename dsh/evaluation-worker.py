@@ -21,6 +21,11 @@ AIME2024_SHA256 = '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f
 AIME2024_PATH = Path('ais_bench/datasets/aime/aime.jsonl')
 AIME2024_CONFIG = 'aime2024_gen_0_shot_chat_prompt'
 AIME2026_SHA256 = '52822957957a3f577d1e9706c36a66a8108a3f99b6aff424cfb72dff0094a9ee'
+AIME2026_CONFIG = 'aime2026_gen_0_shot_chat_prompt'
+AIME2026_CONFIG_REVISION = '48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d'
+AIME2026_CONFIG_GIT_BLOB = '934f021160e6f2bbb60fd09ddda34ff1eeb0a8d3'
+AIME2026_CONFIG_SHA256 = '3273fc1f15759c8ea5d30da94167a6b75f35e28ae6b01e0bf0e47a6f2c757ff8'
+AIME2026_CONFIG_PATH = Path('ais_bench/benchmark/configs/datasets/aime2026/aime2026_gen_0_shot_chat_prompt.py')
 LCB_ABBR = 'lcb_code_generation_v4_v5_v6'
 LCB_COUNT = 443
 LCB_FILES = {
@@ -78,7 +83,7 @@ def valid_lcb_data(directory, snapshot=None):
         if directory.resolve() != directory or any((directory / name).is_symlink() for name in names):
             return False
         script = read_fixed_file(directory / names[0], 5013)
-        if hashlib.sha1(b'blob 5013\0' + script).hexdigest() != 'c71eaf4560b476b6f5c21a5732b10457ce543321':
+        if hashlib.sha1(b'blob 5013\0' + script, usedforsecurity=False).hexdigest() != 'c71eaf4560b476b6f5c21a5732b10457ce543321':
             return False
         if snapshot is not None:
             snapshot.mkdir(parents=True, exist_ok=False)
@@ -124,7 +129,7 @@ def verified_split(file):
     if not file.is_file() or file.stat().st_size > 1024 * 1024:
         return []
     raw = file.read_bytes().replace(b'\r\n', b'\n')
-    blob = hashlib.sha1(('blob %d\0' % len(raw)).encode() + raw).hexdigest()
+    blob = hashlib.sha1(('blob %d\0' % len(raw)).encode() + raw, usedforsecurity=False).hexdigest()
     if blob != GSM8K_BLOB:
         return []
     return [json.loads(line) for line in raw.splitlines()]
@@ -207,6 +212,60 @@ def aime2024_split(raw):
                    and isinstance(row['gold_answer'], str) and re.fullmatch(r'[0-9]{1,3}', row['gold_answer']) for row in rows)):
         return {}
     return dict(zip(indices, rows))
+
+
+def aime2026_split(raw):
+    if len(raw) != 13101 or hashlib.sha256(raw).hexdigest() != AIME2026_SHA256:
+        return {}
+    try:
+        rows=[json.loads(line,object_pairs_hook=unique_object) for line in raw.splitlines()]
+        ids=[row['id'] for row in rows]
+        if (len(rows)!=30 or any(type(i) is not int for i in ids) or set(ids)!=set(range(1,31))
+            or len({row['problem'] for row in rows})!=30
+            or not all(isinstance(row['problem'],str) and row['problem'].strip() and type(row['answer']) is int and 0<=row['answer']<=999 for row in rows)):
+            return {}
+        return {row['id']:row for row in rows}
+    except (ValueError,KeyError,TypeError):
+        return {}
+
+
+def aime2026_template(path):
+    try:
+        if path.resolve()!=path or not stat.S_ISREG(path.lstat().st_mode):return False
+        with path.open('rb') as handle:
+            info=os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0<info.st_size<=65536:return False
+            raw=handle.read(65537)
+        if len(raw)!=info.st_size or hashlib.sha256(raw).hexdigest()!=AIME2026_CONFIG_SHA256:return False
+        digest=subprocess.run(['git','hash-object','--stdin'],input=raw,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,check=False)
+        return digest.returncode==0 and digest.stdout.decode().strip()==AIME2026_CONFIG_GIT_BLOB
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return False
+
+
+def aime2026_evidence(root,metrics,split):
+    acc=[m for m in metrics if m['metric']=='accuracy']
+    if len(split)!=30 or len(acc)!=1 or acc[0]['dataset']!='aime2026':return None
+    path=root/acc[0]['source']
+    pred=path.parents[2]/'predictions'/path.parent.name/(path.stem+'.jsonl')
+    if path.resolve()!=path or pred.resolve()!=pred or not pred.is_file() or pred.stat().st_size>128*1024*1024:return None
+    try:
+        result=json.loads(path.read_bytes(),object_pairs_hook=unique_object);details=result['details']
+        if not isinstance(details,dict) or set(details)!={str(i) for i in range(1,31)}:return None
+        seen,correct=set(),0
+        with pred.open('rb') as handle:
+            for line in handle:
+                row=json.loads(line,object_pairs_hook=unique_object);i=row['id']
+                if type(i) is not int or i not in split or i in seen or row.get('success') is not True or row.get('error'):return None
+                seen.add(i);detail=details[str(i)];flag=one_of(detail['correct'],bool);ref=str(split[i]['answer'])
+                if (not isinstance(row.get('prediction'),str) or not row['prediction'].strip() or row['prediction']!=detail.get('origin_prediction') or flag is None
+                    or str(row.get('gold'))!=ref or one_of(detail.get('references'),str)!=ref
+                    or not prompt_contains(row.get('origin_prompt',''),split[i]['problem'])):return None
+                correct+=int(flag)
+        if len(seen)==30 and math.isclose(100*correct/30,acc[0]['value'],rel_tol=0,abs_tol=1e-6):
+            return dict(expected=30,valid=30,correct=correct,source=acc[0]['source'],splitSha256=AIME2026_SHA256,datasetConfig=AIME2026_CONFIG,configRevision=AIME2026_CONFIG_REVISION)
+    except (OSError,ValueError,KeyError,TypeError):return None
+    return None
 
 
 def aime2024_evidence(root, metrics, split):
@@ -650,7 +709,7 @@ def perf_snapshot(args, cwd, root, dataset, n):
         target = snapshot / 'ais_bench/datasets/gsm8k/test.jsonl'
         for file, digest in [(source.with_name('train.jsonl'), '7d97154b91aef28d01c3301741c81ce90039a4b1'), (source, GSM8K_BLOB)]:
             raw = checked_path(file, 5*1024*1024).read_bytes().replace(b'\r\n', b'\n')
-            if hashlib.sha1(('blob %d\0' % len(raw)).encode() + raw).hexdigest() != digest:
+            if hashlib.sha1(('blob %d\0' % len(raw)).encode() + raw, usedforsecurity=False).hexdigest() != digest:
                 raise ValueError('unverified split')
             if digest != GSM8K_BLOB:
                 target.parent.mkdir(parents=True)
@@ -881,7 +940,16 @@ def run(args):
     env = None
     container = None
     aime2024_raw = None
-    if config == AIME2024_CONFIG:
+    if config == AIME2026_CONFIG:
+        try:
+            data_root=Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
+            aime2026_raw=read_fixed_file(data_root/'ais_bench/datasets/aime2026/aime2026.jsonl',13101)
+            if not aime2026_split(aime2026_raw):return {'failure':'aime2026-data'}
+            aime2026_pinned_template=aime2026_template(cwd/AIME2026_CONFIG_PATH)  # unpinned installed configs may execute, but cannot earn automatic POC coverage
+        except (OSError,ValueError,KeyError,TypeError,RecursionError):return {'failure':'aime2026-data'}
+        snapshot=root/'aime2026-dataset';data=snapshot/'ais_bench/datasets/aime2026/aime2026.jsonl';data.parent.mkdir(parents=True);data.write_bytes(aime2026_raw)
+        env=dict(os.environ,AIS_BENCH_DATASETS_CACHE=str(snapshot))
+    elif config == AIME2024_CONFIG:
         try:
             data_root = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
             aime2024_raw = read_fixed_file(data_root / AIME2024_PATH, 12963)
@@ -894,22 +962,19 @@ def run(args):
         data.parent.mkdir(parents=True)
         data.write_bytes(aime2024_raw)
         env = dict(os.environ, AIS_BENCH_DATASETS_CACHE=str(snapshot))
-    elif config == 'aime2026_gen_0_shot_chat_prompt' or lcb:
+    elif lcb:
         data_root = Path(os.environ.get('AIS_BENCH_DATASETS_CACHE') or cwd).resolve()
         env = dict(os.environ, AIS_BENCH_DATASETS_CACHE=str(data_root))
-        if lcb:
-            data = data_root / 'ais_bench/datasets/code_generation_lite'
-            snapshot_root = root / 'lcb-dataset'
-            snapshot_data = snapshot_root / 'ais_bench/datasets/code_generation_lite'
-            container = lcb_container(args.get('lcbImage', ''), snapshot_data)
-            if not container:
-                return {'failure': 'lcb-isolation'}
-            if not valid_lcb_data(data, snapshot_data):
-                return {'failure': 'lcb-data'}
-            env.update(AIS_BENCH_DATASETS_CACHE=str(snapshot_root), HF_HOME=str(root / 'hf'), HF_DATASETS_CACHE=str(root / 'hf/datasets'),
-                       HF_MODULES_CACHE=str(root / 'hf/modules'), HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1')
-        elif not valid_aime2026(data_root / 'ais_bench/datasets/aime2026/aime2026.jsonl'):
-            return {'failure': 'aime2026-data'}
+        data = data_root / 'ais_bench/datasets/code_generation_lite'
+        snapshot_root = root / 'lcb-dataset'
+        snapshot_data = snapshot_root / 'ais_bench/datasets/code_generation_lite'
+        container = lcb_container(args.get('lcbImage', ''), snapshot_data)
+        if not container:
+            return {'failure': 'lcb-isolation'}
+        if not valid_lcb_data(data, snapshot_data):
+            return {'failure': 'lcb-data'}
+        env.update(AIS_BENCH_DATASETS_CACHE=str(snapshot_root), HF_HOME=str(root / 'hf'), HF_DATASETS_CACHE=str(root / 'hf/datasets'),
+                   HF_MODULES_CACHE=str(root / 'hf/modules'), HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1')
     output = root / 'outputs'
     command = [executable, '--models', args['modelConfig'], '--datasets', config,
                '--mode', 'infer' if lcb else 'all', '--dump-eval-details', '--merge-ds', '--work-dir', str(output)]
@@ -989,7 +1054,13 @@ def run(args):
     emit({'phase': 'collecting'})
     metrics = collect(output, livecodebench=lcb)
     evidence = None
-    if config == AIME2024_CONFIG:
+    if config == AIME2026_CONFIG:
+        try:
+            if aime2026_pinned_template:
+                evidence=aime2026_evidence(root,metrics,aime2026_split(read_fixed_file(root/'aime2026-dataset/ais_bench/datasets/aime2026/aime2026.jsonl',13101)))
+        except (OSError,ValueError,KeyError,TypeError,RecursionError):
+            pass
+    elif config == AIME2024_CONFIG:
         evidence = aime2024_result(root, metrics, cwd, aime2024_raw)
     elif config == 'gsm8k_gen_0_shot_cot_chat_prompt':
         try:

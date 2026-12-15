@@ -1,5 +1,6 @@
 // Cases represent acceptance requirements, not individual benchmark samples. Model-specific
 // requirements are not part of the v1 catalog schema; isolate runs by their model config.
+import { accuracyEligibility } from './domain/case-suggestions.js'
 import { isDeepStrictEqual } from 'node:util'
 import { finishPerformanceCases } from './domain/performance-cases.js'
 
@@ -10,6 +11,7 @@ const coveredStatus = status => ['passed','failed','measured'].includes(status)
 const verifiedSplits = new Map([
   ['gsm8k', {count:1319, key:'splitBlob', digest:'e4c2ff4942b9a78bd74f04141224c11e28d12dc9', config:'gsm8k_gen_0_shot_cot_chat_prompt', label:'GSM8K test'}],
   ['aime2024', {count:30, key:'splitSha256', digest:'9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507', config:'aime2024_gen_0_shot_chat_prompt', label:'AIME 2024'}],
+  ['aime2026', {count:30, key:'splitSha256', digest:'52822957957a3f577d1e9706c36a66a8108a3f99b6aff424cfb72dff0094a9ee', config:'aime2026_gen_0_shot_chat_prompt', label:'AIME 2026'}],
 ])
 export const verifiedSplitLabel = dataset => verifiedSplits.get(dataset)?.label
 const fields = ['id','title','kind','dataset','threshold','scope']
@@ -24,6 +26,8 @@ export function planCases(catalog, dataset, _modelConfig, selection={}) {
     const row=rows.find(c=>c.id===caseId)
     if(!row || row.kind!=='accuracy')throw new Error('编号不存在或不是可关联的精度用例。')
     if(isPoc(row) && !row.dataset){
+      const {canBindAccuracy,ids}=accuracyEligibility(row,catalog.source)
+      if(!canBindAccuracy || (ids.length && ids[0]!=='gsm8k'))throw Error('该用例与 GSM8K 全量要求不符，请先核对能力关联。')
       if(dataset!=='gsm8k' || !Number.isFinite(caseThreshold) || caseThreshold<0 || caseThreshold>100)throw new Error('未配置执行映射：需要确认该编号仅验证 GSM8K 标准全量精度，并明确 0–100 的独立阈值。')
       candidates=[{...row,dataset,scope:'full',threshold:caseThreshold,mapping:'explicit-full-gsm8k'}]
     }else{
@@ -48,6 +52,7 @@ export function verifiedScore(dataset, metrics, ev) {
   if (![dataset,split.config].includes(m.dataset?.toLowerCase()) || m.source !== ev.source
     || typeof m.source !== 'string' || !m.source.startsWith('outputs/') || /(?:^|\/)\.\.(?:\/|$)|\\/.test(m.source)
     || (m.unit !== undefined && m.unit !== '%') || !Number.isFinite(m.value) || m.value < 0 || m.value > 100) return null
+  if(dataset==='aime2026' && (ev.datasetConfig!==split.config || ev.configRevision!=='48cd5261f602f0e7975af6b4e3a2f96a17e8fa9d')) return null
   const pct = 100 * ev.correct / split.count
   return Math.abs(m.value - pct) <= 1e-6 ? pct : null
 }

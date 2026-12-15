@@ -2,7 +2,7 @@
   "name": "dsh-plugin-poctest",
   "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
   "private": true,
-  "version": "0.1.44",
+  "version": "0.1.46",
   "type": "module",
   "main": "./dsh/host.js",
   "exports": {
@@ -38,6 +38,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "test": "node --experimental-strip-types --test test/*.test.js",
+    "test:sla-ramp": "node --test test/sla-ramp-worker.integration.mjs",
     "test:skill-python": "node --test --test-isolation=none test/official-docs-python.integration.js",
     "check": "tsc --noEmit && npm test",
     "demo:dsh": "node scripts/launch-demo.mjs",

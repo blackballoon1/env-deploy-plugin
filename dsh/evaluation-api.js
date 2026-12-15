@@ -3,14 +3,19 @@ import { basename } from 'node:path'
 import { performanceOptions, evaluationLoad } from './domain/performance-evaluation.js'
 import { planPerformanceCases, performanceCaseMetrics } from './domain/performance-cases.js'
 import { datasetConfigs, evaluationDatasetIds, performanceDatasetConfigs } from './evaluation.js'
-import { coverageSummary, planCases } from './case-coverage.js'
+import { accuracyRulesSchema, describeCatalog } from './domain/case-suggestions.js'
+import { planCases, verifiedSplitLabel } from './case-coverage.js'
+import { managedCoverage, caseHistory, recordSchema, projectScope } from './case-management.js'
+import { fixedPerformanceRuleSchema } from './domain/performance-cases.js'
 import { workbookLimit, chatWorkbook } from './evaluation-project.js'
+import { fixedPrefixSchema } from './domain/fixed-prefix.js'
 
 const metricField={type:'string',enum:performanceCaseMetrics}
 const performanceRuleSchema={type:'object',additionalProperties:false,required:['dataset','concurrency','numPrompts','inputLength','metrics'],properties:{dataset:{type:'string',enum:performanceOptions.datasets},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},inputLength:{type:'string',enum:['natural']},metrics:{type:'array',minItems:1,maxItems:6,uniqueItems:true,items:metricField},modelConfig:{type:'string',maxLength:120},thresholds:{type:'array',maxItems:12,items:{type:'object',required:['metric','op','value'],additionalProperties:false,properties:{metric:metricField,op:{type:'string',enum:['>=','<=']},value:{type:'number',minimum:0}}}}}}
 const name = 'run_ascend_evaluation'
 const brief = r => ({runId:r.runId, status:r.status, phase:r.phase, dataset:r.dataset, modelConfig:r.modelConfig,
   ...(r.performance && {testType:'performance',performance:r.performance,catalogVersion:r.catalogVersion,...(r.performanceEvidence && {performanceEvidence:r.performanceEvidence})}),
+  ...(r.performanceMode==='fixed_prefix' && {performanceMode:r.performanceMode,location:r.location,...(r.target && {target:r.target}),...(r.fixedPrefixResult && {fixedPrefixResult:r.fixedPrefixResult}),...(r.rampResult && {rampResult:r.rampResult})}),
   ...(r.caseCoverage && {caseCoverage:r.caseCoverage}), metrics:(Array.isArray(r.metrics)?r.metrics:[]).slice(0,r.performance?32:3).map(({metric,value,unit})=>({metric,value,...(unit && {unit})})),
   ...(r.evidence && {samples: {expected:r.evidence.expected, valid:r.evidence.valid, correct:r.evidence.correct}}), ...(r.error && {note:r.error})})
 // 旧记录可能没有 metrics 字段；这里兜底成空数组，避免整份运行列表因为一条旧记录读不出来。
@@ -26,11 +31,12 @@ async function readBounded(request,max) {
   try {while(true){const {done,value}=await reader.read(); if(done)break; size+=value.length; if(size>max){await reader.cancel();throw new Error('请求过大。')} chunks.push(value)}} finally {reader.releaseLock()}
   return Buffer.concat(chunks,size)
 }
-export function evaluationBindings(service,targets,{catalogs,projects,templatePath}={}) {
+export function evaluationBindings(service,targets,{catalogs,projects,templatePath,records}={}) {
   const options = owner => {
     const sshTargets=targets.get(owner)??[]
     return {performance:performanceOptions,sshTargets, allowedTargets:sshTargets.map(m=>m.target),localAvailable:service.localAvailable,modelConfigs:service.configs?.()??[],datasets:service.datasets?.()??Object.keys(datasetConfigs).filter(id=>id!=='livecodebench')}
   }
+  const describe=(owner,catalog)=>describeCatalog(catalog,options(owner).datasets,verifiedSplitLabel)
   const context=async(owner,agent)=>{
     if(!catalogs)return {}
     const project=await projects.resolve(owner,agent)
@@ -39,6 +45,30 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
   async function history(project,owner,local) {
     const rows=[...local]; for(const id of await projects.members(project.key)) if(id!==owner)rows.push(...await service.list(id))
     return rows.filter(r=>r.projectKey===project.key)
+  }
+  const scope=(c,modelConfig)=>({projectKey:c.project.key,catalogVersion:c.catalog.version,modelConfig})
+  async function management(owner,c,modelConfig,local) {
+    if(typeof modelConfig!=='string'||!modelConfig||modelConfig.length>120)throw Error('请指定要统计的模型配置。')
+    const all=await history(c.project,owner,local??await service.list(owner))
+    const manual=await records?.list(scope(c,modelConfig))??[]
+    return managedCoverage(c.catalog,all,modelConfig,manual)
+  }
+  async function caseAction(owner,c,input) {
+    const {action,caseId,modelConfig,catalogVersion,record,confirmed}=input
+    if(action==='case_history' && c.catalog && c.catalog.version!==catalogVersion && catalogs.version && typeof catalogVersion==='string') {
+      c={...c,catalog:await catalogs.version(c.project.key,catalogVersion)}
+    }
+    if(!c.catalog || c.catalog.version!==catalogVersion)throw Error('清单已变更，请刷新核对后再操作。')
+    if(action==='accuracy_rules_preview')return describe(owner,await catalogs.previewAccuracyRules(c.project.key,catalogVersion,input.accuracyRules))
+    if(!caseId||!c.catalog.cases.some(row=>row.id===caseId))throw Error('当前清单不存在该用例。')
+    if(action==='rule_preview')return describe(owner,await catalogs.previewPerformanceRule(c.project.key,catalogVersion,caseId,input.performanceRule))
+    if(!records)throw Error('当前宿主未接入人工记录存储。')
+    if(!options(owner).modelConfigs.includes(modelConfig) && modelConfig!==projectScope)throw Error('请选择有效的模型配置或项目范围。')
+    const key=scope(c,modelConfig)
+    if(action==='case_history')return {caseId,modelConfig,catalogVersion,history:caseHistory(c.catalog,await history(c.project,owner,await service.list(owner)),modelConfig,await records.list(key),caseId)}
+    if(action!=='record_case'||confirmed!==true)throw Error('请明确确认用例、结果、来源与记录范围。')
+    const entry=await records.append(key,caseId,record)
+    return {entry,catalogVersion,modelConfig}
   }
   async function start(owner,input,c) {
     if(c.catalog && input.catalogVersion!==c.catalog.version) throw new Error('清单已变更或尚未核对。请重新预览计划。')
@@ -50,19 +80,20 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
     return service.verifyExisting(owner,runId,{...options(owner),catalog:c.catalog,projectKey:c.project.key})
   }
   return {
-    tool(ctx) {return ctx.tools.register({name,description:'POC 离线清单、覆盖与 AISBench 精度/性能评测。性能需明确 testType=performance、concurrency 和 numPrompts，先 plan 核对负载；与精度共用评测机和模型配置；TextVQA 为图文数据集，仅支持性能测试，首版样本上限 32。options 查环境和当前清单；plan 零推理预览用例；import_preview 预览项目内 Excel；rule_preview 仅为已启用自定义清单中的性能编号预览新版本规则，不启用，不按原文自动推断；activate 经确认切换项目清单；coverage 查累计；start 真实运行；status 查结果；verify_existing 只复核本会话已有的 AIME 2024 原产物。',
-      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{action:{type:'string',enum:['options','catalog','plan','import_preview','rule_preview','activate','coverage','start','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},performanceRule:performanceRuleSchema,file:{type:'string'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:evaluationDatasetIds},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
+    tool(ctx) {return ctx.tools.register({name,description:'定长性能使用 performanceMode=fixed_prefix、testType=performance，无 dataset；plan 先核对模型/位置、inputTokens/outputTokens/multiPrefixes/concurrency/numPrompts(每组)，再用返回的 planId、原参数和明确确认 start。按已确认规则逐场景绑定用例，证据不足不计覆盖。摸高增加 ramp:true、slaTtftMs/slaTpotMs 正数平均值阈值，concurrency 为硬上限，先预览全部潜在档含预热的最坏预算；首个未达标档停止。POC 离线清单、覆盖与 AISBench 精度/性能评测。性能需明确 testType=performance、concurrency 和 numPrompts，先 plan 核对负载；与精度共用评测机和模型配置；TextVQA 为图文数据集，仅支持性能测试，首版样本上限 32。options 查环境和当前清单；plan 零推理预览用例；import_preview 预览项目内 Excel；catalog 包含全表能力推荐；accuracy_rules_preview 以 catalogVersion 与 accuracyRules 批量预览已启用上传清单的全量精度关联（每项 caseId,dataset,scope:full,threshold:百分数或 null），不自动启用或推理；rule_preview 为性能编号预览自然长度、定长或摸高新版本规则，不启用，不按原文自动推断；activate 经确认切换项目清单；coverage 查各模块进度、能力和验收；case_history 查指定用例历史；record_case 仅经明确确认保存人工、辅助、外部报告记录或阻塞、不适用等状态，需 caseId、modelConfig、catalogVersion、record、confirmed:true，不启动推理。无模型时人工范围用 __project__；start 真实运行；status 查结果；verify_existing 只复核本会话已有的 AIME 2024 原产物。',
+      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{...fixedPrefixSchema,action:{type:'string',enum:['options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:evaluationDatasetIds},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:(_args,result)=>[{type:'text',text:JSON.stringify(result)}]},
       async execute({action,runId,file,...input},{agent,signal}) {
         signal?.throwIfAborted(); const owner=ownerId(agent?.session?.id)
         if(action==='status'){const r=runId?await service.get(owner,runId):(await service.list(owner))[0];return r?brief(r):{status:'not-found'}}
         const c=await context(owner,agent), opts=options(owner)
-        if(action==='catalog')return {active:c.catalog,pending:await catalogs.pending(c.project.key)}
+        if(action==='catalog')return {active:describe(owner,c.catalog),pending:describe(owner,await catalogs.pending(c.project.key))}
         if(action==='options')return {...opts,...(c.catalog&&{catalog:{name:c.catalog.name,version:c.catalog.version,source:c.catalog.source,total:c.catalog.cases.length}})}
-        if(action==='import_preview')return catalogs.preview(c.project.key,await chatWorkbook(c.project.directory,file,agent,ctx,signal),basename(file))
-        if(action==='rule_preview')return catalogs.previewPerformanceRule(c.project.key,input.catalogVersion,input.caseId,input.performanceRule)
+        if(action==='import_preview')return describe(owner,await catalogs.preview(c.project.key,await chatWorkbook(c.project.directory,file,agent,ctx,signal),basename(file)))
+        if(['record_case','case_history','rule_preview','accuracy_rules_preview'].includes(action))return caseAction(owner,c,{...input,action})
         if(input.performanceRule!==undefined)throw new Error('请先用 rule_preview 核对规则，再单独确认启用该版本。')
         if(action==='activate'){if(input.confirmed!==true)throw new Error('请先确认切换项目清单。');return catalogs.activate(c.project.key,input.catalogVersion)}
         if(action==='plan'){
+          if(input.performanceMode==='fixed_prefix') return service.planFixed(owner,input,{...opts,catalog:c.catalog,projectKey:c.project?.key})
           const load=evaluationLoad(input)
           // TextVQA is image+text and performance-only; accuracy keeps its own map.
           if(!Object.hasOwn(load?performanceDatasetConfigs:datasetConfigs,input.dataset))throw new Error('请选择已接入的数据集。')
@@ -70,7 +101,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
           return {catalogVersion:c.catalog.version,name:c.catalog.name,source:c.catalog.source,executes:false,
             ...(load?{testType:'performance',modelConfig:input.modelConfig,dataset:input.dataset,performance:load,performancePlan,cases:performancePlan.matched,note:(input.dataset==='textvqa'?'每个请求将向所选模型服务发送题面和一张 JPEG 图片。':'')+(performancePlan.matched.length?'拟验证 '+performancePlan.matched.length+' 条性能用例；仅完整实测证据计覆盖。':'独立性能测量，预计新增覆盖 0 条。')}:{cases:planCases(c.catalog,input.dataset,input.modelConfig,input)})}
         }
-        if(action==='coverage'){if(!input.modelConfig)throw new Error('请指定要统计的模型配置。');return coverageSummary(c.catalog,await history(c.project,owner,await service.list(owner)),input.modelConfig)}
+        if(action==='coverage'){if(!input.modelConfig)throw new Error('请指定要统计的模型配置。');return management(owner,c,input.modelConfig)}
         if(action!=='start')throw new Error('未知评测操作。')
         if(!opts.modelConfigs.includes(input.modelConfig))throw new Error('没有可用的受信模型配置。')
         if(input.confirmed!==true)throw new Error('用户明确要求运行后才可启动评测。')
@@ -81,25 +112,35 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
         if(request.method==='GET'){
           const owner=ownerId(q.get('sessionId')), c=await context(owner)
           if(q.get('view')==='template' && templatePath)return new Response(await readFile(templatePath),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="poc-offline-v2.xlsx"','cache-control':'no-store'}})
-          const opts=options(owner),cfg=q.get('modelConfig')||opts.modelConfigs[0]||'', dataset=q.get('dataset')||'gsm8k',runs=await service.list(owner)
+          const opts=options(owner),cfg=q.get('modelConfig')||opts.modelConfigs[0]||projectScope, dataset=q.get('dataset')||'gsm8k',runs=await service.list(owner)
           let performancePlan
           if(c.catalog && q.get('testType')==='performance' && q.has('concurrency') && q.has('numPrompts')){
             const input={testType:'performance',dataset,modelConfig:cfg,concurrency:Number(q.get('concurrency')),numPrompts:Number(q.get('numPrompts'))}
             // Invalid/incomplete edits must not prevent loading the catalog or run history.
             try {evaluationLoad(input);performancePlan=planPerformanceCases(c.catalog,input)}catch{performancePlan=null}
           }
-          return json({...opts,...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:c.catalog,pendingCatalog:await catalogs.pending?.(c.project.key),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg),coverage:coverageSummary(c.catalog,await history(c.project,owner,runs),cfg)})})
+          return json({...opts,...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:describe(owner,c.catalog),pendingCatalog:describe(owner,await catalogs.pending?.(c.project.key)),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg,{...(q.has('caseId')&&{caseId:q.get('caseId')}),...(q.has('caseThreshold')&&{caseThreshold:q.get('caseThreshold')?.trim()?Number(q.get('caseThreshold')):NaN})}),coverage:await management(owner,c,cfg,runs)})})
         }
         if(request.method!=='POST')return json({error:'不支持的方法'},405)
         if(request.headers.get('origin')!==url.origin)return json({error:'需要同源请求。'},403)
         if(q.get('action')==='preview'){
           if(request.headers.get('content-type')!=='application/octet-stream')return json({error:'需要 XLSX 二进制文件。'},415)
-          const {project}=await context(ownerId(q.get('sessionId')));return json(await catalogs.preview(project.key,await readBounded(request,workbookLimit),q.get('filename')||'项目清单.xlsx'))
+          const {project}=await context(ownerId(q.get('sessionId')));return json(describe(q.get('sessionId'),await catalogs.preview(project.key,await readBounded(request,workbookLimit),q.get('filename')||'项目清单.xlsx')))
         }
         if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return json({error:'需要同源 JSON 请求。'},403)
-        const {sessionId,...input}=JSON.parse((await readBounded(request,4096)).toString()),owner=ownerId(sessionId),c=await context(owner)
+        const {sessionId,...input}=JSON.parse((await readBounded(request,32768)).toString()),owner=ownerId(sessionId),c=await context(owner)
+        if(['record_case','case_history','rule_preview','accuracy_rules_preview'].includes(input.action))return json(await caseAction(owner,c,input))
         if(input.action==='activate'){if(input.confirmed!==true)throw new Error('请确认启用版本。');return json(await catalogs.activate(c.project.key,input.catalogVersion))}
         if(input.action==='verify_existing')return json({run:workbenchRun(await verifyExisting(owner,input.runId,input,c))})
+        if(input.action==='status') {
+          const run=input.runId?await service.get(owner,input.runId):(await service.list(owner))[0]
+          return json({run:run?workbenchRun(run):null},run?200:404)
+        }
+        if(input.action==='plan' && input.performanceMode==='fixed_prefix') {
+          const {action,...load}=input
+          return json(service.planFixed(owner,load,{...options(owner),catalog:c.catalog,projectKey:c.project?.key}))
+        }
+        if(input.action==='start') delete input.action
         return json({run:await start(owner,input,c)},202)
       } catch(e){return json({error:String(e.message).slice(0,240)},400)}
     },

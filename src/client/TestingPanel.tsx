@@ -1,7 +1,10 @@
-import type { DraftContext } from './dialogue-templates'
+import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
+import {FixedPrefixForm, PrefixReport, type PrefixEvidence, type RampResult} from './FixedPrefixPerformance'
+import {PerformanceModePicker} from './PerformanceModePicker'
+import type { DraftContext, PrefixDraft } from './dialogue-templates'
 import { CaseCatalogPanel, CaseResults, evaluationAnchor, shortVersion, type Catalog, type Coverage, type CaseRow, type RunCases } from './CaseCatalogPanel'
 import type { TargetMachine } from './SessionOperations'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ClipboardCheck, Target } from 'lucide-react'
 
 const accuracyDatasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', aime2026: 'AIME 2026', livecodebench: 'LiveCodeBench (2024-08 – 2025-05)', ceval: 'C-Eval', mmlu: 'MMLU', gpqa: 'GPQA', math500: 'MATH-500' }
@@ -10,7 +13,7 @@ const accuracyDatasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', aime2026: 'AIM
 const performanceDatasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', textvqa: 'TextVQA（图文）' }
 const datasets = { ...accuracyDatasets, ...performanceDatasets }
 const statuses = { running: '执行中', completed: '已完成', incomplete: '结果不完整', failed: '执行失败' }
-const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: 'AISBench 正在评测', collecting: '提取指标与核对样本' }
+const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: '正在执行评测', collecting: '提取指标与核对样本' }
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
 function StabilityOverview() {
@@ -27,12 +30,10 @@ interface Run { caseCoverage?:RunCases
   runId: string; testType: TestType; status: keyof typeof statuses; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
-  performance?: { concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
+  fixedPrefixResult?: PrefixEvidence; rampResult?: RampResult; performance?: { mode?:string; ramp?:true; slaTtftMs?:number; slaTpotMs?:number; cardCount?:number; cardCountSource?:string; inputTokens?:number;outputTokens?:number;multiPrefixes?:number; concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
   metrics: {dataset: string; metric: string; value: number; unit?: string; source: string}[]; artifactDir?: string; error?: string
 }
 
-type PlanEntry = {id:string;title:string;reason:string}
-type PerformancePlan = {matched:PlanEntry[];unmatched:PlanEntry[]}
 // 性能指标按“吞吐在前、延迟在后”的固定顺序展示，未知指标保留原名追加，
 // 这样即便评测端新增指标也不会被静默丢弃。
 const performanceMetrics = [
@@ -47,24 +48,6 @@ const performanceLabels = new Map<string,string>(performanceMetrics.map(row=>[ro
 function metricText(value:number) {
   const rounded = Math.round(value*100)/100
   return Number.isFinite(rounded) ? String(rounded) : String(value)
-}
-function readPerformancePlan(raw:unknown): PerformancePlan | undefined {
-  // 后端在负载不合法时会显式返回 null；这与旧版后端不提供字段同样按“无预览”处理。
-  if (raw === undefined || raw === null) return undefined // Older hosts only support standalone runs.
-  const plan = raw as PerformancePlan
-  const ids = new Set<string>()
-  for (const rows of [plan?.matched,plan?.unmatched]) {
-    if (!Array.isArray(rows)) throw Error('性能映射预览格式无效，无法核对用例。')
-    for (const row of rows) {
-      if (!row || ![row.id,row.title,row.reason].every(v=>typeof v==='string' && v.trim()) || ids.has(row.id)) throw Error('性能映射预览条目无效，无法核对用例。')
-      ids.add(row.id)
-    }
-  }
-  return plan
-}
-function PerformanceMapping({plan}:{plan?:PerformancePlan}) {
-  if (!plan) return <p>后端未提供性能用例映射预览；只能按独立测量核对，不声明覆盖。</p>
-  return <div aria-label="性能用例映射"><strong>{plan.matched.length ? `拟验证 ${plan.matched.length} 条用例（待运行证据核验）` : '无匹配用例，预计新增覆盖 0 条'}</strong>{[...plan.matched.map(c=>({...c,label:'拟验证'})),...plan.unmatched.map(c=>({...c,label:'不匹配'}))].map(c=><p key={c.id}>{c.label}：{c.id} · {c.title} — {c.reason}</p>)}</div>
 }
 // 性能测试的实测指标单独成块：中文名称 + 原始键名 + 单位，读不到时说明原因，
 // 不把“还没跑完”“没有产物”“指标缺失”混成同一句话。
@@ -84,12 +67,13 @@ async function request(url: string, init: RequestInit) {
 }
 
 function Report({run,onVerify,verifying,model,machine}:{model:string;machine:string;run:Run;onVerify?:()=>void;verifying:boolean}) {
+  const fixed = run.performance?.mode==='fixed_prefix' ? run.performance : undefined
   return <article className="eval-report" id={evaluationAnchor(run.runId)}>
-    <header><strong>{run.testType === 'accuracy' ? (datasets[run.dataset as keyof typeof datasets] ?? run.dataset) : types[run.testType]} · {model}</strong><span>{statuses[run.status] ?? run.status}</span></header>
+    <header><strong>{run.testType === 'accuracy' ? (datasets[run.dataset as keyof typeof datasets] ?? run.dataset) : run.testType==='performance' ? fixed ? '定长前缀对照' : '真实数据集性能' : types[run.testType]} · {model}</strong><span>{statuses[run.status] ?? run.status}</span></header>
     {run.status === 'running' && run.phase && <p role="status">{phases[run.phase]}</p>}
     <dl className="detail-grid">
       {run.testType === 'accuracy' && run.metrics?.filter(m => (m.metric === 'accuracy' || m.metric === 'pass@1') && Number.isFinite(m.value) && (!m.unit || m.unit === '%')).map((m, i, items) => <div key={`accuracy-${i}`}><dt>{items.length > 1 ? `${m.dataset} · ` : ''}{m.metric === 'pass@1' ? 'pass@1' : '准确率'}</dt><dd><strong>{m.value.toFixed(2)}%</strong></dd></div>)}
-      {run.testType === 'performance' && <>
+      {run.testType === 'performance' && !fixed && <>
         <div><dt>数据集</dt><dd>{datasets[run.dataset as keyof typeof datasets] ?? run.dataset}</dd></div>
         {run.performance && <><div><dt>并发数</dt><dd>{run.performance.concurrency}</dd></div><div><dt>计划样本数</dt><dd>{run.performance.numPrompts}</dd></div></>}
         <div><dt>成功请求数</dt><dd>{run.performanceEvidence?.successful ?? '尚无实测数据'}</dd></div>
@@ -106,7 +90,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
     {run.testType !== 'stability' && <CaseResults value={run.caseCoverage}/>}
     {onVerify && <button type="button" className="secondary-button" disabled={verifying} onClick={onVerify}>{verifying?"正在复核…":"复核原产物并关联 ACC-AIME2024（不重跑）"}</button>}
     {run.error && <p className="eval-error">{run.error}</p>}
-    {run.testType === 'performance'
+    {fixed && fixed.inputTokens && fixed.outputTokens && fixed.multiPrefixes ? <PrefixReport load={{...fixed,inputTokens:fixed.inputTokens,outputTokens:fixed.outputTokens,multiPrefixes:fixed.multiPrefixes}} result={run.fixedPrefixResult} rampResult={run.rampResult}/> : run.testType === 'performance'
       ? <PerformanceMetrics metrics={run.metrics ?? []} status={run.status} evidence={run.performanceEvidence}/>
       : run.metrics?.length > 0 ? <dl className="test-metrics">{run.metrics.map((m,i) => <div key={i}><dt>{m.dataset ? `${m.dataset} · ` : ''}{m.metric}<small>{m.source}</small></dt><dd>{m.value} {m.unit}</dd></div>)}</dl> : <p>尚无实测指标。</p>}
     {run.artifactDir && <p>评测端产物目录：<code>{run.artifactDir}</code></p>}
@@ -120,10 +104,13 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
   const [configs, setConfigs] = useState<string[]>([])
   const [config, setConfig] = useState('')
   const [accuracyDataset, setAccuracyDataset] = useState('gsm8k')
+  const [selectedCase,setSelectedCase]=useState<{id:string;version:string;kind:string;threshold?:number;cards?:number;prefix?:PrefixDraft}>()
+  const [prefixMode,setPrefixMode]=useState(false)
   const [performanceDataset, setPerformanceDataset] = useState('gsm8k')
-  const [performance, setPerformance] = useState<{datasets:string[];maxConcurrency:number;maxSamples:Record<string,number>}>()
+  const [performance, setPerformance] = useState<{datasets:string[];maxConcurrency:number;maxSamples:Record<string,number>;fixedPrefix?:boolean;fixedPrefixRamp?:boolean}>()
   const [parallelism, setParallelism] = useState('1'), [samples, setSamples] = useState('1')
   const isPerformance = kind === 'performance'
+  const fixedMode = isPerformance && prefixMode && !!performance?.fixedPrefix
   const dataset = isPerformance ? performanceDataset : accuracyDataset
   const setDataset = isPerformance ? setPerformanceDataset : setAccuracyDataset
   const concurrency = Number(parallelism), numPrompts = Number(samples)
@@ -156,9 +143,13 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
   }
   const draftModel=config ? modelLabel(config) : undefined
   const draftMachine=location==='local' && localAvailable ? 'DSH Host 本地' : target ? machineLabel(target) : undefined
-  const draftContext:DraftContext={model:draftModel,machine:draftMachine,accuracyDataset,performanceDataset,concurrency,numPrompts}
-  useEffect(()=>{onContext?.(sessionId,{model:draftModel,machine:draftMachine,accuracyDataset,performanceDataset,concurrency,numPrompts})},[onContext,sessionId,draftModel,draftMachine,accuracyDataset,performanceDataset,concurrency,numPrompts])
   const [pendingCatalog,setPendingCatalog]=useState<Catalog>(), [catalog,setCatalog]=useState<Catalog>(), [coverage,setCoverage]=useState<Coverage>(), [plan,setPlan]=useState<CaseRow[]>([])
+  const prefixKey=JSON.stringify([sessionId,config,!!performance?.fixedPrefixRamp,location,location==='ssh'?target:''])
+  const [prefixSelection,setPrefixSelection]=useState<{key:string;load:PrefixDraft}>()
+  const fixedPrefix=prefixSelection?.key===prefixKey ? prefixSelection.load : selectedCase?.version===catalog?.version ? selectedCase?.prefix : undefined
+  const capturePrefix=useCallback((load:PrefixDraft)=>setPrefixSelection({key:prefixKey,load}),[prefixKey])
+  const draftContext=useMemo<DraftContext>(()=>({model:draftModel,machine:draftMachine,accuracyDataset,performanceDataset,concurrency,numPrompts,fixedPrefix}),[draftModel,draftMachine,accuracyDataset,performanceDataset,concurrency,numPrompts,fixedPrefix])
+  useEffect(()=>{onContext?.(sessionId,draftContext)},[onContext,sessionId,draftContext])
   const [performancePlan,setPerformancePlan]=useState<PerformancePlan>()
   const [planFor,setPlanFor]=useState(''), [reviewed,setReviewed]=useState('')
   const [openRun,setOpenRun]=useState(""), [verifying,setVerifying]=useState(""), [verifyMessage,setVerifyMessage]=useState("")
@@ -173,10 +164,11 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     }catch(e){setVerifyMessage(e instanceof Error?e.message:"无法复核原评测产物。")}
     finally{setVerifying("");setRefresh(i=>i+1)}
   }
-  const planKey = JSON.stringify([isPerformance ? 'performance' : 'accuracy',dataset,config,sessionId,...(isPerformance ? [parallelism,samples] : [])])
+  const explicit=selectedCase?.threshold!=null && selectedCase.kind===kind && accuracyDataset==='gsm8k' && selectedCase.version===catalog?.version ? {caseId:selectedCase.id,caseThreshold:selectedCase.threshold} : undefined
+  const planKey = JSON.stringify([explicit,isPerformance ? 'performance' : 'accuracy',dataset,config,sessionId,...(isPerformance ? [parallelism,samples] : [])])
   const reviewKey = JSON.stringify([planKey,location,location === 'ssh' ? machineLabel(target) : '',target,modelLabel(config),catalog?.version,isPerformance ? performancePlan : null])
-  const planText=isPerformance ? `性能负载：${datasets[dataset as keyof typeof datasets] ?? dataset} · 并发 ${parallelism || '—'} · 样本 ${samples || '—'}${dataset === 'textvqa' ? ` · 每次请求携带 1 张图片（图文输入），样本上限 ${maxSamples || '—'}` : ''}。` : plan.length ? `本次计划验证 ${plan.length} 条：${plan.map(c=>c.id + (c.dataset==='aime2024' && c.threshold===null ? '（全量 30 题，仅记录准确率）' : '')).join('、')}` : '独立评测：未匹配用例，不计入覆盖。'
-  const canStart = !!catalog && planFor===planKey && (isPerformance ? validPerformance : kind === 'accuracy' && enabledDatasets.includes(dataset)) && !running && !!sessionId && configs.includes(config) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
+  const planText=isPerformance ? `性能负载：${datasets[dataset as keyof typeof datasets] ?? dataset} · 并发 ${parallelism || '—'} · 样本 ${samples || '—'}${dataset === 'textvqa' ? ` · 每次请求携带 1 张图片（图文输入），样本上限 ${maxSamples || '—'}` : ''}。` : plan.length ? `本次计划验证 ${plan.length} 条：${plan.map(c=>c.id + (c.dataset==='aime2024' && c.threshold===null ? '（全量 30 题，仅记录准确率）' : c.threshold!=null?`（准确率 ≥ ${c.threshold}%）`:'')).join('、')}` : '独立评测：未匹配用例，不计入覆盖。'
+  const canStart = (!selectedCase||selectedCase.version===catalog?.version) && (!explicit || plan.some(c=>c.id===explicit.caseId&&c.threshold===explicit.caseThreshold)) && !!catalog && planFor===planKey && (isPerformance ? validPerformance : kind === 'accuracy' && enabledDatasets.includes(dataset)) && !running && !!sessionId && configs.includes(config) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
 
   useEffect(() => {
     if (!sessionId) return
@@ -184,7 +176,7 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     let timer: number
     async function load() {
       try {
-        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,dataset,modelConfig:config,...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
+        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,dataset,modelConfig:config,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
         if (!Array.isArray(data.runs) || !Array.isArray(data.modelConfigs) || !data.modelConfigs.every((c: unknown) => typeof c === 'string')) throw new Error('评测服务返回了不兼容的数据。')
         if (!controller.signal.aborted) {
           setPerformancePlan(isPerformance ? readPerformancePlan(data.performancePlan) : undefined)
@@ -218,8 +210,34 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     return () => { controller.abort(); clearTimeout(timer) }
   }, [sessionId, refresh, dataset, config, isPerformance, planKey, validPerformance])
 
+  function prefill(row:CaseRow,threshold?:number){
+    if(!catalog)return
+    const rule=row.performanceRule
+    let prefix:PrefixDraft|undefined
+    const message=(message:string)=>setSubmitError({kind:'overview',message})
+    if(row.kind==='accuracy'){
+      const ds=threshold!=null?'gsm8k':row.dataset
+      if(!ds||!enabledDatasets.includes(ds))return message('此精度数据集当前不可用。')
+      setAccuracyDataset(ds);changeKind('accuracy')
+    }else if(rule){
+      const selected=rule.modelConfig??config
+      if(selected&&!configs.includes(selected))return message('规则限定的模型配置当前不可用。')
+      if(rule.performanceMode==='fixed_prefix'){
+        if(!performance?.fixedPrefix||rule.ramp&&!performance?.fixedPrefixRamp)return message('当前评测端未接入所需定长模式。')
+        const {inputTokens,outputTokens,multiPrefixes,numPrompts,concurrency,ramp,slaTtftMs,slaTpotMs}=rule
+        prefix={inputTokens,outputTokens,multiPrefixes,numPrompts,concurrency,ramp,slaTtftMs,slaTpotMs}
+        setPrefixSelection({key:JSON.stringify([sessionId,selected,!!performance.fixedPrefixRamp,location,location==='ssh'?target:'']),load:prefix})
+        setPrefixMode(true)
+      }else{
+        if(!performance?.datasets.includes(rule.dataset))return message('当前评测端未接入该性能数据集。')
+        setPrefixMode(false);setPerformanceDataset(rule.dataset);setParallelism(String(rule.concurrency));setSamples(String(rule.numPrompts))
+      }
+      setConfig(selected);changeKind('performance')
+    }else return message('请先关联执行规则。')
+    setSelectedCase({id:row.id,kind:rule?'performance':'accuracy',version:catalog.version,threshold,prefix,cards:rule?.performanceMode?rule.cardCount:undefined})
+  }
   function changeKind(next: typeof kind) {
-    if (kind !== next) { dialog.current?.close(); setReviewed(''); setSubmitError(undefined); setKind(next) }
+    if (kind !== next) { setSelectedCase(undefined); dialog.current?.close(); setReviewed(''); setSubmitError(undefined); setKind(next) }
   }
 
   function review(event: FormEvent) {
@@ -230,7 +248,7 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     if (!canStart || pending.current || reviewed !== reviewKey || !catalog) return
     pending.current = true; setSaving(true); setSubmitError(undefined); dialog.current?.close()
     try {
-      const data = await request('./evaluations', {method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({sessionId, location, ...(location === 'ssh' ? {target} : {}), modelConfig:config, dataset, ...(isPerformance ? {testType:'performance',concurrency,numPrompts} : {}), catalogVersion:catalog.version, confirmed:true})})
+      const data = await request('./evaluations', {method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({sessionId, location, ...(location === 'ssh' ? {target} : {}), modelConfig:config, dataset, ...explicit, ...(isPerformance ? {testType:'performance',concurrency,numPrompts} : {}), catalogVersion:catalog.version, confirmed:true})})
       if (typeof data.run?.runId !== 'string') throw new Error('未收到有效运行 ID；请先刷新记录再决定是否重试。')
       setRuns(previous => [data.run, ...(previous ?? []).filter(run => run.runId !== data.run.runId)])
     } catch (error) { setSubmitError({kind,message:error instanceof Error ? error.message : '未能确认是否创建任务，请检查运行记录。'}) }
@@ -238,28 +256,30 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
   }
   return <main className="deployment-panel" aria-labelledby="testing-workbench-link"><div className="panel-scroll"><div className="panel-container eval-panel">
     <nav className="log-mode-switch" aria-label="测试工作台视图"><button type="button" aria-pressed={kind==='overview'} className={kind==='overview'?'primary-button':'secondary-button'} onClick={()=>changeKind('overview')}>POC 离线用例总览</button>{(Object.keys(types) as TestType[]).map(k => <button type="button" key={k} aria-pressed={kind === k} className={kind === k ? 'primary-button' : 'secondary-button'} onClick={() => changeKind(k)}>{types[k]}</button>)}</nav>
-    {kind==='overview' ? <>{sessionId ? <CaseCatalogPanel draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={config} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={id=>{const run=runs?.find(run=>run.runId===id);if(!run)return false;setOpenRun(id);setKind(run.testType??"accuracy");return true}}/> : <p className="slot-empty">请在 DSH 会话内打开 POC 离线用例总览。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新总览：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
-    {kind === 'stability' ? <StabilityOverview/> : !sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <form className="eval-form" onSubmit={review}>
-      <p>使用评测端已配置的模型服务和数据集发起真实请求，不部署或重启服务。</p>
+    {kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={config} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={id=>{const run=runs?.find(run=>run.runId===id);if(!run)return false;setOpenRun(id);setKind(run.testType??"accuracy");return true}}/></> : <p className="slot-empty">请在 DSH 会话内打开 POC 离线用例总览。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新总览：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
+    {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回总览重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回总览</button></div>}
+    {kind === 'stability' ? <StabilityOverview/> : !sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>{isPerformance && performance?.fixedPrefix && <PerformanceModePicker fixed={fixedMode} onChange={setPrefixMode}/>}<form className="eval-form" onSubmit={fixedMode ? e=>e.preventDefault() : review}>
+      <p>{fixedMode ? '先选择生成合成请求的评测机和目标模型，再配置三组对照负载。' : isPerformance ? '选择真实数据集、并发上限和样本数。题目保留自然长度，不指定共享前缀。' : '使用评测端已配置的模型服务和数据集发起真实请求，不部署或重启服务。'}</p>
       <div className="preparation-fields">
         <label>评测端<select value={location} onChange={e => setLocation(e.target.value as typeof location)}><option value="local" disabled={!localAvailable}>DSH Host 本地</option><option value="ssh">已登记 SSH 机器</option></select></label>
-        {location === 'ssh' && <label>评测机（运行 AISBench）<select required value={target} onChange={e => setTarget(e.target.value)}><option value="">请选择</option>{targets.map(t => <option key={t} value={t}>{machineLabel(t)}</option>)}</select></label>}
+        {location === 'ssh' && <label>评测机<select required value={target} onChange={e => setTarget(e.target.value)}><option value="">请选择</option>{targets.map(t => <option key={t} value={t}>{machineLabel(t)}</option>)}</select></label>}
         <label>待测模型服务{configs.length === 1 ? <output>{modelLabel(config)}</output> : <select required value={config} onChange={e => setConfig(e.target.value)}>{!configs.length && <option value="">无可用配置</option>}{configs.map(c => <option key={c} value={c}>{modelLabel(c)}</option>)}</select>}</label>
-        <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{isPerformance && !performance?.datasets.length && <option value="">暂无性能数据集</option>}{Object.entries(isPerformance ? performanceDatasets : accuracyDatasets).filter(([id])=>!isPerformance || performance?.datasets.includes(id)).map(([id,name]) => <option key={id} value={id} disabled={!isPerformance && !enabledDatasets.includes(id)}>{name}{id === 'livecodebench' && !enabledDatasets.includes(id) ? '（未配置离线评分）' : ''}</option>)}</select></label>
-        {isPerformance && <>
+        {!fixedMode && <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{isPerformance && !performance?.datasets.length && <option value="">暂无性能数据集</option>}{Object.entries(isPerformance ? performanceDatasets : accuracyDatasets).filter(([id])=>!isPerformance || performance?.datasets.includes(id)).map(([id,name]) => <option key={id} value={id} disabled={!isPerformance && !enabledDatasets.includes(id)}>{name}{id === 'livecodebench' && !enabledDatasets.includes(id) ? '（未配置离线评分）' : ''}</option>)}</select></label>}
+        {isPerformance && !fixedMode && <>
           <label>并发数<input type="number" required min={1} max={performance?.maxConcurrency} step={1} value={parallelism} onChange={e=>setParallelism(e.target.value)}/></label>
           <label>请求样本数<input type="number" required min={Math.max(1,concurrency)} max={maxSamples} step={1} value={samples} onChange={e=>setSamples(e.target.value)}/></label>
         </>}
       </div>
-      {isPerformance && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
-      {isPerformance && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
+      {isPerformance && !fixedMode && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
+      {isPerformance && !fixedMode && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
       {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '评测将使用当前会话登记的 SSH 连接和端口。'}</p>}
       {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}
-      <p>{planFor===planKey?planText:isPerformance?'正在读取性能计划…':'正在匹配用例…'}（仅预览，不消耗推理资源）</p>
+      {!fixedMode && <><p>{planFor===planKey?planText:isPerformance?'正在读取性能计划…':'正在匹配用例…'}（仅预览，不消耗推理资源）</p>
       {isPerformance && validPerformance && !loadError && planFor===planKey && <PerformanceMapping plan={performancePlan}/>}
       <button type="submit" className="primary-button" disabled={!canStart}>{saving ? '正在提交…' : running ? '本会话已有任务在执行' : '核对评测任务'}</button>
       {submitError?.kind === kind && <p role="alert" className="eval-error">提交未确认：{submitError.message}</p>}
-    </form>}</section>
+      </>}
+    </form>{fixedMode && <FixedPrefixForm allowRamp={performance?.fixedPrefixRamp===true} key={prefixKey} catalogVersion={catalog?.version} requestedCards={selectedCase?.cards} initialLoad={fixedPrefix} onLoadChange={capturePrefix} sessionId={sessionId} config={config} location={location} target={target} ready={(!selectedCase||selectedCase.version===catalog?.version) && !!runs && !loadError && !running && configs.includes(config) && (location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}</>}</section>
     {sessionId && <section className="surface"><header className="card-header"><div className="card-title"><ClipboardCheck size={18}/><h2>{types[kind]} · 本会话记录</h2></div><button className="secondary-button" onClick={() => setRefresh(i => i+1)}>刷新</button></header>
       {loadError && <p role="status" className="slot-empty eval-error">无法刷新：{loadError}{runs && '（保留上次读取的记录）'}</p>}
       {!visible?.length && !loadError && <p className="slot-empty">{runs ? '本会话尚无评测记录。' : '正在读取评测记录…'}</p>}
