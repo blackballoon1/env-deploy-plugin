@@ -1,0 +1,3 @@
+- insert:
+    - id: ascend-deploy
+      name: dsh-plugin-ascend-deploy

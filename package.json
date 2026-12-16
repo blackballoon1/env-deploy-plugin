@@ -46,7 +46,11 @@
     "build:internal": "tsc --noEmit && vite build --base ./ && npm run build:host",
     "build:host": "node scripts/build-host.mjs",
     "preview": "vite preview --host 127.0.0.1",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "build:deployment": "npm run build --workspace=dsh-plugin-ascend-deploy",
+    "build:testing": "npm run build --workspace=dsh-plugin-ascend-test",
+    "build:packages": "npm run build:deployment && npm run build:testing",
+    "test:split": "node --test --test-concurrency=1 scripts/package-split.test.mjs scripts/split-runtime.test.mjs dsh/shared/plugin-manifest.test.js"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",
@@ -64,5 +68,9 @@
     "saxes": "6.0.0",
     "ssh2": "^1.17.0",
     "yauzl": "3.4.0"
-  }
+  },
+  "workspaces": [
+    "packages/deployment",
+    "packages/testing"
+  ]
 }

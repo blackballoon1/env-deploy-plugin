@@ -1,0 +1,21 @@
+# POC 双插件原型：单装验证报告
+
+基线 `6573760`，分支 `refactor/plugin-split`。本报告记录 Windows、Node 26.13.1 下的开发验证，非发布签收。旧包保留 0.1.47。
+
+| 原型包 | 路由 | 文件数 | 本地 tgz SHA-256 |
+|---|---|---:|---|
+| dsh-plugin-ascend-deploy@0.1.0 | /ascend-deploy/ | 86 | `23F1711A35863B3C842D70C884FBEE7091D1D1EF820184780E5483206BC48460` |
+| dsh-plugin-ascend-test@0.1.0 | /model-testing/ | 46 | `452473D8F133DE23D6AD6CD49940652AE5E0937A1C9AC3A106EE1A2753E942E1` |
+
+## 已验证
+
+- 只导出 Git 暂存快照到空目录，执行 `npm ci --ignore-scripts`、`npm run build:packages`、`npx tsc -p tsconfig.split.json` 和 `npm run test:split`。拆分检查 9/9 通过。构建按真实入口解析 JS/CSS，检查模块图，不删除源码。
+- 分别 `npm pack --workspace=<包名>`，用 `npm install --prefix <不同空目录> --ignore-scripts <tgz>` 安装到仓库外。将 `SPLIT_INSTALL` 设置为安装目录、`SPLIT_KIND` 设为 `deploy` 或 `test`，执行 `node --test scripts/split-runtime.test.mjs`。部署 1/1，测试 2/2。Host 使用模拟上下文，已检查静态页面、图标、样式、工具、Skill、受信模型与基线读取。测试包不带部署任务、SFTP 和部署 Skill，部署包不带测试 Skill、worker 和基线。
+- 模拟 SSH 客户端握手，验证非默认端口、跨会话拒绝、非内置脚本拒绝、解除授权、重新登记及 SSH 预览零执行。凭据仅留内存，重启需重新登记，公开目标 ID 沿用旧算法。未读写现有 profile 的凭据或业务数据。
+- 原套件默认并发运行有失败；`node --experimental-strip-types --test --test-concurrency=1 test/*.test.js` 结果 337 通过、2 跳过、0 失败。未定位默认并发失败的唯一原因。
+
+## 上线前仍需验证
+
+当前环境未找到可直接调用的 dsh CLI，未在真实 DSH 隔离 profile 验证侧栏、草稿、双装顺序和热卸载。`DSH_ENABLED_PACKAGES` 仅在外部提供清单时能拦截旧包，不能视为宿主自动检测。未完成受控安装前不要与旧包混装。真实 SSH、Linux 本地评测、模型推理和部署任务未运行；未用存量数据副本完成迁移和回滚对账。
+
+试点前核对无在途任务，备份并验证原数据根，停用而不删除旧包；失败时停用新包、保留增量并恢复旧包，禁止用旧备份覆盖新记录。未创建标签或 Release。

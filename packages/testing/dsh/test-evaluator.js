@@ -1,0 +1,56 @@
+import {randomUUID} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
+import {validateSshCredential, validateSshEndpoint, validateTarget} from './domain/ssh-target.js'
+import {createSsh2Backend} from './infrastructure/ssh/ssh2-backend.js'
+import {workbenchTargetId} from './infrastructure/ssh/ssh-workbench-store.js'
+
+const workers = {aisbench:new URL('./evaluation-worker.py',import.meta.url), fixed:new URL('./fixed-prefix-worker.py',import.meta.url)}
+
+// The public ID matches historical runs. Each authentication gets its own pool
+// generation. Neither credentials nor session grants survive a Host restart.
+export function createTestEvaluator({createClient} = {}) {
+  const ssh = createSsh2Backend({createClient, quota:{maxChannels:4,maxLogChannels:1,maxQueued:8,maxLogQueued:2}})
+  const sessions = new Map(), pending = new Set()
+  let disposed = false
+  const targets = {get(sessionId) {
+    return Array.from(sessions.get(sessionId)?.values() ?? [], ({record}) => ({...record}))
+  }}
+
+  async function register(request, sessionId, {signal} = {}) {
+    if (disposed || typeof sessionId !== 'string' || !sessionId) throw Error('需要有效的当前会话。')
+    const endpoint = validateSshEndpoint({...request,port:request.port ?? 22})
+    const credential = validateSshCredential(request)
+    const target = workbenchTargetId(endpoint), key = JSON.stringify([sessionId,target])
+    if (pending.has(key) || sessions.get(sessionId)?.has(target)) throw Error('当前会话正在登记或已绑定该评测机。')
+    const connection = {hostname:endpoint.hostname,port:endpoint.port,user:endpoint.username,connectionId:randomUUID(),readCredential:()=>credential}
+    pending.add(key)
+    try {
+      return await ssh.enroll(connection,credential,{signal,commit() {
+        if (disposed) throw Error('测试插件已停用。')
+        const rows = sessions.get(sessionId) ?? new Map()
+        const record = {target,...endpoint}
+        rows.set(target,{record,connection})
+        sessions.set(sessionId,rows)
+        return {record:{...record,status:'ready'},connection}
+      }})
+    } finally { pending.delete(key) }
+  }
+
+  function remove(sessionId,target) {
+    const rows = sessions.get(sessionId), binding = rows?.get(target)
+    if (!binding) throw Error('评测机不属于当前会话。')
+    rows.delete(target)
+    if (!rows.size) sessions.delete(sessionId)
+    ssh.revoke(binding.connection)
+  }
+
+  async function run(target,script,payload,{sessionId,port,signal,kind,interpreter='python3'} = {}) {
+    const binding = sessions.get(sessionId)?.get(validateTarget(target))
+    if (!binding || binding.record.port !== port) throw Error('当前会话未授权该评测机或端口。')
+    const python = kind==='fixed' && process.env.DSH_AISBENCH_FIXED_PYTHON || 'python3'
+    if (interpreter!==python || !Object.hasOwn(workers,kind) || script!==await readFile(workers[kind],'utf8')) throw Error('仅允许内置评测 worker 和受信解释器。')
+    if (sessions.get(sessionId)?.get(target)!==binding) throw Error('评测机授权已变更。')
+    return ssh.runWorker(binding.connection,{script,payload,interpreter},{signal})
+  }
+  return {targets,register,remove,run,dispose(){disposed=true; sessions.clear(); ssh.dispose()}}
+}

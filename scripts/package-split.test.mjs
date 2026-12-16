@@ -1,0 +1,15 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFile,access} from 'node:fs/promises'
+import {pluginDefinitions,assertSplitPluginCompatibility} from '../dsh/shared/plugin-manifest.js'
+const read=p=>readFile(new URL(p,import.meta.url),'utf8')
+test('split identities/routes are unique and old monolith is mutually exclusive',()=>{for(const key of ['packageName','patchId','route','loaderId','localeNamespace'])assert.equal(new Set(Object.values(pluginDefinitions).map(x=>x[key])).size,3,key);assert.throws(()=>assertSplitPluginCompatibility('testing',{enabledPackages:['dsh-plugin-poctest']}),/停用旧插件/);assert.equal(assertSplitPluginCompatibility('legacy',{enabledPackages:['dsh-plugin-poctest']}),true)})
+test('deployment and testing host/client sources have disjoint capabilities',async()=>{const files=['../packages/deployment/dsh/host.js','../packages/testing/dsh/host.js','../packages/deployment/dsh/client.js','../packages/testing/dsh/client.js'],[a,b,c,d]=await Promise.all(files.map(read));assert.doesNotMatch(a,/evaluationBindings|createEvaluationService|run_ascend_evaluation|vllm-ascend-test-execution/);assert.doesNotMatch(b,/registerSshExecTool|registerSshScpTool|registerSingleNodeDeployTool|registerDeploymentTaskTool|modelDeploymentSsh/);assert.doesNotMatch(c,/TestingPanel|model-testing/);assert.doesNotMatch(d,/DeploymentPanel|model-deployment\/\?/);assert.match(b,/registerTestMachineTool/);assert.match(b,/readBoundedJson/);assert.match(b,/model-deployment-evaluations/)})
+test('test transport excludes deployment credentials and file transfer',async()=>{
+ const manifest=JSON.parse(await read('../packages/testing/dist/build-manifest.json'))
+ for(const file of manifest.hostModules)assert.doesNotMatch(file,/ssh2-sftp|ssh-service|test-credentials|deployment-task/)
+ const {createSsh2Backend}=await import('../packages/testing/dsh/infrastructure/ssh/ssh2-backend.js')
+ const backend=createSsh2Backend()
+ try{assert.deepEqual(Object.keys(backend).sort(),['dispose','enroll','revoke','runWorker','stats'])}finally{backend.dispose()}
+})
+test('per-package manifests point at unique route, Cordis patch, and output directory',async()=>{for(const kind of ['deployment','testing']){const pkg=JSON.parse(await read(`../packages/${kind}/package.json`)),patch=await read(`../packages/${kind}/cordis.patch.yml`),manifest=JSON.parse(await read(`../packages/${kind}/dist/build-manifest.json`));assert.equal(pkg.name,manifest.name);assert.equal(pkg.main,'./dsh/host.js');assert.equal(pkg.dsh.bundle.patch,'./cordis.patch.yml');assert.ok(patch.includes(pkg.name));assert.equal(manifest.route,pluginDefinitions[kind].route);for(const f of manifest.assets)await access(new URL(`../packages/${kind}/dist/${f}`,import.meta.url));const js=await read(`../packages/${kind}/dist/assets/index.js`);assert.match(js,/createElement|jsx/);if(kind==='testing')assert.match(js,/CaseCatalogPanel/);if(kind==='deployment')assert.doesNotMatch(js,/CaseCatalogPanel|TestingPanel/);await access(new URL(`../packages/${kind}/dist/host/plugin-host.js`,import.meta.url))}})

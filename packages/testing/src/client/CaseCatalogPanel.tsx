@@ -1,0 +1,79 @@
+import {CaseList,moduleName,type CaseMemory} from './CaseList'
+import {DraftLaunch} from './DraftLaunch'
+import {contextDraft,type DraftContext} from './dialogue-templates'
+import {useEffect,useState,useRef} from 'react'
+import {CaseOverview,Definition} from './CaseOverview'
+import {CapabilityConnections,CapabilityLibrary,type Section,type TestCapability,type Recommendation} from './CapabilityConnections'
+import type {CaseStatus,Totals,PerformanceRule,Prefill} from './case-types'
+import {ClipboardList,Download,FileUp} from 'lucide-react'
+export type Kind='accuracy'|'performance'|'stability'|'reliability'|'other'
+export interface CaseRow {schema?:'poc-v1'|'poc-v2'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;preconditions?:string;expectedResult?:string;executedAt?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:PerformanceRule}
+export interface Catalog {name:string;version:string;source:string;cases:CaseRow[];capabilities?:TestCapability[];recommendations?:Recommendation[]}
+type CaseEvidence={id:string;at?:string;runId?:string;status:string;score?:number;samples?:{expected:number;valid:number;correct:number};metrics?:{metric:string;value:number;unit:string}[]}
+export interface Coverage extends Totals {modelConfig:string;catalogVersion?:string;coveredIds:string[];byModule?:(Totals&{module:string})[];caseResults?:CaseEvidence[];rows?:CaseStatus[]}
+export interface RunCases {catalogVersion:string;name:string;planned:number;covered:number;cases:(CaseRow&{status:string;reason:string;score?:number;metrics?:{metric:string;value:number;unit:string}[]})[]}
+const states:Record<string,string>={planned:'等待证据',passed:'达标',failed:'未达标',measured:'已覆盖（仅测量）',unverified:'待核验'}
+export const evaluationAnchor=(id:string)=>`evaluation-${id}`
+export const shortVersion=(version:string)=>version.replace(/([a-f0-9]{10})[a-f0-9]{54}$/,'$1')
+export function CaseResults({value}:{value?:RunCases}){if(!value)return <p>此运行未绑定用例清单，不计入覆盖。</p>;return <details><summary>运行证据 · {value.name} · {shortVersion(value.catalogVersion)} · 计划 {value.planned} 条，已覆盖 {value.covered} 条</summary>{value.cases.length?<ul>{value.cases.map(c=><li key={c.id}><b>{c.id} · {states[c.status]??c.status}</b> — {c.title}。{c.reason}{typeof c.score==='number'&&` 实测 ${c.score.toFixed(2)}%。`}{c.metrics?.map(m=><small key={m.metric}> · {m.metric}：{m.value} {m.unit}</small>)}</li>)}</ul>:<p>独立评测，没有匹配用例。</p>}</details>}
+interface Props {memory?:CaseMemory;returnId?:string;onPrefill:Prefill;draftContext?:DraftContext;modelLabel:(key:string)=>string;sessionId:string;catalog?:Catalog;pendingCatalog?:Catalog;coverage?:Coverage;configs:string[];config:string;setConfig:(v:string)=>void;onChange:()=>void;onOpenRun?:(id:string)=>boolean}
+export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatalog,coverage,configs,config,draftContext,modelLabel,setConfig,onChange,onOpenRun,onPrefill}:Props){
+ const [changedCase,setChangedCase]=useState(returnId??''),previewRef=useRef<HTMLDivElement>(null),[section,setSection]=useState<Section>('cases')
+ const [draft,setDraft]=useState<Catalog>(),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[reset,setReset]=useState(false)
+ const local=useRef<CaseMemory>(new Map())
+ const scope=JSON.stringify([sessionId,catalog?.version,config])
+ const [review,setReview]=useState(false)
+ const current=coverage?.modelConfig===(config||'__project__')&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
+ useEffect(()=>{setDraft(pendingCatalog??undefined);if(!pendingCatalog)setReview(false);setReset(false)},[pendingCatalog?.version,catalog?.version])
+ async function call(url:string,init:RequestInit){const r=await fetch(url,init),text=await r.text();let data:any;try{data=JSON.parse(text)}catch{const type=r.headers.get('content-type')||'未声明';throw Error(`清单接口未返回有效 JSON（HTTP ${r.status}，Content-Type: ${type}）。若有同源提示，请从当前登录的 DSH 工作台上传；检查反向代理是否传递了浏览器 Origin 和 Forwarded Host。`)}if(!r.ok)throw Error(data?.error||`清单操作失败（HTTP ${r.status}）`);return data}
+ async function preview(file:File){setMsg('');setChangedCase('');setReview(false);setReset(false);setBusy(true);try{if(!file.name.toLowerCase().endsWith('.xlsx')||file.size>10*1024*1024)throw Error('请选择不超过 10 MiB 的 .xlsx 文件。');setDraft(await call(`./evaluations?${new URLSearchParams({action:'preview',sessionId,filename:file.name})}`,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file}));setReview(true);setMsg('已解析用例预览；尚未替换当前启用基线。请核对原文。')}catch(e){setMsg(e instanceof Error?e.message:'无法读取清单预览，请检查网络响应。')}finally{setBusy(false)}}
+ async function activate(version:string){setBusy(true);try{const c=await call('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,action:'activate',catalogVersion:version,confirmed:true})});setDraft(undefined);setReview(false);setReset(false);setChangedCase('');setSection('cases');setMsg(`已启用 ${c.name}；后续测试会以此基线关联证据。`);onChange()}catch(e){setMsg((e as Error).message)}finally{setBusy(false)}}
+ function openCase(id:string){
+   setSection('cases');setChangedCase(id)
+ }
+ const counts=catalog?{total:catalog.cases.length,modules:new Set(catalog.cases.map(moduleName)).size}:undefined
+ const sections:Section[]=['cases','links','library']
+ return <section className="surface poc-manager">
+  {catalog&&<header className="poc-baseline-bar">
+    <div className="poc-baseline-heading">
+      <span className="poc-baseline-icon"><ClipboardList size={21} aria-hidden="true"/></span>
+      <div>
+        <div className="baseline-kicker">当前清单 <span>{catalog.source==='builtin'?'内置示例':'已启用'}</span></div>
+        <h2>{catalog.name}</h2>
+      </div>
+    </div>
+    <div className="poc-baseline-actions">
+      <label className="primary-button poc-upload-button" aria-disabled={busy}><FileUp size={15}/>导入清单
+        <input type="file" aria-label="导入清单" accept=".xlsx" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void preview(file)}}/>
+      </label>
+      <a href={`./evaluations?${new URLSearchParams({view:'template',sessionId})}`} download><Download size={14}/>下载模板</a>
+    </div>
+    <div className="baseline-meta">
+      <span><b>{counts?.total}</b> 条用例　<b>{counts?.modules}</b> 个模块</span>
+      <details className="poc-manage"><summary>清单详情</summary><div>
+        <span>版本：{shortVersion(catalog.version)}</span>
+        <span>支持 10 MiB 以内的 XLSX，导入后需确认才生效。</span>
+        {!review&&catalog.source!=='builtin'&&<div>{reset?<><p>将切换到内置示例，历史记录保留。</p><button className="secondary-button" disabled={busy} onClick={()=>void activate('builtin')}>确认恢复内置基线</button> <button onClick={()=>setReset(false)}>取消</button></>:<button className="text-button" disabled={busy} onClick={()=>setReset(true)}>恢复内置示例</button>}</div>}
+      </div></details>
+    </div>
+  </header>}
+  <div className="eval-form poc-manager-body">
+ {msg&&<p role="status" className="poc-manager-message">{msg}</p>}
+ {draft&&!review&&<button className="secondary-button" onClick={()=>{setMsg('');setReview(true)}}>查看待启用清单 · {draft.name}（{draft.cases.length} 条）</button>}
+ {draft&&review&&<section ref={previewRef} className="poc-draft-panel"><header><div><strong>待启用：{draft.name}</strong><small>{shortVersion(draft.version)} · {draft.cases.length} 条</small></div><span>尚未启用</span></header><p>确认将替换整份清单，不只替换筛选出的用例。历史记录保留。</p><div className="poc-draft-actions"><button disabled={busy} className="primary-button" onClick={()=>void activate(draft.version)}>确认启用此清单</button><button className="secondary-button" disabled={busy} onClick={()=>{setReview(false);setMsg('已收起预览；当前基线未改变。')}}>收起预览</button></div><PendingRows key={draft.version} draft={draft} focus={changedCase}/></section>}
+ <div className="case-active" hidden={!!draft&&review}>
+ {catalog?<>
+ <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
+ {section==='cases'&&<div className="poc-model-selector"><label>统计范围
+   <select aria-label="统计范围" value={config} onChange={e=>{setChangedCase('');setConfig(e.target.value)}}>
+     <option value="">项目级 · 未指定模型</option>
+     {configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}
+   </select>
+ </label></div>}
+ {section==='cases'?<CaseOverview memory={memory??local.current} scope={scope} focus={changedCase} key={scope} catalog={catalog} coverage={current} configs={configs} sessionId={sessionId} onOpenRun={onOpenRun} onChange={onChange} onPrefill={onPrefill} modelLabel={modelLabel} draftContext={draftContext} onDraft={(value,id)=>{setChangedCase(id);setDraft(value);setReview(true);setMsg('已生成规则预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:section==='links'?<CapabilityConnections catalog={catalog} sessionId={sessionId} focus={changedCase} draftContext={draftContext} onCase={openCase} onDraft={(value,ids)=>{setChangedCase(ids[0]??'');setDraft(value);setReview(true);setMsg('已生成精度关联预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:<CapabilityLibrary catalog={catalog} onCase={openCase}/>}</>:<p>正在读取当前项目的 POC 基线…</p>}
+ <details><summary>用对话辅助分析</summary><DraftLaunch sessionId={sessionId} choices={(['cases','association'] as const).map(kind=>({title:kind==='cases'?'整理用例要求':'分析能力关联',text:contextDraft(kind,draftContext??{})}))}/></details>
+ </div></div></section>
+}
+function PendingRows({draft,focus}:{draft:Catalog;focus:string}){
+ return <CaseList cases={draft.cases} focus={focus} preview>{c=><div className="poc-row-detail case-form-fields"><Definition row={c} preview source={draft.source}/></div>}</CaseList>
+}

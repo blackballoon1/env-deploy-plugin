@@ -1,0 +1,44 @@
+import {readFile,readdir} from 'node:fs/promises'
+import {homedir} from 'node:os'
+import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
+import {createEvaluationService} from './evaluation.js'
+import {createCaseRecords} from './case-management.js'
+import {evaluationBindings} from './evaluation-api.js'
+import {evaluationProjects} from './evaluation-project.js'
+import {createCaseCatalog,templateWorkbookPath} from './case-catalog.js'
+import {ownerResource} from './infrastructure/http/workbench-access.js'
+import {createTestEvaluator} from './test-evaluator.js'
+import {registerTestMachineTool} from './tools/test-machine.js'
+import {assertSplitPluginCompatibility,pluginDefinitions} from './shared/plugin-manifest.js'
+const definition=pluginDefinitions.testing,route=definition.route,dist=new URL('../dist/',import.meta.url),home=process.env.DSH_HOME||join(homedir(),'.dsh'),profileDir=process.env.DSH_PROFILE_DIR||home
+const contentTypes=new Map([['css','text/css; charset=utf-8'],['js','text/javascript; charset=utf-8']])
+const headers={'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",'referrer-policy':'no-referrer','x-content-type-options':'nosniff'}
+export const name=definition.patchId
+export const inject=['webServer','connection','skills','tools','sessions','workingDirectory','attachments','sessionQuery']
+export async function apply(ctx){
+ assertSplitPluginCompatibility(definition,{enabledPackages:process.env.DSH_ENABLED_PACKAGES?.split(',').filter(Boolean)??[]})
+ const assets=new Map(),entryFiles=[['index.html','text/html; charset=utf-8'],['favicon.png','image/png']]
+ try{for(const file of await readdir(new URL('assets/',dist),{withFileTypes:true})){const type=contentTypes.get(file.name.split('.').pop());if(file.isFile()&&type)entryFiles.push([`assets/${file.name}`,type])}await Promise.all(entryFiles.map(async([file,type])=>assets.set(file==='index.html'?`${route}/`:`${route}/${file}`,{type,body:await readFile(new URL(file,dist))})))}catch(cause){throw new Error('POC 测试前端产物加载失败。请先构建测试插件。',{cause})}
+ const build=(entryFiles.find(([file])=>file.startsWith('assets/')&&file.endsWith('.js'))?.[0]??'dev').replace(/^assets\//,'').replace(/\.js$/,'').replace(/[^\w-]/g,'')||'dev'
+ ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/version`,auth:'anonymous',resource:()=>Response.json({build},{headers:{'cache-control':'no-store'}})}))
+ for(const skillName of definition.skillNames){const dir=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',dir),text=await readFile(file,'utf8'),[,meta,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:meta.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(dir)},source:'runtime'}))}
+ const evaluator=createTestEvaluator({profileDir}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
+ const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run})
+ const evaluation=evaluationBindings(service,targets,{records,catalogs,projects,templatePath:templateWorkbookPath,evaluator})
+ ctx.effect(()=>()=>service.dispose());ctx.effect(()=>()=>evaluator.dispose());ctx.effect(()=>registerTestMachineTool(ctx,evaluator));ctx.effect(()=>evaluation.tool(ctx))
+ const bodyLimit=128*1024
+ async function readBoundedJson(request){const len=Number(request.headers.get('content-length')??0);if(Number.isFinite(len)&&len>bodyLimit)throw Error('评测机登记请求体过大。');const reader=request.body?.getReader();if(!reader)throw Error('请求体为空。');const chunks=[];let total=0;try{while(true){const{done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>bodyLimit){await reader.cancel();throw Error('评测机登记请求体过大。')}chunks.push(value)}}finally{reader.releaseLock?.()}const bytes=new Uint8Array(total);let off=0;for(const c of chunks){bytes.set(c,off);off+=c.byteLength}return JSON.parse(new TextDecoder().decode(bytes))}
+ const owner=async sessionId=>{if(typeof sessionId!=='string'||sessionId.length<1||sessionId.length>160)throw Error('需要当前 DSH 会话标识。');const session=ctx.sessions.get(sessionId);if(!session||session.id!==sessionId)throw Error('当前会话无权访问评测机。');return session}
+ const safe=fn=>async(request,peer)=>{const admission=peer?{peer}:ctx.connection.admit(request);if(admission.peer?.principal.kind!=='owner')return Response.json({error:'当前请求无权访问测试工作台。'},{status:admission.rejection??403});try{return await fn(request,admission.peer)}catch(error){return Response.json({error:'评测机操作失败，请核对会话、地址及认证信息。'},{status:400,headers:{'cache-control':'no-store'}})}}
+ ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/evaluations`,auth:'required',resource:ownerResource(ctx.connection,evaluation.resource)}))
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/test-machines`,auth:'required',resource:safe(async(request,peer)=>{
+    const url=new URL(request.url),sessionId=url.searchParams.get('sessionId'),session=await owner(sessionId);if(peer?.session?.id&&peer.session.id!==session.id)return Response.json({error:'请求会话与当前登录会话不匹配。'},{status:403})
+    if(request.method==='GET')return Response.json({machines:targets.get(session.id)},{headers:{'cache-control':'no-store'}})
+    if(request.method!=='POST'||request.headers.get('origin')!==url.origin||!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'需要同源评测机登记。'},{status:403})
+    const input=await readBoundedJson(request);if(input.sessionId!==session.id)return Response.json({error:'请求会话与当前会话不匹配。'},{status:403})
+    if(input.action==='remove'){evaluator.remove(session.id,input.target);return Response.json({removed:true},{headers:{'cache-control':'no-store'}})}
+    const{sessionId:_sid,action:_action,...data}=input;return Response.json({machine:await evaluator.register(data,session.id,{signal:request.signal})},{status:201,headers:{'cache-control':'no-store'}})
+  })}))
+ ctx.effect(()=>ctx.webServer.register({kind:'prefix',path:route,auth:'anonymous',async resource(request){if(request.method!=='GET'&&request.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,allow:'GET, HEAD'}});const url=new URL(request.url);if(url.pathname===route)return new Response(null,{status:308,headers:{...headers,location:`${route}/${url.search}`}});const asset=assets.get(url.pathname);if(!asset)return new Response(null,{status:404,headers});return new Response(request.method==='HEAD'?null:asset.body,{headers:{...headers,'content-type':asset.type,'content-length':String(asset.body.length)}})} }))
+}

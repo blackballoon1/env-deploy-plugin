@@ -1,0 +1,89 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtemp,readFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {EventEmitter} from 'node:events'
+
+const profile=await mkdtemp(join(tmpdir(),'split-host-'))
+Object.assign(process.env,{DSH_HOME:profile,DSH_PROFILE_DIR:profile,DSH_DEPLOY_SSH_CONFIG_DIR:profile,DSH_DEPLOY_SSH_TRUST:'{}',DSH_DEPLOY_SERVICE_URL:'http://127.0.0.1:1',DSH_AISBENCH_MODEL_CONFIGS:'verified_chat',DSH_ENABLED_PACKAGES:''})
+const base=process.env.SPLIT_INSTALL ? pathToFileURL(join(process.env.SPLIT_INSTALL,'node_modules','dsh-plugin-ascend-'+process.env.SPLIT_KIND,'dsh','host.js')) : null
+const entry=k=>base??new URL(`../packages/${k}/dsh/host.js`,import.meta.url)
+const session={id:'example-session',header:{cwd:profile}}, agent={session}
+const peer={principal:{kind:'owner'}}
+for(const kind of ['testing','deployment']) {
+  if(base && (kind==='testing'?'test':'deploy')!==process.env.SPLIT_KIND)continue
+  test(`${kind}: register Host, exercise routes and dispose`,async t=>{
+    const host=await import(entry(kind)), off=[]
+    const registry=()=>{const map=new Map();return {map,register(item){const key=item.name??item.path;assert.ok(!map.has(key),key);map.set(key,item);return ()=>map.delete(key)}}}
+    const tools=registry(),skills=registry(),webServer=registry()
+    const ctx={tools,skills,webServer,provide(){},effect(fn){off.push(fn())},sessions:new Map([[session.id,session]])}
+    t.after(async()=>{for(const fn of off.reverse())if(typeof fn==='function')await fn()})
+    process.env.DSH_ENABLED_PACKAGES='dsh-plugin-poctest'
+    await assert.rejects(host.apply(ctx),/停用旧插件/)
+    assert.equal(off.length,0)
+    process.env.DSH_ENABLED_PACKAGES=''
+    await host.apply(ctx)
+    const route=kind==='testing'?'/model-testing':'/ascend-deploy'
+    const request=(path,init)=>new Request('http://localhost'+route+path,init)
+    for(const file of ['/','/favicon.png','/assets/index.js','/assets/index.css'])assert.equal((await webServer.map.get(route).resource(request(file))).status,200)
+    if(kind==='deployment'){
+      assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'));assert.equal(skills.map.size,2);return
+    }
+    assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','remove_poc_test_evaluator','run_ascend_evaluation'])
+    const api=webServer.map.get(route+'/evaluations').resource, machines=webServer.map.get(route+'/test-machines').resource
+    const query='?sessionId='+session.id
+    assert.equal((await machines(request(query),{principal:{kind:'guest'}})).status,403)
+    assert.deepEqual(await (await machines(request(query),peer)).json(),{machines:[]})
+    assert.equal((await machines(request(query,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({sessionId:'other'})}),peer)).status,403)
+    const data=await (await api(request(query),peer)).json()
+    assert.ok(data.catalog?.cases?.length,JSON.stringify(data.error))
+    const evaluate=args=>tools.map.get('run_ascend_evaluation').execute(args,{agent})
+    const options=await evaluate({action:'options'})
+    assert.deepEqual(options.modelConfigs,['verified_chat'])
+    const plan={action:'plan',dataset:'gsm8k',modelConfig:'verified_chat'}
+    assert.equal((await evaluate(plan)).executes,false)
+    await assert.rejects(evaluate({...plan,modelConfig:'unknown'}))
+    await assert.rejects(evaluate({...plan,location:'ssh',target:'unknown'}))
+    assert.equal((await evaluate({action:'status'})).status,'not-found')
+  })
+}
+if(!base||process.env.SPLIT_KIND==='test')test('fake SSH: session isolation, fixed worker, revoke and rebind',async t=>{
+  const {createTestEvaluator}=await import(new URL('./test-evaluator.js',entry('testing')))
+  let execs=0
+  class Client extends EventEmitter {
+    connect(options){assert.equal(options.port,2222);queueMicrotask(()=>this.emit('ready'))}
+    exec(){execs++;throw Error('unexpected traffic')}
+    destroy(){this.emit('close')}
+  }
+  const evaluator=createTestEvaluator({profileDir:profile,createClient:async()=>new Client()})
+  t.after(()=>evaluator.dispose())
+  const input={hostname:'example.invalid',port:2222,username:'tester',password:'dummy'}
+  const {target}=await evaluator.register(input,'A')
+  assert.match(target,/^ssh-[a-f0-9]{32}$/)
+  assert.deepEqual(evaluator.targets.get('B'),[])
+  assert.ok(!JSON.stringify(evaluator.targets.get('A')).includes('dummy'))
+  const script=await readFile(new URL('./evaluation-worker.py',entry('testing')),'utf8')
+  const opts={sessionId:'A',kind:'aisbench',port:2222}
+  await assert.rejects(evaluator.run(target,script,{}, {...opts,sessionId:'B'}))
+  await assert.rejects(evaluator.run(target,script,{}, {...opts,port:22}))
+  await assert.rejects(evaluator.run(target,'other',{},opts))
+  await evaluator.register(input,'B');evaluator.remove('A',target)
+  assert.equal(evaluator.targets.get('B').length,1)
+  await assert.rejects(evaluator.run(target,script,{},opts))
+  assert.equal((await evaluator.register(input,'A')).target,target)
+  const {createEvaluationService}=await import(new URL('./evaluation.js',entry('testing')))
+  const {evaluationBindings}=await import(new URL('./evaluation-api.js',entry('testing')))
+  const {createCaseCatalog}=await import(new URL('./case-catalog.js',entry('testing')))
+  const service=createEvaluationService({rootDir:profile,sshStream:evaluator.run})
+  t.after(()=>service.dispose())
+  const bindings=evaluationBindings(service,evaluator.targets,{catalogs:createCaseCatalog(profile),projects:{resolve:async()=>({key:'example',directory:profile})}})
+  let tool
+  bindings.tool({tools:{register(item){tool=item}}})
+  const preview=()=>tool.execute({action:'plan',location:'ssh',target,dataset:'gsm8k',modelConfig:'verified_chat'},{agent:{session:{id:'A'}}})
+  assert.equal((await preview()).executes,false)
+  evaluator.remove('A',target)
+  await assert.rejects(preview())
+  assert.equal(execs,0)
+})

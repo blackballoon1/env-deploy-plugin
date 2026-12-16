@@ -1,0 +1,43 @@
+{
+  "name": "dsh-plugin-ascend-deploy",
+  "version": "0.1.0",
+  "description": "独立的 vLLM Ascend 模型部署工作台",
+  "type": "module",
+  "main": "./dsh/host.js",
+  "exports": {
+    ".": "./dsh/host.js",
+    "./client": "./dsh/client.js"
+  },
+  "files": [
+    "README.md",
+    "cordis.patch.yml",
+    "dsh",
+    "dist",
+    "locale",
+    "skills/vllm-ascend-deployment",
+    "skills/vllm-ascend-log-diagnosis"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "dependencies": {
+    "ssh2": "^1.17.0",
+    "cheerio": "^1.2.0"
+  },
+  "scripts": {
+    "build": "node ../../scripts/build-plugin.mjs deployment",
+    "prepack": "npm run build"
+  }
+}

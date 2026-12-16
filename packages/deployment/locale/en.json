@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "POC Testing",
+    "description": "Inspect deployment topology, scripts, NPU metrics, and logs with packaged demo scenarios."
+  }
+}

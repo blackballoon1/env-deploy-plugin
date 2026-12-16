@@ -1,0 +1,3 @@
+- insert:
+    - id: ascend-test
+      name: dsh-plugin-ascend-test
