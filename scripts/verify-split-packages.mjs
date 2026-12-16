@@ -5,6 +5,12 @@ import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import assert from 'node:assert/strict'
 import {pluginDefinitions} from '../dsh/shared/plugin-manifest.js'
+import {createCaseCatalog} from '../dsh/case-catalog.js'
+import {createCaseRecords,managedCoverage} from '../dsh/case-management.js'
+import {evaluationProjects} from '../dsh/evaluation-project.js'
+import {createEvaluationService} from '../dsh/evaluation.js'
+import {evaluationBindings} from '../dsh/evaluation-api.js'
+import {openTaskStore} from '../dsh/infrastructure/storage/task-store.js'
 
 const root=resolve(import.meta.dirname,'..')
 const scratch=await mkdtemp(join(tmpdir(),'ascend-pack-'))
@@ -43,6 +49,8 @@ for(const [kind,key] of [['deploy','deployment'],['test','testing']]) {
   hashes.push(`${createHash('sha256').update(await readFile(archive)).digest('hex')}  ${file}`)
   archives.push(archive)
 }
-await install('both',archives)
+const paired=await install('both',archives)
+
 await writeFile(join(out,'SHA256SUMS'),hashes.join('\n')+'\n')
+if(process.env.SPLIT_COMPAT==='1'){const {execFileSync}=await import('node:child_process');execFileSync(process.execPath,[join(root,'scripts/compat-fixture.mjs')],{stdio:'inherit',env:{...process.env,SPLIT_REPO:root,SPLIT_WORKSPACE:paired,SPLIT_INSTALL:[join(paired,'node_modules/dsh-plugin-ascend-test'),join(paired,'node_modules/dsh-plugin-ascend-deploy')].join(';')}})}
 console.log('Verified packages:',out, ...hashes)
