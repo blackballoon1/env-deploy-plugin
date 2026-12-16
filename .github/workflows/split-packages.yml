@@ -1,0 +1,43 @@
+name: Verify independent Ascend packages
+
+on:
+  pull_request:
+  push:
+    branches: [refactor/plugin-split, poc-ye]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GOMAXPROCS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Typecheck, pack and test separate and combined installations
+        run: npm run verify:packages
+        env:
+          SPLIT_OUTPUT: ${{ runner.temp }}/ascend-archives
+      - name: Record source revision
+        shell: bash
+        run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ascend-archives/SOURCE_COMMIT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ascend-prototypes-${{ matrix.os }}-${{ github.sha }}
+          path: ${{ runner.temp }}/ascend-archives/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,48 @@
+import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {mkdir, mkdtemp, readFile, readdir, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join, resolve} from 'node:path'
+import assert from 'node:assert/strict'
+import {pluginDefinitions} from '../dsh/shared/plugin-manifest.js'
+
+const root=resolve(import.meta.dirname,'..')
+const scratch=await mkdtemp(join(tmpdir(),'ascend-pack-'))
+const out=process.env.SPLIT_OUTPUT ? resolve(process.env.SPLIT_OUTPUT) : join(scratch,'archives')
+await mkdir(out,{recursive:true})
+assert.deepEqual(await readdir(out),[], 'Use a new, empty SPLIT_OUTPUT directory')
+const npm=process.env.npm_execpath
+assert.ok(npm,'Run via npm run verify:packages')
+const run=(args,cwd=root,env={})=>execFileSync(process.execPath,args,{cwd,stdio:'inherit',env:{...process.env,...env}})
+const archives=[], hashes=[]
+async function install(kind,files) {
+  const cwd=join(scratch,kind)
+  await mkdir(cwd)
+  await writeFile(join(cwd,'package.json'),'{"private":true}')
+  run([npm,'install','--ignore-scripts','--no-audit','--no-fund','--prefer-offline',...files],cwd)
+  const script=kind==='both'?'split-lifecycle.test.mjs':'split-runtime.test.mjs'
+  run(['--test',join(root,'scripts',script)],cwd,{SPLIT_INSTALL:cwd,SPLIT_KIND:kind})
+  return cwd
+}
+for(const [kind,key] of [['deploy','deployment'],['test','testing']]) {
+  const {packageName,skillNames}=pluginDefinitions[key]
+  const pkg=JSON.parse(await readFile(join(root,'packages',key,'package.json'),'utf8'))
+  assert.equal(pkg.name,packageName)
+  const file=`${packageName}-${pkg.version}.tgz`, archive=join(out,file)
+  run([npm,'pack','--silent','--workspace',packageName,'--pack-destination',out])
+  const cwd=await install(kind,[archive])
+  const installed=join(cwd,'node_modules',packageName)
+  const paths=(await readdir(installed,{recursive:true})).map(p=>p.replaceAll('\\','/'))
+  const skills=paths.filter(p=>/^skills\/[^/]+\/SKILL\.md$/.test(p)).map(p=>p.split('/')[1])
+  assert.deepEqual(skills.sort(),[...skillNames].sort())
+  const required=kind==='test'?['dsh/evaluation-worker.py','dsh/fixed-prefix-worker.py','resources/baselines/poc-offline-v1.xlsx','resources/baselines/poc-offline-v2.xlsx']:['dist/host/ascend-docs.js','dist/host/THIRD_PARTY_NOTICES.txt','skills/vllm-ascend-deployment/scripts/official_docs.py']
+  for(const p of ['cordis.patch.yml','dsh/client.js','dsh/host.js','dist/build-manifest.json',...required])assert.ok(paths.includes(p),`Missing ${p}`)
+  const forbidden=kind==='test'?/ssh2-sftp|ssh-service|ssh-credentials|deployment-task|\/ssh-scp|\/ssh-tools|\/ascend-docs/:/\/baselines\/|worker\.py$|\/evaluation|case-catalog/
+  for(const p of paths)assert.doesNotMatch(p,forbidden)
+  run(['--check',join(installed,'dsh/client.js')],cwd)
+  hashes.push(`${createHash('sha256').update(await readFile(archive)).digest('hex')}  ${file}`)
+  archives.push(archive)
+}
+await install('both',archives)
+await writeFile(join(out,'SHA256SUMS'),hashes.join('\n')+'\n')
+console.log('Verified packages:',out, ...hashes)
