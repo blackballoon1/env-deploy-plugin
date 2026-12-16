@@ -160,7 +160,7 @@ function LogViewer({ plan, initialFilter, askAgent, liveView, runMonitor, labelM
           }}>{copyStatus === '已复制' ? <Check size={14} /> : <Clipboard size={14} />}<span aria-live="polite">{copyStatus || '复制原文'}</span></button>
           <button className="secondary-button analyze-button" disabled={!selectedLogs.length} onClick={() => askAgent({
             text: `分析选中的 ${selectedLogs.length} 条部署日志`, logs: selectedLogs, realTaskId: liveView?.taskId, realScriptLogs: Boolean(runMonitor),
-          })}><Sparkles size={14} />交给 Agent 分析</button>
+          })}><Sparkles size={14} />{selectedLogs.length?'Agent 分析所选日志':'勾选日志后分析'}</button>
         </div>
       </div>
       <div className="log-viewport" ref={viewport} tabIndex={0} aria-label="日志记录">

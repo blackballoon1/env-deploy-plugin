@@ -141,7 +141,10 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     const port = savedPort ?? sshRows.find(row=>row.target===key)?.port ?? m?.port ?? 22
     return host ? `${host.includes(':')?'['+host+']':host}:${port}` : 'IP 未登记'
   }
-  const draftModel=config ? modelLabel(config) : undefined
+  const [scope,setScope]=useState('')
+  const statsModel=configs.includes(scope)?scope:''
+  const requestModel=kind==='overview'?statsModel||'__project__':config
+  const draftModel=requestModel && requestModel!=='__project__' ? modelLabel(requestModel) : undefined
   const draftMachine=location==='local' && localAvailable ? 'DSH Host 本地' : target ? machineLabel(target) : undefined
   const [pendingCatalog,setPendingCatalog]=useState<Catalog>(), [catalog,setCatalog]=useState<Catalog>(), [coverage,setCoverage]=useState<Coverage>(), [plan,setPlan]=useState<CaseRow[]>([])
   const prefixKey=JSON.stringify([sessionId,config,!!performance?.fixedPrefixRamp,location,location==='ssh'?target:''])
@@ -165,7 +168,7 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     finally{setVerifying("");setRefresh(i=>i+1)}
   }
   const explicit=selectedCase?.threshold!=null && selectedCase.kind===kind && accuracyDataset==='gsm8k' && selectedCase.version===catalog?.version ? {caseId:selectedCase.id,caseThreshold:selectedCase.threshold} : undefined
-  const planKey = JSON.stringify([explicit,isPerformance ? 'performance' : 'accuracy',dataset,config,sessionId,...(isPerformance ? [parallelism,samples] : [])])
+  const planKey = JSON.stringify([explicit,isPerformance ? 'performance' : 'accuracy',dataset,requestModel,sessionId,...(isPerformance ? [parallelism,samples] : [])])
   const reviewKey = JSON.stringify([planKey,location,location === 'ssh' ? machineLabel(target) : '',target,modelLabel(config),catalog?.version,isPerformance ? performancePlan : null])
   const planText=isPerformance ? `性能负载：${datasets[dataset as keyof typeof datasets] ?? dataset} · 并发 ${parallelism || '—'} · 样本 ${samples || '—'}${dataset === 'textvqa' ? ` · 每次请求携带 1 张图片（图文输入），样本上限 ${maxSamples || '—'}` : ''}。` : plan.length ? `本次计划验证 ${plan.length} 条：${plan.map(c=>c.id + (c.dataset==='aime2024' && c.threshold===null ? '（全量 30 题，仅记录准确率）' : c.threshold!=null?`（准确率 ≥ ${c.threshold}%）`:'')).join('、')}` : '独立评测：未匹配用例，不计入覆盖。'
   const canStart = (!selectedCase||selectedCase.version===catalog?.version) && (!explicit || plan.some(c=>c.id===explicit.caseId&&c.threshold===explicit.caseThreshold)) && !!catalog && planFor===planKey && (isPerformance ? validPerformance : kind === 'accuracy' && enabledDatasets.includes(dataset)) && !running && !!sessionId && configs.includes(config) && (location === 'local' ? localAvailable : targets.includes(target)) && !saving && !loadError
@@ -176,7 +179,7 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     let timer: number
     async function load() {
       try {
-        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,dataset,modelConfig:config,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
+        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,dataset,modelConfig:requestModel,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
         if (!Array.isArray(data.runs) || !Array.isArray(data.modelConfigs) || !data.modelConfigs.every((c: unknown) => typeof c === 'string')) throw new Error('评测服务返回了不兼容的数据。')
         if (!controller.signal.aborted) {
           setPerformancePlan(isPerformance ? readPerformancePlan(data.performancePlan) : undefined)
@@ -210,6 +213,8 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     return () => { controller.abort(); clearTimeout(timer) }
   }, [sessionId, refresh, dataset, config, isPerformance, planKey, validPerformance])
 
+  const caseMemory=useRef<import('./CaseList').CaseMemory>(new Map())
+  const [returnTo,setReturnTo]=useState<{id:string;version:string}>()
   function prefill(row:CaseRow,threshold?:number){
     if(!catalog)return
     const rule=row.performanceRule
@@ -234,10 +239,11 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
       }
       setConfig(selected);changeKind('performance')
     }else return message('请先关联执行规则。')
+    setReturnTo({id:row.id,version:catalog.version})
     setSelectedCase({id:row.id,kind:rule?'performance':'accuracy',version:catalog.version,threshold,prefix,cards:rule?.performanceMode?rule.cardCount:undefined})
   }
   function changeKind(next: typeof kind) {
-    if (kind !== next) { setSelectedCase(undefined); dialog.current?.close(); setReviewed(''); setSubmitError(undefined); setKind(next) }
+    if (kind !== next) { if(next!=='overview')setReturnTo(undefined);setSelectedCase(undefined); dialog.current?.close(); setReviewed(''); setSubmitError(undefined); setKind(next) }
   }
 
   function review(event: FormEvent) {
@@ -255,9 +261,9 @@ export function TestingPanel({ sessionId, machines = [], onContext }: {sessionId
     finally { pending.current = false; setSaving(false); setRefresh(i => i + 1) }
   }
   return <main className="deployment-panel" aria-labelledby="testing-workbench-link"><div className="panel-scroll"><div className="panel-container eval-panel">
-    <nav className="log-mode-switch" aria-label="测试工作台视图"><button type="button" aria-pressed={kind==='overview'} className={kind==='overview'?'primary-button':'secondary-button'} onClick={()=>changeKind('overview')}>POC 离线用例总览</button>{(Object.keys(types) as TestType[]).map(k => <button type="button" key={k} aria-pressed={kind === k} className={kind === k ? 'primary-button' : 'secondary-button'} onClick={() => changeKind(k)}>{types[k]}</button>)}</nav>
-    {kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={config} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={id=>{const run=runs?.find(run=>run.runId===id);if(!run)return false;setOpenRun(id);setKind(run.testType??"accuracy");return true}}/></> : <p className="slot-empty">请在 DSH 会话内打开 POC 离线用例总览。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新总览：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
-    {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回总览重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回总览</button></div>}
+    <nav className="log-mode-switch" aria-label="测试工作台视图"><button type="button" aria-pressed={kind==='overview'} className={kind==='overview'?'primary-button':'secondary-button'} onClick={()=>changeKind('overview')}>用例管理</button>{(Object.keys(types) as TestType[]).map(k => <button type="button" key={k} aria-pressed={kind === k} className={kind === k ? 'primary-button' : 'secondary-button'} onClick={() => changeKind(k)}>{types[k]}</button>)}</nav>
+    {kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setScope} onChange={()=>setRefresh(i=>i+1)} onOpenRun={id=>{const run=runs?.find(run=>run.runId===id);if(!run)return false;setOpenRun(id);setKind(run.testType??"accuracy");return true}}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
+    {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {kind === 'stability' ? <StabilityOverview/> : !sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>{isPerformance && performance?.fixedPrefix && <PerformanceModePicker fixed={fixedMode} onChange={setPrefixMode}/>}<form className="eval-form" onSubmit={fixedMode ? e=>e.preventDefault() : review}>
       <p>{fixedMode ? '先选择生成合成请求的评测机和目标模型，再配置三组对照负载。' : isPerformance ? '选择真实数据集、并发上限和样本数。题目保留自然长度，不指定共享前缀。' : '使用评测端已配置的模型服务和数据集发起真实请求，不部署或重启服务。'}</p>
       <div className="preparation-fields">

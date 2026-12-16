@@ -2,11 +2,14 @@ import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
 import { SaxesParser } from 'saxes'
 
-export const maxWorkbookBytes = 1024 * 1024
-const maxExpanded = 8 * 1024 * 1024
+export const maxWorkbookBytes = 10 * 1024 * 1024
+const maxExpanded = 40 * 1024 * 1024
+// Shared strings/styles/workbook parts are parsed as UTF-8 text; reject invalid ZIP sizes before reading.
+const maxZipEntryBytes = 20 * 1024 * 1024
 const fail = reason => { throw new Error(`用例 Excel：${reason}`) }
 const sheetNS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
-const allowPart = /^(?:\[Content_Types\]\.xml|_rels\/\.rels|docProps\/(?:app|core)\.xml|xl\/(?:workbook|styles|sharedStrings|worksheets\/sheet1|theme\/theme1)\.xml|xl\/_rels\/workbook\.xml\.rels)$/
+const allowPart = /^(?:\[Content_Types\]\.xml|_rels\/(?:\.rels|[^/]+\.rels)|docProps\/(?:app|core)\.xml|xl\/(?:workbook|styles|sharedStrings|theme\/theme1)\.xml|xl\/_rels\/workbook\.xml\.rels)$/
+const worksheetPart = /^xl\/worksheets\/sheet\d+\.xml$/
 const workbookMime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
 const headers = new Map(Object.entries({ id:'id',用例编号:'id',用例ID:'id', title:'title',用例名称:'title', kind:'kind',类型:'kind',测试类型:'kind', dataset:'dataset',数据集:'dataset', threshold:'threshold',精度阈值:'threshold',阈值:'threshold',scope:'scope',范围:'scope',测试范围:'scope' }))
 const pocHeaders = new Map([['编号','id'],['模块','module'],['事项','title'],['操作步骤','steps'],['结果','result']])
@@ -20,7 +23,7 @@ function parseXml(xml, onOpen, onText, onClose) {
   p.on('processinginstruction', () => fail('不支持 XML 处理指令'))
   p.on('opentag', t => {
     if (++depth > 48 || ++nodes > 90000) fail('XML 超出复杂度限制')
-    if (['f','formula','definedName','formula1','formula2','externalReference','hyperlink','oleObject'].includes(t.local)) fail('不接受含公式、超链接或外部引用的清单')
+    if (/^(?:f|formula|.*formula.*|definedName|externalReference|hyperlink|oleObject)$/i.test(t.local)) fail('不接受含公式、超链接或外部引用的清单')
     const a = Object.fromEntries(Object.values(t.attributes).map(x=>[x.name,x.value]))
     if (a.TargetMode && a.TargetMode !== 'Internal') fail('不接受外部关系')
     onOpen?.(t, a, depth)
@@ -30,7 +33,7 @@ function parseXml(xml, onOpen, onText, onClose) {
   p.write(xml).close()
 }
 
-function table(xml, shared, percentStyles) {
+function table(xml, shared, percentStyles, {idOffset=0,moduleFallback}={}) {
   const rows = []; let cells, cell, capture = false, lastRow = 0
   parseXml(xml,(t,a,depth)=>{
     if (depth === 1 && (t.local !== 'worksheet' || t.uri !== sheetNS)) fail('工作表格式不正确')
@@ -78,7 +81,7 @@ function table(xml, shared, percentStyles) {
     seen.add(id)
     if (poc || baseline) {
       if(!raw.module.trim()) fail(`第 ${i+1} 条缺少模块`)
-      if(baseline) return {...raw,id,schema:'poc-v2',kind:kinds.get(raw.module.trim().toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}
+      if(baseline) {const module=raw.module.trim()||moduleFallback||'';if(!module)fail(`第 ${i+1} 条缺少模块`);return {...raw,module,id:`POC-${String(idOffset+i+1).padStart(4,'0')}`,schema:'poc-v2',kind:kinds.get(module.toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}}
       return {id,schema:'poc-v1',module:raw.module,title:raw.title,steps:raw.steps,result:raw.result,kind:kinds.get(raw.module.trim().toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}
     }
     const {title,kind:rawKind,dataset,scope,threshold} = Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,v.trim()]))
@@ -93,7 +96,7 @@ function table(xml, shared, percentStyles) {
 }
 
 export async function parseCaseWorkbook(bytes) {
-  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > maxWorkbookBytes) fail('需要不超过 1 MiB 的 XLSX 文件')
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > maxWorkbookBytes) fail('需要不超过 10 MiB 的 XLSX 文件')
   let zip
   try {
     zip = await yauzl.fromBufferPromise(Buffer.from(bytes), {strictFileNames:true})
@@ -101,8 +104,9 @@ export async function parseCaseWorkbook(bytes) {
     const parts = new Map(); let total = 0
     for await (const e of zip.eachEntry()) {
       const name = e.fileName
-      if (!allowPart.test(name) || parts.has(name) || e.isEncrypted() || ![0,8].includes(e.compressionMethod)) fail('仅接受单工作表、无宏、无附件的标准 XLSX 清单')
-      if (e.uncompressedSize > 4*1024*1024 || total + e.uncompressedSize > maxExpanded) fail('解压大小超限')
+      if (!allowPart.test(name) && !worksheetPart.test(name)) fail(`不支持工作簿部件：${name}`)
+      if (parts.has(name) || e.isEncrypted() || ![0,8].includes(e.compressionMethod)) fail('文件部件重复、加密或压缩方式不支持')
+      if (e.uncompressedSize > maxZipEntryBytes || total + e.uncompressedSize > maxExpanded) fail('解压大小超限')
       const chunks = []; let length = 0
       for await (const chunk of await zip.openReadStreamPromise(e)) {
         length += chunk.length; total += chunk.length
@@ -114,20 +118,30 @@ export async function parseCaseWorkbook(bytes) {
       if (crc32(content) !== e.crc32) fail('部件校验失败')
       parts.set(name,new TextDecoder('utf-8',{fatal:true}).decode(content))
     }
-    for (const p of ['[Content_Types].xml','_rels/.rels','xl/workbook.xml','xl/_rels/workbook.xml.rels','xl/worksheets/sheet1.xml']) if (!parts.has(p)) fail('缺少必要工作簿部件')
-    let sheet, sheetId, workbookOK = false, rootRelOK = false, sheetRel, str = '', inText = false, cellXfs = false
+    for (const part of ['[Content_Types].xml','_rels/.rels','xl/workbook.xml','xl/_rels/workbook.xml.rels']) if (!parts.has(part)) fail('缺少必要工作簿部件')
+
+    const worksheetParts=[...parts.keys()].filter(name=>worksheetPart.test(name))
+    if(worksheetParts.length!==1)fail('仅支持一个工作表文件')
+    let sheet, sheetId, workbookOK = false, rootRelOK = false, sheetRel
+    let str = '', inText = false, cellXfs = false
     const shared = [], formats = new Map(), styles = []
     for (const [part,xml] of parts) {
-      if (part === 'xl/worksheets/sheet1.xml') continue
+      if(worksheetPart.test(part))continue
       parseXml(xml,(t,a)=>{
         if (part === '[Content_Types].xml') {
           if (/macroenabled|vbaproject|activex/i.test(a.ContentType || '')) fail('不接受宏工作簿')
           if (a.PartName === '/xl/workbook.xml' && a.ContentType === workbookMime) workbookOK = true
+          if(a.PartName && worksheetPart.test(a.PartName.slice(1)) && a.ContentType!=='application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')fail('工作表内容类型无效')
         }
         if (part.endsWith('.rels') && t.local === 'Relationship') {
-          if (!a.Target || /(?:^\w+:|\\|\.\.|^\/\/)/.test(a.Target)) fail('关系目标无效')
+          const absoluteWorksheet=/^\/xl\/worksheets\/sheet\d+\.xml$/.test(a.Target||'')
+          if (!a.Target || a.TargetMode && a.TargetMode!=='Internal' || !absoluteWorksheet && /(?:^\w+:|\\|\.{2}(?:\/|$)|^\/\/)/.test(a.Target)) fail('关系目标无效或包含外部引用')
           if (part === '_rels/.rels' && a.Type?.endsWith('/officeDocument') && /^\/?xl\/workbook\.xml$/.test(a.Target)) rootRelOK = true
-          if (part === 'xl/_rels/workbook.xml.rels' && a.Type?.endsWith('/worksheet') && ['worksheets/sheet1.xml','/xl/worksheets/sheet1.xml'].includes(a.Target)) sheetRel = a.Id
+          if (part === 'xl/_rels/workbook.xml.rels' && a.Type?.endsWith('/worksheet')) {
+            const normalized=a.Target.replace(/^\/+/,''),target=normalized.startsWith('xl/')?normalized:'xl/'+normalized
+            if(!worksheetPart.test(target)||sheetRel)fail('仅支持一个工作表文件')
+            sheetRel=target
+          }
         }
         if (part === 'xl/workbook.xml' && t.local === 'sheet') {
           if (sheet || !a.name || a.state && a.state !== 'visible') fail('仅支持一个可见工作表')
@@ -144,9 +158,10 @@ export async function parseCaseWorkbook(bytes) {
         if (part === 'xl/styles.xml' && t.local === 'cellXfs') cellXfs = false
       })
     }
-    if (!workbookOK || !rootRelOK || !sheetId || sheetRel !== sheetId) fail('工作簿与清单工作表的关系不正确')
+    const selected=sheetRel?.replace(/^xl\//,'')
+    if (!workbookOK || !rootRelOK || !sheetId || !selected || !worksheetParts.includes('xl/'+selected)) fail('工作簿与清单工作表的关系不正确')
     const percentStyles = new Set(styles.flatMap((id,i)=>[9,10].includes(id) || /%/.test((formats.get(id)||'').replace(/"[^"]*"|\\./g,'')) ? [i] : []))
-    return {name:sheet,cases:table(parts.get('xl/worksheets/sheet1.xml'),shared,percentStyles)}
+    return {name:sheet,cases:table(parts.get('xl/'+selected),shared,percentStyles)}
   } catch (error) { if (String(error.message).startsWith('用例 Excel：')) throw error; fail('不是有效的无宏 XLSX 清单') }
   finally {zip?.close()}
 }

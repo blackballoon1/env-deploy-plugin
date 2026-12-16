@@ -112,7 +112,7 @@ export function createCaseCatalog(rootDir) {
     },
     async preview(owner,input,filename) {
       const dir = directory(owner)
-      if (!(input instanceof Uint8Array) || !input.length || input.byteLength > maxWorkbookBytes) throw new Error('需要不超过 1 MiB 的 XLSX 文件')
+      if (!(input instanceof Uint8Array) || !input.length || input.byteLength > maxWorkbookBytes) throw new Error('需要不超过 10 MiB 的 XLSX 文件')
       const bytes = Buffer.from(input), version = 'xlsx-'+hash(bytes)
       const previous = locks.get(dir) || Promise.resolve()
       const task = previous.catch(()=>{}).then(async()=>{

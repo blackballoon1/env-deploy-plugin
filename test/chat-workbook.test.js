@@ -21,7 +21,7 @@ test('chat upload: exact user attachment name or trusted host alias, no direct e
 })
 test('reject duplicate names, oversized or truncated streams and cancellation',async t=>{
   const f=await fixture(t);f.events.push(event(3,{...ref,attachmentId:'sha256:'+'b'.repeat(64)}));await assert.rejects(f.read(ref.name),/同名/);f.events.pop()
-  f.events[2]=event(2,{...ref,bytes:workbookLimit+1});await assert.rejects(f.read(ref.name),/1 MiB/);assert.equal(f.reads(),0)
+  f.events[2]=event(2,{...ref,bytes:workbookLimit+1});await assert.rejects(f.read(ref.name),/10 MiB/);assert.equal(f.reads(),0)
   f.events[2]=event(2,{...ref,bytes:2});await assert.rejects(f.read(ref.name),/超出/)
   f.events[2]=event(2,{...ref,bytes:5});await assert.rejects(f.read(ref.name),/不完整/)
   await assert.rejects(f.read(ref.name,AbortSignal.abort()),{name:'AbortError'})

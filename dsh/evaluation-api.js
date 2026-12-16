@@ -24,13 +24,39 @@ const ownerId = id => {
   if(typeof id!=='string' || !/^[a-zA-Z0-9][\w.:-]{0,199}$/.test(id)) throw new Error('需要有效的当前 DSH 会话。')
   return id
 }
+export const maxImportBodyBytes=10*1024*1024
 async function readBounded(request,max) {
-  if(Number(request.headers.get('content-length'))>max) throw new Error('请求过大。')
+  const declared=request.headers.get('content-length')
+  if(declared!==null && (!/^\d+$/.test(declared) || Number(declared)>max)) throw new Error('请求过大。')
   const reader=request.body?.getReader(), chunks=[]; let size=0
   if(!reader) throw new Error('空请求。')
   try {while(true){const {done,value}=await reader.read(); if(done)break; size+=value.length; if(size>max){await reader.cancel();throw new Error('请求过大。')} chunks.push(value)}} finally {reader.releaseLock()}
   return Buffer.concat(chunks,size)
 }
+export function sameOriginWrite(request,url) {
+  const origin=request.headers.get('origin'),fetchSite=request.headers.get('sec-fetch-site')
+  const proxyOrigin=()=>{
+    // Trust only standard single-hop proxy metadata; request ownership is also authenticated.
+    const forwarded=request.headers.get('forwarded')?.split(',')[0]
+    const proto=forwarded?.match(/(?:^|;)\s*proto=(?:"([^"]+)"|([^;]+))/i)
+    const host=forwarded?.match(/(?:^|;)\s*host=(?:"([^"]+)"|([^;]+))/i)
+    const xHost=request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+    const xProto=request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+    try {const h=host?.[1]||host?.[2]?.trim()||xHost;const p=proto?.[1]||proto?.[2]?.trim()||xProto;if(h&&p)return new URL(p+'://'+h).origin}catch{}
+    return null
+  }
+  if(origin && origin!=='null') {
+    let parsed;try{parsed=new URL(origin)}catch{return false}
+    if(parsed.origin===url.origin)return true
+    const external=proxyOrigin()
+    // When proxy metadata is present it is authoritative; a mismatch must fail
+    // closed rather than falling back to a spoofable Origin/Fetch-Metadata pair.
+    if(external)return parsed.origin===external
+    return fetchSite==='same-origin'
+  }
+  return fetchSite==='same-origin'
+}
+
 export function evaluationBindings(service,targets,{catalogs,projects,templatePath,records}={}) {
   const options = owner => {
     const sshTargets=targets.get(owner)??[]
@@ -122,10 +148,10 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
           return json({...opts,...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:describe(owner,c.catalog),pendingCatalog:describe(owner,await catalogs.pending?.(c.project.key)),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg,{...(q.has('caseId')&&{caseId:q.get('caseId')}),...(q.has('caseThreshold')&&{caseThreshold:q.get('caseThreshold')?.trim()?Number(q.get('caseThreshold')):NaN})}),coverage:await management(owner,c,cfg,runs)})})
         }
         if(request.method!=='POST')return json({error:'不支持的方法'},405)
-        if(request.headers.get('origin')!==url.origin)return json({error:'需要同源请求。'},403)
+        if(!sameOriginWrite(request,url))return json({error:`需要同源导入（请求 Origin: ${request.headers.get('origin')||'missing'}，目标 Host: ${url.host}）。请从已登录的 POC 工作台原页面重试；若使用反向代理，确认 Origin 与外部工作台地址一致，并正确转发 Host/Forwarded 头。`},403)
         if(q.get('action')==='preview'){
           if(request.headers.get('content-type')!=='application/octet-stream')return json({error:'需要 XLSX 二进制文件。'},415)
-          const {project}=await context(ownerId(q.get('sessionId')));return json(describe(q.get('sessionId'),await catalogs.preview(project.key,await readBounded(request,workbookLimit),q.get('filename')||'项目清单.xlsx')))
+          const {project}=await context(ownerId(q.get('sessionId')));return json(describe(q.get('sessionId'),await catalogs.preview(project.key,await readBounded(request,Math.min(workbookLimit,maxImportBodyBytes)),q.get('filename')||'项目清单.xlsx')))
         }
         if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return json({error:'需要同源 JSON 请求。'},403)
         const {sessionId,...input}=JSON.parse((await readBounded(request,32768)).toString()),owner=ownerId(sessionId),c=await context(owner)

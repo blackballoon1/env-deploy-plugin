@@ -112,7 +112,7 @@ export function CapabilityConnections({catalog,sessionId,onDraft,onCase,focus,dr
     })}
     {!rows.length&&<p>没有符合条件的关联建议。</p>}
     {rows.length>limit&&<button className="secondary-button" type="button" onClick={()=>setLimit(n=>n+20)}>显示更多（{limit} / {rows.length}）</button>}
-    {items.some(c=>c.canBindAccuracy)&&<div className="cap-batch"><small>已核对 {selected.length} / {MAX_BATCH} 条（含筛选外）</small><button type="button" className="primary-button" disabled={!ready||busy} onClick={preview}>{busy?'正在预览…':'预览精度关联'}</button></div>}
+    {items.some(c=>c.canBindAccuracy)&&<div className="cap-batch"><small>已核对 {selected.length} / {MAX_BATCH} 条（含筛选外）</small><button type="button" className="primary-button" aria-label="预览精度关联" data-testid="preview-accuracy-links" disabled={!ready||busy} onClick={preview}>{busy?'正在预览…':'预览精度关联'}</button></div>}
     {error&&<p role="alert" className="eval-error">{error}</p>}
   </div>
 }

@@ -1,3 +1,5 @@
+import {analysisDraft} from './log-analysis'
+import {appendDraft} from './draft-bridge'
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ChevronRight, Clipboard, FlaskConical, Sparkles, Workflow } from 'lucide-react'
@@ -49,7 +51,9 @@ function App({ embedded }: { embedded: boolean }) {
   const captureTest=useCallback((session:string|undefined,context:DraftContext)=>setTestSelection({session,context}),[])
   const [navigation, setNavigation] = useState<{ destination: Destination; id: number }>({ destination: { tab: 'overview' }, id: 0 })
   const [monitoringMachineId, setMonitoringMachineId] = useState<string>()
-  const [analysis, setAnalysis] = useState<AgentRequest>()
+  const [analysis, setAnalysis] = useState<{session?:string;text:string;clipped:boolean}>()
+  const [inserting,setInserting]=useState(false)
+  const [insertStatus,setInsertStatus]=useState('')
   const [copyStatus, setCopyStatus] = useState('')
   const analysisDialog = useRef<HTMLDialogElement>(null)
 
@@ -122,12 +126,22 @@ function App({ embedded }: { embedded: boolean }) {
   }
 
   function askAgent(request: AgentRequest) {
-    setAnalysis(request)
+    setAnalysis({...analysisDraft(request,formatLogEvidence),session:currentSessionId})
+    setInsertStatus('')
     setCopyStatus('')
     analysisDialog.current?.showModal()
   }
 
-  const analysisEvidence = analysis?.logs?.map(formatLogEvidence).join('\n\n')
+  useEffect(()=>{
+    if(analysis && analysis.session!==currentSessionId){analysisDialog.current?.close();setAnalysis(undefined)}
+  },[currentSessionId,analysis])
+  async function insertAnalysis(){
+    if(!analysis?.session||analysis.session!==currentSessionId||!sessionConnected||inserting)return
+    setInserting(true)
+    try{await appendDraft(analysis.session,analysis.text);setInsertStatus('已填入当前对话，请核对后发送。')}
+    catch(error){setInsertStatus(error instanceof Error?error.message:'请检查输入框或复制请求。')}
+    finally{setInserting(false)}
+  }
   const selected=testSelection?.session===operations?.sessionId ? testSelection?.context : undefined
   const machines=operations?.machines??[]
   const deployMachine=machines.find(m=>monitoringMachineId && m.id===monitoringMachineId)??(machines.length===1?machines[0]:undefined)
@@ -183,32 +197,25 @@ function App({ embedded }: { embedded: boolean }) {
         </div>
       </div>
     </div>
-    <dialog className="surface approval-dialog analysis-dialog" ref={analysisDialog} aria-labelledby="analysis-title">
+    <dialog className="surface approval-dialog analysis-dialog" ref={analysisDialog} onClose={()=>setAnalysis(undefined)} aria-labelledby="analysis-title">
       <form method="dialog">
         <span className="summary-icon"><Sparkles size={21} /></span>
-        <h2 id="analysis-title">部署日志证据</h2>
-        <p>复制分析请求，在当前 DSH 对话中让日志诊断 Skill 查看证据。</p>
-        {analysisEvidence && <details>
-          <summary>查看 {analysis?.logs?.length} 条日志证据</summary>
-          <pre>{analysisEvidence}</pre>
-        </details>}
+        <h2 id="analysis-title">Agent 日志分析</h2>
+        <p>仅填入当前对话，不自动发送。已隐藏常见凭据，请检查是否仍有敏感信息。</p>
+        {analysis?.clipped&&<p role="alert">日志过长，仅保留首尾片段。可缩小选择范围后重试。</p>}
+        <pre>{analysis?.text}</pre>
+        {insertStatus&&<p role="status">{insertStatus}</p>}
         <footer>
-          {analysis && <button type="button" className="secondary-button" onClick={async () => {
-            const skillRequest = [
-              '使用 vllm-ascend-log-diagnosis Skill 分析以下部署日志。',
-              analysis.text,
-              analysis.realScriptLogs ? '证据来自真实部署脚本的近期输出。'
-                : analysis.realTaskId ? `真实日志任务 ${analysis.realTaskId} · 选中记录 ${analysis.logs?.map((row) => row.id).join(', ')}。可用 get_deployment_logs 补查。` : undefined,
-              analysisEvidence,
-            ].filter(Boolean).join('\n\n')
+          {analysis&&<button type="button" className="secondary-button" onClick={async()=>{
             try {
-              await copyText(skillRequest)
+              await copyText(analysis.text)
               setCopyStatus('已复制')
             } catch {
               setCopyStatus('复制失败')
             }
-          }}><Clipboard size={14} /><span aria-live="polite">{copyStatus || '复制 Skill 分析请求'}</span></button>}
-          <button className="primary-button" autoFocus>完成</button>
+          }}><Clipboard size={14} /><span aria-live="polite">{copyStatus || '复制请求'}</span></button>}
+          {embedded&&sessionConnected&&analysis?.session===currentSessionId&&currentSessionId&&<button type="button" className="primary-button" disabled={inserting||!!insertStatus} onClick={()=>void insertAnalysis()}>{inserting?'填入中…':'填入当前对话'}</button>}
+          <button className="secondary-button" disabled={inserting} autoFocus>关闭</button>
         </footer>
       </form>
     </dialog>

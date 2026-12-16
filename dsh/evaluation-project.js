@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, writeFile, realpath, open } from 'node:fs/promises'
 import { join, resolve, relative, isAbsolute, extname, basename } from 'node:path'
 
-export const workbookLimit = 1024 * 1024
+export const workbookLimit = 10 * 1024 * 1024
 const hash = text => createHash('sha256').update(text).digest('hex')
 export function evaluationProjects(ctx, root) {
   return {
@@ -27,7 +27,7 @@ export async function projectWorkbook(directory, file) {
   const root = await realpath(directory), path = await realpath(resolve(root,file)), rel=relative(root,path)
   if(!rel || isAbsolute(rel) || rel.split(/[\\/]/)[0]==='..') throw new Error('仅能导入当前项目内的工作簿；项目外附件请从工作台上传。')
   const handle=await open(path,'r'); try {
-    const stat=await handle.stat(); if(!stat.isFile() || stat.size>workbookLimit) throw new Error('仅支持不超过 1 MiB 的 .xlsx 文件。')
+    const stat=await handle.stat(); if(!stat.isFile() || stat.size>workbookLimit) throw new Error('仅支持不超过 10 MiB 的 .xlsx 文件。')
     const bytes=Buffer.alloc(stat.size+1); const {bytesRead}=await handle.read(bytes); if(bytesRead!==stat.size) throw new Error('文件读取不完整，请重试。'); return bytes.subarray(0,bytesRead)
   } finally {await handle.close()}
 }
@@ -66,7 +66,7 @@ export async function chatWorkbook(projectDir,file,agent,ctx,signal) {
     throw new Error('只能导入当前项目文件或本会话真实上传的附件。')
   }
   const [ref]=matches.values()
-  if(!Number.isSafeInteger(ref.bytes) || ref.bytes<1 || ref.bytes>workbookLimit) throw new Error('仅支持不超过 1 MiB 的 .xlsx 文件。')
+  if(!Number.isSafeInteger(ref.bytes) || ref.bytes<1 || ref.bytes>workbookLimit) throw new Error('仅支持不超过 10 MiB 的 .xlsx 文件。')
   const chunks=[]; let count=0
   for await(const chunk of store.readFileStream(ref,signal)) {
     signal?.throwIfAborted(); count+=chunk.byteLength
