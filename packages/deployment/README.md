@@ -4,11 +4,11 @@
 
 ## 安装与首次验收
 
-1. 从受信来源取得 `dsh-plugin-ascend-deploy-0.1.0.tgz` 和同批 `SHA256SUMS`，核对哈希。统一发布标签约定为 `ascend-v0.1.0`，以实际制品为准。
+1. 从[最新正式版](https://github.com/blackballoon1/env-deploy-plugin/releases/latest)取得 `dsh-plugin-ascend-deploy.tgz` 和同批 `SHA256SUMS`，核对哈希。已安装可用[一句话更新](https://github.com/blackballoon1/env-deploy-plugin/blob/master/docs/插件使用指南.md)。
 2. 确认无进行中的写入，备份配置、任务与 SSH 数据，停用旧 `dsh-plugin-poctest`、`dsh-plugin-model-deployment`。完全退出 Desktop 后在制品目录执行（Web 请在 Host 上替换为实际 profile）：
 
 ```sh
-dsh plugin --profile desktop add ./dsh-plugin-ascend-deploy-0.1.0.tgz --offline
+dsh plugin --profile desktop add ./dsh-plugin-ascend-deploy.tgz --offline
 ```
 
 3. 离线安装需预备依赖缓存。重启对应 Host，确认包为 `active`，打开「模型部署」查看总览、机器、脚本、监控和日志。可先要求「仅演练，不接入真实机器」。在线官方文档查询需要网络。

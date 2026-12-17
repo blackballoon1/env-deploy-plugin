@@ -51,8 +51,12 @@ jobs:
           version=${GITHUB_REF_NAME#ascend-v}
           deploy="dsh-plugin-ascend-deploy-$version.tgz"
           testing="dsh-plugin-ascend-test-$version.tgz"
-          sha256sum "$deploy" "$testing" | diff -u SHA256SUMS -
+          aliases=(dsh-plugin-ascend-deploy.tgz dsh-plugin-ascend-test.tgz)
+          sha256sum "$deploy" "$testing" "${aliases[@]}" | diff -u SHA256SUMS -
+          jq -e --arg tag "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" '.tag == $tag and .commit == $sha' latest.json
+          jq -r '.changelog[] | "- " + .' latest.json > notes.md
+          printf '\n按需下载一种文件名的安装包并用 SHA256SUMS 校验。固定名称与带版本号的包内容相同。\n\n[安装与更新指南](https://github.com/%s/blob/%s/docs/插件使用指南.md)\n' "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" >> notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Ascend 模型部署与 POC 测试 $version" \
-            --notes '下载所需的 .tgz 与 SHA256SUMS；两个插件可单装或双装，请先停用旧一体插件。' \
-            "$deploy" "$testing" SHA256SUMS SOURCE_COMMIT
+            --notes-file notes.md \
+            "$deploy" "$testing" "${aliases[@]}" latest.json SHA256SUMS SOURCE_COMMIT

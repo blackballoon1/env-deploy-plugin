@@ -37,6 +37,12 @@ jobs:
       - name: Record source revision
         shell: bash
         run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ascend-archives/SOURCE_COMMIT"
+      - name: Prepare and verify stable download aliases
+        shell: bash
+        run: |
+          node scripts/release-assets.mjs "$RUNNER_TEMP/ascend-archives"
+          cd "$RUNNER_TEMP/ascend-archives"
+          sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: ascend-prototypes-${{ matrix.os }}-${{ github.sha }}
