@@ -2,6 +2,9 @@ import {StrictMode,useEffect,useState} from 'react'
 import {ChevronDown,Server} from 'lucide-react'
 import {createRoot} from 'react-dom/client'
 import {TestingPanel} from './TestingPanel'
+import {PluginUpdates} from '../../../shared/PluginUpdates'
+import {version} from '../../package.json'
+import {appendDraft} from './draft-bridge'
 import type {TargetMachine} from './evaluator-machine'
 import './styles.css'
 import './app.css'
@@ -57,7 +60,8 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
 function Workspace({sessionId}:{sessionId:string}){
   const [machines,setMachines]=useState<TargetMachine[]>([])
   return <div className="testing-app"><TestingPanel sessionId={sessionId} machines={machines}
-    machineSettings={<TestMachines sessionId={sessionId} onMachines={setMachines}/>}
+    machineSettings={<><TestMachines sessionId={sessionId} onMachines={setMachines}/>
+      <PluginUpdates kind="testing" version={version} sessionId={sessionId} appendDraft={appendDraft}/></>}
     refreshKey={machines.map(m=>m.target).join('|')}/></div>
 }
 function App(){

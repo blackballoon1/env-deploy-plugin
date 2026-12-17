@@ -1,5 +1,6 @@
 import {analysisDraft} from './log-analysis'
 import {appendDraft} from './draft-bridge'
+import {PluginUpdates} from '../../../shared/PluginUpdates'
 import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ChevronRight, Clipboard, Sparkles, Workflow } from 'lucide-react'
@@ -180,7 +181,11 @@ function App({ embedded }: { embedded: boolean }) {
 
 
             </nav>
-            {embedded && version}
+            <div className="ascend-toolbar">
+              {embedded && version}
+              <PluginUpdates key={currentSessionId} kind="deployment" version={pluginVersion}
+                sessionId={embedded && sessionConnected ? currentSessionId : undefined} appendDraft={appendDraft}/>
+            </div>
           </div>
         </div>
         <div className="workbench-view" id="deployment-workbench-view">

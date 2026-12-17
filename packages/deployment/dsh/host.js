@@ -35,6 +35,7 @@ import {registerSshExecTool} from './tools/ssh-tools.js'
 import {registerScriptPreviewTool} from './tools/script-preview.js'
 import {liveLogResponse,registerLogWatchTool,registerRealLogQuery} from './tools/live-log-tools.js'
 import {assertSplitPluginCompatibility,pluginDefinitions} from '../dist/host/plugin-manifest.js'
+import {pluginUpdateResource} from '../dist/host/plugin-update.js'
 
 const definition=pluginDefinitions.deployment,route=definition.route,dist=new URL('../dist/',import.meta.url)
 const contentTypes=new Map([['css','text/css; charset=utf-8'],['js','text/javascript; charset=utf-8']])
@@ -58,6 +59,8 @@ export async function apply(ctx){
  const build=(entryFiles.find(([file])=>file.startsWith('assets/')&&file.endsWith('.js'))?.[0]??'dev').replace(/^assets\//,'').replace(/\.js$/,'').replace(/[^\w-]/g,'')||'dev'
   const registerTool=(ctx,register,...args)=>register(ctx,...args)
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/version`,auth:'anonymous',resource:()=>Response.json({build},{headers:{'cache-control':'no-store'}})}))
+ const {version}=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
+ ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/plugin-update`,auth:'required',resource:ownerResource(ctx.connection,pluginUpdateResource(version,'deployment'))}))
  for(const skillName of definition.skillNames){const directory=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',directory),text=await readFile(file,'utf8'),[,front,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:front.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(directory)},source:'runtime'}))}
  const ssh=await createSshService();ctx.effect(()=>()=>ssh.dispose());const {dispose:_dispose,listConnections,registerConnection,...sshOperations}=ssh;ctx.provide('ascendDeploymentSsh',Object.freeze(sshOperations))
  const metrics=createMetricsSampler({run:ssh.run});ctx.effect(()=>()=>metrics.clear())

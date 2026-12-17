@@ -2,6 +2,8 @@
 
 `dsh-plugin-ascend-deploy` 独立提供「模型部署」入口（`/ascend-deploy/`），包括官方教程、SSH 机器、脚本、部署任务、监控、日志与推理验收。只部署不必安装测试包。
 
+0.1.2 起，在「模型部署」标题右侧点 **··· → 检查更新**，或发送「更新部署插件」。点「立即更新」只填入当前插件的更新草稿，核对后手动发送。
+
 ## 安装与首次验收
 
 1. 从[最新正式版](https://github.com/blackballoon1/env-deploy-plugin/releases/latest)取得 `dsh-plugin-ascend-deploy.tgz` 和同批 `SHA256SUMS`，核对哈希。已安装可用[一句话更新](https://github.com/blackballoon1/env-deploy-plugin/blob/master/docs/插件使用指南.md)。

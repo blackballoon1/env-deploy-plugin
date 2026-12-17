@@ -19,7 +19,7 @@
     "build:deployment": "npm run build --workspace=dsh-plugin-ascend-deploy",
     "build:testing": "npm run build --workspace=dsh-plugin-ascend-test",
     "build:packages": "npm run build:deployment && npm run build:testing",
-    "test:split": "node --test --test-concurrency=1 scripts/package-split.test.mjs scripts/split-runtime.test.mjs scripts/split-lifecycle.test.mjs test/plugin-manifest.test.js",
+    "test:split": "node --test --test-concurrency=1 scripts/package-split.test.mjs scripts/split-runtime.test.mjs scripts/split-lifecycle.test.mjs test/plugin-manifest.test.js test/plugin-update.test.js",
     "verify:packages": "tsc --noEmit && node scripts/verify-split-packages.mjs && npm run test:split",
     "verify:compat": "node scripts/verify-compat.mjs",
     "test:migration": "node scripts/compat-fixture.mjs",

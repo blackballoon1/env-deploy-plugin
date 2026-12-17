@@ -1,0 +1,23 @@
+.ascend-toolbar,.ascend-updates {display:flex;align-items:center;gap:6px}
+.ascend-updates {font-size:13px;color:var(--text)}
+.ascend-updates .au-trigger,.au-dialog header button {display:grid;place-items:center;width:30px;height:30px;border-radius:7px;color:var(--soft)}
+.ascend-updates .au-notice {display:flex;align-items:center;gap:5px;background:var(--blue-subtle);color:var(--blue);font-size:12px;padding:5px 8px;border-radius:16px}
+.au-notice::before {content:'';width:6px;height:6px;background:#e54b51;border-radius:50%}
+.au-menu,.au-dialog {background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 30px #0002;margin:auto}
+.au-menu {padding:5px;width:152px;max-width:95vw}
+@supports (top:anchor(bottom)) {
+  .au-menu {inset:auto;margin:0;right:max(8px,anchor(right));top:clamp(6px,anchor(bottom),100vh - 132px)}
+}
+.au-menu :is(a,button) {display:flex;align-items:center;gap:9px;width:100%;padding:9px 12px;border-radius:7px;font:inherit;color:inherit;text-decoration:none}
+.au-menu :is(a,button):hover,.au-trigger:hover,.au-dialog header button:hover {background:var(--canvas);color:var(--blue)}
+.au-dialog {padding:18px;width:min(392px,94vw);max-height:90vh;overflow:auto;line-height:1.6;overflow-wrap:anywhere}
+.au-dialog::backdrop {background:#18223545}
+.au-dialog header,.au-dialog footer {display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.au-dialog header strong {font-size:16px}
+.au-dialog p {margin:8px 0;color:var(--muted)}
+.au-dialog a {color:var(--blue)}
+.au-dialog ul {padding-left:18px;margin:12px 0}
+.au-dialog li+li {margin-top:5px}
+.au-dialog textarea {width:100%;font:inherit}
+.au-dialog footer {justify-content:flex-end;margin-top:16px}
+.au-dialog footer button:first-child:not(:nth-last-child(2)) {margin-right:auto;color:var(--muted)}

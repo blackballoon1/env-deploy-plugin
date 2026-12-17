@@ -29,6 +29,10 @@ for(const kind of ['testing','deployment']) {
     await host.apply(ctx)
     const route=kind==='testing'?'/model-testing':'/ascend-deploy'
     const request=(path,init)=>new Request('http://localhost'+route+path,init)
+    const updates=webServer.map.get(route+'/plugin-update')
+    assert.equal(updates.auth,'required')
+    assert.equal((await updates.resource(request('/plugin-update'),{principal:{kind:'guest'}})).status,403)
+    assert.equal((await updates.resource(request('/plugin-update',{method:'DELETE'}),peer)).status,405)
     for(const file of ['/','/favicon.png','/assets/index.js','/assets/index.css'])assert.equal((await webServer.map.get(route).resource(request(file))).status,200)
     if(kind==='deployment'){
       assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'));assert.equal(skills.map.size,2);return

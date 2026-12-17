@@ -11,6 +11,7 @@ import {ownerResource} from './infrastructure/http/workbench-access.js'
 import {createTestEvaluator} from './test-evaluator.js'
 import {registerTestMachineTool} from './tools/test-machine.js'
 import {assertSplitPluginCompatibility,pluginDefinitions} from '../dist/host/plugin-manifest.js'
+import {pluginUpdateResource} from '../dist/host/plugin-update.js'
 const definition=pluginDefinitions.testing,route=definition.route,dist=new URL('../dist/',import.meta.url),home=process.env.DSH_HOME||join(homedir(),'.dsh'),profileDir=process.env.DSH_PROFILE_DIR||home
 const contentTypes=new Map([['css','text/css; charset=utf-8'],['js','text/javascript; charset=utf-8']])
 const headers={'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",'referrer-policy':'no-referrer','x-content-type-options':'nosniff'}
@@ -22,6 +23,8 @@ export async function apply(ctx){
  try{for(const file of await readdir(new URL('assets/',dist),{withFileTypes:true})){const type=contentTypes.get(file.name.split('.').pop());if(file.isFile()&&type)entryFiles.push([`assets/${file.name}`,type])}await Promise.all(entryFiles.map(async([file,type])=>assets.set(file==='index.html'?`${route}/`:`${route}/${file}`,{type,body:await readFile(new URL(file,dist))})))}catch(cause){throw new Error('POC 测试前端产物加载失败。请先构建测试插件。',{cause})}
  const build=(entryFiles.find(([file])=>file.startsWith('assets/')&&file.endsWith('.js'))?.[0]??'dev').replace(/^assets\//,'').replace(/\.js$/,'').replace(/[^\w-]/g,'')||'dev'
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/version`,auth:'anonymous',resource:()=>Response.json({build},{headers:{'cache-control':'no-store'}})}))
+ const {version}=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
+ ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/plugin-update`,auth:'required',resource:ownerResource(ctx.connection,pluginUpdateResource(version,'testing'))}))
  for(const skillName of definition.skillNames){const dir=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',dir),text=await readFile(file,'utf8'),[,meta,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:meta.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(dir)},source:'runtime'}))}
  const evaluator=createTestEvaluator({profileDir}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
  const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run})

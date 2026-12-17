@@ -2,6 +2,8 @@
 
 `dsh-plugin-ascend-test` 独立提供「POC 测试」入口（`/model-testing/`），可管理用例、覆盖证据、精度与性能评测。只测已有服务无需安装部署包。长稳仅展示记录。
 
+0.1.2 起，在「POC 测试」标题右侧点 **··· → 检查更新**，或发送「更新测试插件」。点「立即更新」只填入当前插件的更新草稿，核对后手动发送。
+
 ## 安装与首次验收
 
 1. 从[最新正式版](https://github.com/blackballoon1/env-deploy-plugin/releases/latest)取得 `dsh-plugin-ascend-test.tgz` 和同批 `SHA256SUMS`，核对哈希。已安装可用[一句话更新](https://github.com/blackballoon1/env-deploy-plugin/blob/master/docs/插件使用指南.md)。

@@ -11,7 +11,9 @@ const definition = pluginDefinitions[kind]
 const {name, version} = JSON.parse(await readFile(join(dir,'package.json'),'utf8'))
 if (name !== definition.packageName) throw Error('Package identity mismatch')
 await mkdir(join(dir,'dist/host'),{recursive:true})
-await copyFile(join(root,'packages/shared/plugin-manifest.js'),join(dir,'dist/host/plugin-manifest.js'))
+for (const module of ['plugin-manifest.js','plugin-update.js']) {
+  await copyFile(join(root,'packages/shared',module),join(dir,'dist/host',module))
+}
 const defaults = {absWorkingDir:dir, bundle:true, format:'esm', metafile:true}
 const ui = await build({...defaults, entryPoints:['src/client/main.tsx'], outfile:'dist/assets/index.js',
   platform:'browser', target:'es2022', jsx:'automatic', define:{'process.env.NODE_ENV':'"production"'}})
