@@ -31,10 +31,10 @@ dsh-plugin-poctest/             # 本地仓库目录
 ├── resources/                  # [原结构] 历史测试资源
 ├── test/                       # [原结构] 旧版回归测试
 ├── scripts/                    # [共用] 构建与验证
-└── docs/                       # [共用] 用户与开发文档
+└── docs/                       # 安装与使用指南
 ```
 
-[查看完整新旧目录对照](docs/project-structure.md)。`[原结构]` 仅为目录树注释，保留用于兼容和回归。
+`[原结构]` 标记拆分前保留的目录，仅用于兼容和回归。
 
 ## 开发与交付
 
@@ -59,4 +59,4 @@ npm run verify:packages
 
 新功能只修改 `packages/deployment/` 或 `packages/testing/`。共享身份定义在 [packages/shared](packages/shared/plugin-manifest.js)，构建时复制进各包。根目录旧业务源码仅用于兼容和回归，原测试与构建分别用 `npm run test:legacy` 和 `npm run build:legacy`。旧版发布请使用对应历史分支。
 
-[项目结构](docs/project-structure.md) · [开发约定](Agent.md) · [工作台布局](docs/workbench-layout.md) · [构建与发布](docs/development/构建与发布.md) · [历史数据验证](docs/POC历史数据兼容fixture.md)
+开发前请阅读[开发约定](Agent.md)。
