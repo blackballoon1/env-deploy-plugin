@@ -1,11 +1,11 @@
 import {CaseList,moduleName,type CaseMemory} from './CaseList'
 import {DraftLaunch} from './DraftLaunch'
 import {contextDraft,type DraftContext} from './dialogue-templates'
-import {useEffect,useState,useRef} from 'react'
+import {useEffect,useState,useRef,useId} from 'react'
 import {CaseOverview,Definition,Rates} from './CaseOverview'
 import {CapabilityConnections,CapabilityLibrary,type Section,type TestCapability,type Recommendation} from './CapabilityConnections'
 import type {CaseStatus,Totals,PerformanceRule,Prefill} from './case-types'
-import {ClipboardList,Download,FileUp,Ellipsis} from 'lucide-react'
+import {ChevronDown,ClipboardList,Download,FileUp,Ellipsis,ListChecks,Network,Sparkles} from 'lucide-react'
 export type Kind='accuracy'|'performance'|'stability'|'reliability'|'other'
 export interface CaseRow {schema?:'poc-v1'|'poc-v2'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;preconditions?:string;expectedResult?:string;executedAt?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:PerformanceRule}
 export interface Catalog {name:string;version:string;source:string;cases:CaseRow[];capabilities?:TestCapability[];recommendations?:Recommendation[]}
@@ -21,6 +21,7 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
  const [changedCase,setChangedCase]=useState(returnId??''),previewRef=useRef<HTMLDivElement>(null),[section,setSection]=useState<Section>('cases')
  const [draft,setDraft]=useState<Catalog>(),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[reset,setReset]=useState(false)
  const local=useRef<CaseMemory>(new Map())
+ const analysisId=useId()
  const scope=JSON.stringify([sessionId,catalog?.version,config])
  const [review,setReview]=useState(false)
  const current=coverage?.modelConfig===(config||'__project__')&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
@@ -46,6 +47,17 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
       <label className="secondary-button poc-upload-button" title="XLSX ≤ 10 MiB · 导入后先预览，确认后生效" aria-disabled={busy}><FileUp size={15}/>导入清单
         <input type="file" aria-label="导入清单" accept=".xlsx" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void preview(file)}}/>
       </label>
+      {!(draft&&review)&&<>
+        <button type="button" className="secondary-button poc-analysis-toggle" popoverTarget={analysisId}>
+          <Sparkles size={15} aria-hidden="true"/>AI 辅助分析<ChevronDown size={14} aria-hidden="true"/>
+        </button>
+        <div id={analysisId} popover="auto" className="poc-analysis" role="group" aria-label="AI 辅助分析">
+          <DraftLaunch key={scope} sessionId={sessionId} choices={[
+            {title:'整理用例要求',description:'梳理测试目标与验收要求',icon:<ListChecks size={17}/>,text:contextDraft('cases',draftContext??{})},
+            {title:'分析能力关联',description:'匹配已有测试能力',icon:<Network size={17}/>,text:contextDraft('association',draftContext??{})}
+          ]}/>
+        </div>
+      </>}
       <details className="poc-manage" onToggle={e=>{if(!e.currentTarget.open)setReset(false)}}>
         <summary aria-label="清单详情与更多操作" title="清单详情与更多操作"><Ellipsis size={18}/></summary><div>
         <strong>清单详情</strong>
@@ -75,7 +87,6 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
  </section>
  <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
  {section==='cases'?<CaseOverview memory={memory??local.current} scope={scope} focus={changedCase} key={scope} catalog={catalog} coverage={current} configs={configs} sessionId={sessionId} onOpenRun={onOpenRun} onChange={onChange} onPrefill={onPrefill} modelLabel={modelLabel} draftContext={draftContext} onDraft={(value,id)=>{setChangedCase(id);setDraft(value);setReview(true);setMsg('已生成规则预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:section==='links'?<CapabilityConnections catalog={catalog} sessionId={sessionId} focus={changedCase} draftContext={draftContext} onCase={openCase} onDraft={(value,ids)=>{setChangedCase(ids[0]??'');setDraft(value);setReview(true);setMsg('已生成精度关联预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:<CapabilityLibrary catalog={catalog} onCase={openCase}/>}</>:<p>正在读取当前项目的 POC 基线…</p>}
- <details><summary>用对话辅助分析</summary><DraftLaunch sessionId={sessionId} choices={(['cases','association'] as const).map(kind=>({title:kind==='cases'?'整理用例要求':'分析能力关联',text:contextDraft(kind,draftContext??{})}))}/></details>
  </div></div></section>
 }
 function PendingRows({draft,focus}:{draft:Catalog;focus:string}){
