@@ -24,8 +24,7 @@ jobs:
             version=$(node -p "require('./packages/$kind/package.json').version")
             [[ "$GITHUB_REF_NAME" == "ascend-v$version" ]]
           done
-          git merge-base --is-ancestor HEAD refs/remotes/origin/refactor/plugin-split ||
-            git merge-base --is-ancestor HEAD refs/remotes/origin/poc-ye
+          git merge-base --is-ancestor HEAD refs/remotes/origin/master
 
   verify:
     needs: validate
