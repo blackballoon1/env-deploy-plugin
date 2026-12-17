@@ -3,9 +3,9 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { setTimeout as wait } from 'node:timers/promises'
 import { test } from 'node:test'
-import { createSsh2Backend } from '../dsh/infrastructure/ssh/ssh2-backend.js'
-import { createSshService } from '../dsh/infrastructure/ssh/ssh-service.js'
-import { createInferenceVerifier } from '../dsh/service/inference-verification.js'
+import { createSsh2Backend } from '../packages/deployment/dsh/infrastructure/ssh/ssh2-backend.js'
+import { createSshService } from '../packages/deployment/dsh/infrastructure/ssh/ssh-service.js'
+import { createInferenceVerifier } from '../packages/deployment/dsh/service/inference-verification.js'
 
 const target = { hostname: 'node.test', user: 'ops', port: 2222 }
 const request = { directory: '/opt', files: [{ name: 'script.sh', body: 'true' }] }

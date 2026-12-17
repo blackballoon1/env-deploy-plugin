@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,mkdir,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {chatWorkbook,workbookLimit} from '../dsh/evaluation-project.js'
+import {chatWorkbook,workbookLimit} from '../packages/testing/dsh/evaluation-project.js'
 
 const bytes=Buffer.from('test'), ref={name:'客户.xlsx',bytes:4,attachmentId:'sha256:'+'a'.repeat(64)}
 const event=(seq,attachment,kind='user')=>({seq,type:'user/message',data:{role:'user',source:{kind},content:[{type:'file',attachment}]}})

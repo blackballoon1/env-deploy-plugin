@@ -3,9 +3,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { inspectLocalUpload } from '../dsh/infrastructure/ssh/local-upload-source.js'
-import { uploadLocalFile } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
-import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
+import { inspectLocalUpload } from '../packages/deployment/dsh/infrastructure/ssh/local-upload-source.js'
+import { uploadLocalFile } from '../packages/deployment/dsh/infrastructure/ssh/ssh2-sftp.js'
+import { registerSshExecTool } from '../packages/deployment/dsh/tools/ssh-tools.js'
 
 const hostId = 'ssh-1234567890abcdef1234567890abcdef'
 const caller = { agent: { session: { id: 'chat-1' } }, callId: 'call-1' }

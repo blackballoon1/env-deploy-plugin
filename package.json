@@ -11,24 +11,19 @@
   "scripts": {
     "build": "npm run build:packages",
     "test": "npm run build && npm run test:split",
-    "check": "tsc -p tsconfig.split.json && npm test",
+    "check": "tsc --noEmit && npm test",
     "prepack": "node -e \"console.error('Root is not a plugin. Run npm run verify:packages instead.');process.exit(1)\"",
-    "dev:legacy": "vite --host 127.0.0.1",
-    "test:legacy": "node --experimental-strip-types --test test/*.test.js",
     "test:sla-ramp": "node --test test/sla-ramp-worker.integration.mjs",
     "test:skill-python": "node --test --test-isolation=none test/official-docs-python.integration.js",
     "demo:dsh": "node scripts/launch-demo.mjs",
-    "build:legacy": "node scripts/build.mjs",
-    "build:internal": "tsc --noEmit && vite build --base ./ && npm run build:host",
-    "build:host": "node scripts/build-host.mjs",
-    "preview:legacy": "vite preview --host 127.0.0.1",
     "build:deployment": "npm run build --workspace=dsh-plugin-ascend-deploy",
     "build:testing": "npm run build --workspace=dsh-plugin-ascend-test",
     "build:packages": "npm run build:deployment && npm run build:testing",
-    "test:split": "node --test --test-concurrency=1 scripts/package-split.test.mjs scripts/split-runtime.test.mjs scripts/split-lifecycle.test.mjs dsh/shared/plugin-manifest.test.js",
-    "verify:packages": "tsc -p tsconfig.split.json && node scripts/verify-split-packages.mjs && npm run test:split",
+    "test:split": "node --test --test-concurrency=1 scripts/package-split.test.mjs scripts/split-runtime.test.mjs scripts/split-lifecycle.test.mjs test/plugin-manifest.test.js",
+    "verify:packages": "tsc --noEmit && node scripts/verify-split-packages.mjs && npm run test:split",
     "verify:compat": "node scripts/verify-compat.mjs",
-    "test:migration": "node scripts/compat-fixture.mjs"
+    "test:migration": "node scripts/compat-fixture.mjs",
+    "test:regression": "node --experimental-strip-types --test --test-concurrency=1 test/*.test.js"
   },
   "devDependencies": {
     "@types/react": "^19.2.0",
@@ -39,8 +34,7 @@
     "lucide-react": "^0.468.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "typescript": "~5.9.3",
-    "vite": "^7.3.6"
+    "typescript": "~5.9.3"
   },
   "dependencies": {
     "saxes": "6.0.0",

@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   approvedPort, deploymentPlanSchema, deploymentPreviewSchema,
   validateDeploymentPlan, validateDeploymentPreview,
-} from '../dsh/domain/deployment-plan.js'
+} from '../packages/deployment/dsh/domain/deployment-plan.js'
 
 const preview = (node) => validateDeploymentPreview({ nodes: [{ target: 'ops@node-01', role: 'prefill', ...node }] })
 const plan = (node) => validateDeploymentPlan({

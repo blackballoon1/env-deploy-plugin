@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { registerDeploymentPreviewTool } from '../dsh/tools/deployment-preview.js'
-import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
-import { deploymentMachines, monitoringMachines, sessionMachines, workbenchMachineIps } from '../src/client/machine-inventory.js'
-import { machineName } from '../src/client/machine-name.js'
-import { registerSshExecTool } from '../dsh/tools/ssh-tools.js'
+import { registerDeploymentPreviewTool } from '../packages/deployment/dsh/tools/deployment-preview.js'
+import { registerMachineInfoTool } from '../packages/deployment/dsh/tools/machine-info.js'
+import { deploymentMachines, monitoringMachines, sessionMachines, workbenchMachineIps } from '../packages/deployment/src/client/machine-inventory.js'
+import { machineName } from '../packages/deployment/src/client/machine-name.js'
+import { registerSshExecTool } from '../packages/deployment/dsh/tools/ssh-tools.js'
 
-const client = readFileSync(new URL('../dsh/client.js', import.meta.url), 'utf8')
+const client = readFileSync(new URL('../packages/deployment/dsh/client.js', import.meta.url), 'utf8')
 
 const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
@@ -140,12 +140,11 @@ test('原生输入框模板仅在当前工作台可见，编辑后追加且不�
   const find = (node, predicate) => node && typeof node === 'object' && (predicate(node) ? node : node.children.map(child => find(child, predicate)).find(Boolean))
   const control = (predicate) => find(picker(), predicate).props
   const preview = () => control(node => node.props?.['aria-label'] === '模板预览')
-  control(node => node.type === 'button' && node.children.includes('POC 用例进度')).onClick()
-  assert.equal(preview().value, '查询项目进度')
+  for (const name of ['POC 用例进度', '定长上下文与前缀缓存']) {
+    assert.ok(!find(picker(), node => node.type === 'button' && node.children.includes(name)))
+  }
   control(node => node.type === 'button' && node.children.includes('部署模型')).onClick()
   assert.equal(preview().value, '部署草稿')
-  control(node => node.type === 'button' && node.children.includes('定长上下文与前缀缓存')).onClick()
-  assert.equal(preview().value, '定长草稿')
   assert.equal(edits.length, 0)
   preview().onChange({ target: { value: '修改后的草稿' } })
   control(node => node.type === 'button' && node.children.includes('填入对话框')).onClick()

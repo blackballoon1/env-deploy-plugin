@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createCaseCatalog} from '../dsh/case-catalog.js'
-import {createCaseRecords} from '../dsh/case-management.js'
-import {createEvaluationService} from '../dsh/evaluation.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
+import {createCaseCatalog} from '../packages/testing/dsh/case-catalog.js'
+import {createCaseRecords} from '../packages/testing/dsh/case-management.js'
+import {createEvaluationService} from '../packages/testing/dsh/evaluation.js'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
 
 test('current built-in baseline: manual reliability, new fixed rule via HTTP, chat activation, no retroactive credit or inference',async t=>{
   const root=await mkdtemp(join(tmpdir(),'poc-unified-'));t.after(()=>rm(root,{recursive:true,force:true}))

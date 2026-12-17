@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { inspectedMachineFacts } from '../dsh/domain/ssh-inspection.js'
-import { businessInterface } from '../dsh/shared/network-interfaces.js'
+import { inspectedMachineFacts } from '../packages/deployment/dsh/domain/ssh-inspection.js'
+import { businessInterface } from '../packages/deployment/dsh/shared/network-interfaces.js'
 
 test('虚拟网卡与容器网桥不算业务网卡', () => {
   for (const name of ['lo', 'docker0', 'docker_gwbridge', 'br-3f2a1c9d8e7b', 'veth1a2b3c', 'virbr0',

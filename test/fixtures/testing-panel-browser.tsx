@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
-import {contextDraft,type DraftContext} from '../../src/client/dialogue-templates'
-import { DraftLaunch } from '../../src/client/DraftLaunch'
-import { TestingPanel } from '../../src/client/TestingPanel'
+import {contextDraft,type DraftContext} from '../../packages/testing/src/client/dialogue-templates'
+import { DraftLaunch } from '../../packages/testing/src/client/DraftLaunch'
+import { TestingPanel } from '../../packages/testing/src/client/TestingPanel'
 
 // This fixture never reaches a backend: all fetches must match the mock route.
 const runs:any[] = [], posts:any[] = [], gets:URLSearchParams[] = []

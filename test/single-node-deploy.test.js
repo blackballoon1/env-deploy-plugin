@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import { registerSingleNodeDeployTool } from '../dsh/tools/single-node-deploy.js'
-import { createSingleNodeDeploymentService } from '../dsh/service/single-node-deployment.js'
-import { buildSingleNodePlan, checkedLaunch } from '../dsh/domain/single-node-plan.js'
+import { registerSingleNodeDeployTool } from '../packages/deployment/dsh/tools/single-node-deploy.js'
+import { createSingleNodeDeploymentService } from '../packages/deployment/dsh/service/single-node-deployment.js'
+import { buildSingleNodePlan, checkedLaunch } from '../packages/deployment/dsh/domain/single-node-plan.js'
 
 const cfg={target:'registered',model:'org/Qwen',image:'registry.example:5000/ascend:v1',imageId:`sha256:${'b'.repeat(64)}`,weightsPath:'/data/qwen',scriptDirectory:'/opt/ascend/jobs',devices:[2,3],servicePort:9000,containerName:'qwen',preset:'qwen-w8a8-tp2'}
 const cid='a'.repeat(64), owner={agent:{session:{id:'one'}}}

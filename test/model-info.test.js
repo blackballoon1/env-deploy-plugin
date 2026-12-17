@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { registerModelInfoTool } from '../dsh/tools/model-info.js'
-import { emptySnapshot, pendingModelSnapshot } from '../src/client/model.ts'
+import { registerModelInfoTool } from '../packages/deployment/dsh/tools/model-info.js'
+import { emptySnapshot, pendingModelSnapshot } from '../packages/deployment/src/client/model.ts'
 
 const tool = registerModelInfoTool({ tools: { register: (definition) => definition } })
 const caller = { agent: { session: { id: 'test-session' } } }

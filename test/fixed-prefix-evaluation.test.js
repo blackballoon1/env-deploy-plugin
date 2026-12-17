@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {EventEmitter} from 'node:events'
 import {PassThrough} from 'node:stream'
-import {evaluationLoad} from '../dsh/domain/performance-evaluation.js'
-import {fixedPrefixResult,rampResult,fixedBudget} from '../dsh/domain/fixed-prefix.js'
-import {createEvaluationService} from '../dsh/evaluation.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
+import {evaluationLoad} from '../packages/testing/dsh/domain/performance-evaluation.js'
+import {fixedPrefixResult,rampResult,fixedBudget} from '../packages/testing/dsh/domain/fixed-prefix.js'
+import {createEvaluationService} from '../packages/testing/dsh/evaluation.js'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
 
 const input={testType:'performance',performanceMode:'fixed_prefix',modelConfig:'fixture_chat',location:'local',inputTokens:100,outputTokens:8,multiPrefixes:2,concurrency:2,numPrompts:4}
 const p=evaluationLoad(input)
@@ -98,9 +98,9 @@ test('zero-traffic HTTP plan binds local workload and one-use confirmation; pers
 test('chat plan binds SSH identity and port; default runner sends standalone script and captures partial evidence without network',async t=>{
   let invocation
   const partial=result();partial.performanceEvidence.groups.splice(1);partial.failure='fixed-prefix-warmup'
-  const {machines,chat,post,done}=await fixture(t,{sshStream:(target,argv,opts)=>{
-    invocation={target,argv,opts}
-    partial.performanceEvidence.runId=JSON.parse(Buffer.from(argv.at(-1).slice(1,-1),'base64')).runId
+  const {machines,chat,post,done}=await fixture(t,{sshStream:(target,script,payload,opts)=>{
+    invocation={target,script,payload,opts}
+    partial.performanceEvidence.runId=payload.runId
     const child=Object.assign(new EventEmitter(),{stdout:new PassThrough(),stderr:new PassThrough(),kill(){}})
     setImmediate(()=>{child.stdout.write(JSON.stringify({result:partial})+'\n');child.emit('close',0)})
     return child
@@ -110,6 +110,6 @@ test('chat plan binds SSH identity and port; default runner sends standalone scr
   machines[0].port=2200;assert.equal((await post(start)).status,400);machines[0].port=2222
   assert.equal((await post(start)).status,202);const run=await done
   assert.equal(run.status,'incomplete');assert.equal(run.fixedPrefixResult.groups.length,1);assert.equal(run.caseCoverage,undefined)
-  assert.equal(invocation.target,'test-eval');assert.equal(invocation.opts.port,2222);assert.match(invocation.argv.at(-2),/Standalone, data-only vLLM/)
-  const args=JSON.parse(Buffer.from(invocation.argv.at(-1).slice(1,-1),'base64'));assert.deepEqual(args.performance,p);assert.equal(args.runId,run.runId)
+  assert.equal(invocation.target,'test-eval');assert.equal(invocation.opts.port,2222);assert.equal(invocation.opts.kind,'fixed');assert.match(invocation.script,/Standalone, data-only vLLM/)
+  const args=invocation.payload;assert.deepEqual(args.performance,p);assert.equal(args.runId,run.runId)
 })

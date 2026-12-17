@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm,writeFile,readFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createCaseCatalog,builtinWorkbookPath} from '../dsh/case-catalog.js'
-import {coverageSummary,finishCases} from '../dsh/case-coverage.js'
-import {createEvaluationService} from '../dsh/evaluation.js'
-import {planPerformanceCases,validatePerformanceRule} from '../dsh/domain/performance-cases.js'
+import {createCaseCatalog,builtinWorkbookPath} from '../packages/testing/dsh/case-catalog.js'
+import {coverageSummary,finishCases} from '../packages/testing/dsh/case-coverage.js'
+import {createEvaluationService} from '../packages/testing/dsh/evaluation.js'
+import {planPerformanceCases,validatePerformanceRule} from '../packages/testing/dsh/domain/performance-cases.js'
 
 const load={performanceMode:'fixed_prefix',inputTokens:100,outputTokens:4,multiPrefixes:2,concurrency:4,numPrompts:4}
 const input={...load,testType:'performance',location:'local',modelConfig:'fixture_chat'}
@@ -68,7 +68,7 @@ test('ramp compares the selected scenario, not common peak; unseen target stays 
 import {createHash} from 'node:crypto'
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {readEvaluationWorker} from '../dsh/evaluation.js'
+import {readEvaluationWorker} from '../packages/testing/dsh/evaluation.js'
 
 test('explicit custom-module rule reclassifies a derived revision only; reliability, stability and natural rules remain isolated',async t=>{
   const dir=await temp(t),catalogs=createCaseCatalog(dir),owner='project'

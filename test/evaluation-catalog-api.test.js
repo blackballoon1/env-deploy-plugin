@@ -6,10 +6,10 @@ import {Readable} from 'node:stream'
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createCaseCatalog,builtinWorkbookPath} from '../dsh/case-catalog.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
-import {evaluationProjects} from '../dsh/evaluation-project.js'
-import {createEvaluationService} from '../dsh/evaluation.js'
+import {createCaseCatalog,builtinWorkbookPath} from '../packages/testing/dsh/case-catalog.js'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
+import {evaluationProjects} from '../packages/testing/dsh/evaluation-project.js'
+import {createEvaluationService} from '../packages/testing/dsh/evaluation.js'
 
 // Exercise the production resource handler over HTTP and the registered dialogue tool
 // against the same persistent catalog, project index and run store. Only inference is fake.

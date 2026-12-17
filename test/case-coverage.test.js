@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp,writeFile,rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { bindCases,finishCases,coverageSummary,planCases,verifiedScore } from '../dsh/case-coverage.js'
-import { createEvaluationService } from '../dsh/evaluation.js'
+import { bindCases,finishCases,coverageSummary,planCases,verifiedScore } from '../packages/testing/dsh/case-coverage.js'
+import { createEvaluationService } from '../packages/testing/dsh/evaluation.js'
 const c = {id:'a',title:'门槛',kind:'accuracy',dataset:'gsm8k',scope:'full',threshold:85}
 const catalog = {version:'v1',source:'builtin',name:'test',cases:[c,{...c,id:'b',threshold:0},{...c,id:'c',threshold:null},{...c,id:'p',kind:'performance'}]}
 const source = 'outputs/stamp/results/chat/gsm8k.json'

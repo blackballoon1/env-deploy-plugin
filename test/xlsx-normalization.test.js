@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
-import {builtinWorkbookPath,createCaseCatalog,maxWorkbookBytes} from '../dsh/case-catalog.js'
-import {parseCaseWorkbook} from '../dsh/infrastructure/storage/case-workbook.js'
+import {builtinWorkbookPath,createCaseCatalog,maxWorkbookBytes} from '../packages/testing/dsh/case-catalog.js'
+import {parseCaseWorkbook} from '../packages/testing/dsh/infrastructure/storage/case-workbook.js'
 async function rewriteWorkbook(change){
  const zip=await yauzl.fromBufferPromise(await readFile(builtinWorkbookPath)),entries=new Map()
  for await(const e of zip.eachEntry()){const chunks=[];for await(const b of await zip.openReadStreamPromise(e))chunks.push(b);entries.set(e.fileName,Buffer.concat(chunks).toString('utf8'))}zip.close();change(entries)

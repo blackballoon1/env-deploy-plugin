@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { deploymentRunsResource } from '../dsh/infrastructure/http/single-node-run-view.js'
+import { deploymentRunsResource } from '../packages/deployment/dsh/infrastructure/http/single-node-run-view.js'
 
 test('execution monitor distinguishes opaque single-node views from legacy views', async () => {
   const route = deploymentRunsResource({ response: () => new Response('legacy') }, { viewStatus: id => id === 'grant' ? { jobId: 'job', stage: 'verify', status: 'succeeded', model: 'M', target: 'node', evidence: 'inference passed', events: [{ at: '2026-01-01', stage: 'verify', message: 'inference passed' }] } : null })

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
-import { validatePerformanceRule, planPerformanceCases, bindPerformanceCases, performanceCaseMetrics } from '../dsh/domain/performance-cases.js'
-import { finishCases,coverageSummary } from '../dsh/case-coverage.js'
-import { createEvaluationService } from '../dsh/evaluation.js'
+import { validatePerformanceRule, planPerformanceCases, bindPerformanceCases, performanceCaseMetrics } from '../packages/testing/dsh/domain/performance-cases.js'
+import { finishCases,coverageSummary } from '../packages/testing/dsh/case-coverage.js'
+import { createEvaluationService } from '../packages/testing/dsh/evaluation.js'
 
 const rule={dataset:'gsm8k',concurrency:4,numPrompts:32,inputLength:'natural',metrics:['ttft_p95']}
 const input={testType:'performance',modelConfig:'models_a',dataset:'gsm8k',concurrency:4,numPrompts:32}

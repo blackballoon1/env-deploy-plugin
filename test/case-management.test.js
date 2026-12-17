@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createCaseRecords,normalizeRecord,managedCoverage,projectScope} from '../dsh/case-management.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
-import {bindCases} from '../dsh/case-coverage.js'
+import {createCaseRecords,normalizeRecord,managedCoverage,projectScope} from '../packages/testing/dsh/case-management.js'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
+import {bindCases} from '../packages/testing/dsh/case-coverage.js'
 
 const catalog={source:'uploaded',version:'abc',cases:[{id:'R',module:'故障恢复',kind:'reliability',title:'应用恢复'},{id:'X',module:'客户侧',kind:'other',title:'客户确认'},{id:'G',module:'精度',kind:'accuracy',scope:'full',dataset:'gsm8k',threshold:90,title:'全量'}]}
 const record={method:'manual',state:'completed',operator:'tester',executedAt:'2024-01-01T00:00:00Z',note:'实测 35 秒恢复',verdict:'passed'}

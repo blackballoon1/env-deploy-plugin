@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deploymentStages } from '../src/client/deployment-stages.ts'
-import { realDeploymentPlan } from '../src/client/real-deployment-summary.ts'
+import { deploymentStages } from '../packages/deployment/src/client/deployment-stages.ts'
+import { realDeploymentPlan } from '../packages/deployment/src/client/real-deployment-summary.ts'
 
 const task = { id: 'task-real', model: 'DeepSeek-V4.1-Flash', status: 'planning', planVersion: 0, startedAt: null, finishedAt: null }
 

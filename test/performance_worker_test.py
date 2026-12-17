@@ -13,7 +13,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-W = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+W = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
 G = W['performance_run'].__globals__
 CONFIG = '''from ais_bench.benchmark.models import VLLMCustomAPIChat
 models = [dict(type=VLLMCustomAPIChat, attr='service', model='reviewed', stream=False, batch_size=13,

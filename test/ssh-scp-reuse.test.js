@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { registerSshScpTool } from '../dsh/tools/ssh-scp.js'
-import { inspectRemoteFiles } from '../dsh/infrastructure/ssh/ssh2-sftp.js'
+import { registerSshScpTool } from '../packages/deployment/dsh/tools/ssh-scp.js'
+import { inspectRemoteFiles } from '../packages/deployment/dsh/infrastructure/ssh/ssh2-sftp.js'
 
 const agent = { session: { id: 'session' } }
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')

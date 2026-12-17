@@ -1,5 +1,5 @@
 ﻿import {createRoot} from 'react-dom/client'
-import {CaseCatalogPanel,type Catalog} from '../../src/client/CaseCatalogPanel'
+import {CaseCatalogPanel,type Catalog} from '../../packages/testing/src/client/CaseCatalogPanel'
 const catalog:Catalog={name:'active.xlsx',version:'v1',source:'uploaded',cases:Array.from({length:5000},(_,i)=>({id:`POC-${i+1}`,schema:'poc-v2',title:`验证项 ${i+1}`,module:i%2?'精度':'性能',kind:i%2?'accuracy':'performance',steps:'按说明执行',expectedResult:`验收值-${i+1}。`}))}
 const coverage={modelConfig:'__project__',total:5000,applicable:4999,covered:1,failed:1,coveredIds:['POC-1'],rows:catalog.cases.map((c,i)=>({id:c.id,capability:i===5?'unlinked':'supported',state:i===2?'excluded':i?'pending':'completed',verdict:i?null:'failed'}))}
 const wait=()=>new Promise(r=>setTimeout(r,60))

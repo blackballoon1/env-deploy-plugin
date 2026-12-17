@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-const entry = fileURLToPath(new URL('../skills/vllm-ascend-deployment/scripts/official_docs.py', import.meta.url))
+const entry = fileURLToPath(new URL('../packages/deployment/skills/vllm-ascend-deployment/scripts/official_docs.py', import.meta.url))
 const python = process.env.PYTHON || 'python'
 const version = 'v0.30.0'
 const model = 'Fixture-Model'

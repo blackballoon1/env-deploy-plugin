@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { terminalRows, terminalText } from '../src/client/log-terminal.ts'
+import { terminalRows, terminalText } from '../packages/deployment/src/client/log-terminal.ts'
 
 const row = (message, lineEnding, changes) => ({
   machineId: 'host-a', componentId: 'run-01', stream: 'stdout', message, lineEnding, ...changes,

@@ -13,7 +13,5 @@
     "noUnusedParameters": true,
     "skipLibCheck": true
   },
-  "include": ["src"],
-  // Superseded demo UI; none of these modules are imported by the current workbench.
-  "exclude": ["src/client/Agent.tsx", "src/client/demo.ts", "src/client/skill-workflow.ts", "src/client/workflow.ts"]
+  "include": ["packages/deployment/src/client/main.tsx", "packages/testing/src/client/main.tsx"]
 }

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {mkdtemp, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {createEvaluationService, readEvaluationWorker} from '../dsh/evaluation.js'
+import {createEvaluationService, readEvaluationWorker} from '../packages/testing/dsh/evaluation.js'
 
 test('real Python ramp summary crosses the host protocol, stops at SLA and survives persistence',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'ramp-adapter-'));t.after(()=>rm(dir,{recursive:true,force:true}))

@@ -3,7 +3,7 @@ from pathlib import Path
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-out = Path(__file__).resolve().parents[1] / 'resources/baselines/poc-offline-v2.xlsx'
+out = Path(__file__).resolve().parents[1] / 'packages/testing/resources/baselines/poc-offline-v2.xlsx'
 out.parent.mkdir(parents=True, exist_ok=True)
 rows = [('编号', '模块', '事项', '操作步骤', '结果'),
         ('ACC-GSM8K', '精度', 'GSM8K 全量精度验收（示例）', '使用 AISBench 运行 GSM8K 标准 test 全量 1319 题，核对逐题样本完整度和准确率。', '示例预期：准确率不低于 80%，非客户验收标准。'),

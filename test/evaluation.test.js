@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { createEvaluationService, listEvaluationModelConfigs, readEvaluationWorker } from '../dsh/evaluation.js'
+import { createEvaluationService, listEvaluationModelConfigs, readEvaluationWorker } from '../packages/testing/dsh/evaluation.js'
 
 const request = {location:'local', dataset:'gsm8k', modelConfig:'verified_chat', confirmed:true}
 async function fixture(t, options = {}) {

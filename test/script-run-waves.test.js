@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { createScriptRuns, MAX_ACTIVE_SCRIPT_RUNS } from '../dsh/service/script-runs.js'
-import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
+import { createScriptRuns, MAX_ACTIVE_SCRIPT_RUNS } from '../packages/deployment/dsh/service/script-runs.js'
+import { registerScriptRunTool } from '../packages/deployment/dsh/tools/script-run-tool.js'
 
 const caller = (id = 'alice', signal) => ({ agent: { session: { id } }, signal })
 const first = { target: 'ops@one', path: '/opt/service/start.sh', kind: 'script' }

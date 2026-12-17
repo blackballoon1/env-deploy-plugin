@@ -6,7 +6,7 @@ import hashlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
-worker=runpy.run_path(str(Path(__file__).resolve().parents[2]/'dsh/evaluation-worker.py'))
+worker=runpy.run_path(str(Path(__file__).resolve().parents[2]/'packages/testing/dsh/evaluation-worker.py'))
 G=worker['run'].__globals__
 root=Path(sys.argv[1]).resolve();root.mkdir(parents=True,exist_ok=True)
 pinned=b'pinned template bytes';template=root/'template.py';template.write_bytes(pinned)

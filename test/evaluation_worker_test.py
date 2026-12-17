@@ -18,7 +18,7 @@ def fixture_dir():
         shutil.rmtree(path)
 import unittest
 
-collect = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh' / 'evaluation-worker.py'))['collect']
+collect = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh' / 'evaluation-worker.py'))['collect']
 
 
 class ResultEvidence(unittest.TestCase):
@@ -39,7 +39,7 @@ class ResultEvidence(unittest.TestCase):
                 source='outputs/stamp/results/chat/gsm8k.json')])
 
     def test_split_evidence_matches_real_predictions_details_and_aggregate(self):
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
         with fixture_dir() as tmp:
             root = Path(tmp).resolve()
             source = 'outputs/stamp/results/chat/gsm8k.json'
@@ -67,7 +67,7 @@ class ResultEvidence(unittest.TestCase):
             self.assertEqual(worker['verified_split'](pred), [])
 
     def test_aime2024_matches_samples_and_rejects_partial_or_corrupt_outputs(self):
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
         with fixture_dir() as tmp:
             root = tmp.resolve()
             source = 'outputs/stamp/results/chat/aime2024.json'
@@ -100,7 +100,7 @@ class ResultEvidence(unittest.TestCase):
 
 class NewDatasetPreflight(unittest.TestCase):
     def test_lcb_predictions_reject_missing_and_duplicate_samples(self):
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
         with fixture_dir() as tmp:
             pred = tmp / 'stamp/predictions/chat/lcb_code_generation_v4_v5_v6.jsonl'
             pred.parent.mkdir(parents=True)
@@ -115,7 +115,7 @@ class NewDatasetPreflight(unittest.TestCase):
             self.assertIsNone(check(rows))
 
     def test_registry_rejects_unverified_data_and_collects_pass_at_one(self):
-        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'dsh/evaluation-worker.py'))
+        worker = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
         with fixture_dir() as tmp:
             self.assertFalse(worker['valid_aime2026'](tmp / 'missing.jsonl'))
             self.assertFalse(worker['valid_lcb_data'](tmp))

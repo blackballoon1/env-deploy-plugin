@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import {
   createMetricsSampler, parseDiskUsage, parseMemInfo, parseNpuSmi,
-} from '../dsh/service/metrics-sampler.js'
-import { validateTarget } from '../dsh/domain/ssh-target.js'
-import { metricsResource } from '../dsh/infrastructure/http/metrics-resource.js'
+} from '../packages/deployment/dsh/service/metrics-sampler.js'
+import { validateTarget } from '../packages/deployment/dsh/domain/ssh-target.js'
+import { metricsResource } from '../packages/deployment/dsh/infrastructure/http/metrics-resource.js'
 
 // 真实采集自一台 8 卡 × 2 芯片的 Ascend910 机器（npu-smi 26.2.rc1）。
 const fixture = await readFile(new URL('./fixtures/npu-smi-info-a3.txt', import.meta.url), 'utf8')

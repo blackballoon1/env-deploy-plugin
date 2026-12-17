@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {contextDraft,acceptanceDraft} from '../src/client/dialogue-templates.ts'
+import {contextDraft,acceptanceDraft} from '../packages/testing/src/client/dialogue-templates.ts'
 const context={model:'glm5.3',machine:'192.0.2.8:2222',performanceDataset:'textvqa',accuracyDataset:'aime2024',concurrency:2,numPrompts:8,password:'do-not-disclose'}
 test('all templates use display context only and leave execution pending',()=>{
   for(const kind of ['deploy','accuracy','performance','fixedPrefix','image']){const draft=contextDraft(kind,context);assert.match(draft,/glm5\.3/);assert.match(draft,/192\.0\.2\.8:2222/);assert.doesNotMatch(draft,/do-not-disclose/)}

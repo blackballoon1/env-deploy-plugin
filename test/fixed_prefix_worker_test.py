@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-W = runpy.run_path(str(Path(__file__).resolve().parents[1]/'dsh/fixed-prefix-worker.py'))
+W = runpy.run_path(str(Path(__file__).resolve().parents[1]/'packages/testing/dsh/fixed-prefix-worker.py'))
 G = W['run'].__globals__
 P = dict(mode='fixed_prefix',inputTokens=20,outputTokens=3,concurrency=3,multiPrefixes=2,numPrompts=5)
 CONFIG = """from ais_bench.benchmark.models import VLLMCustomAPIChat

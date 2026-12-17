@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ownerResource } from '../dsh/infrastructure/http/workbench-access.js'
-import { redeploymentResource } from '../dsh/infrastructure/http/redeployment-resource.js'
-import { registerDeploymentTaskTool } from '../dsh/tools/deployment-task-tool.js'
+import { ownerResource } from '../packages/deployment/dsh/infrastructure/http/workbench-access.js'
+import { redeploymentResource } from '../packages/deployment/dsh/infrastructure/http/redeployment-resource.js'
+import { registerDeploymentTaskTool } from '../packages/deployment/dsh/tools/deployment-task-tool.js'
 
 const url = 'http://localhost:59610/model-deployment/redeployment?sessionId=s1&taskId=previous-deploy'
 const draft = { id: 'new-deploy', sourceTaskId: 'previous-deploy', status: 'planning', planVersion: 1 }

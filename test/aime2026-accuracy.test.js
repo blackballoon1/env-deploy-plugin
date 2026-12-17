@@ -5,10 +5,10 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {spawn} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
-import {readEvaluationWorker} from '../dsh/evaluation.js'
-import {verifiedScore,planCases,finishCases,coverageSummary} from '../dsh/case-coverage.js'
-import {accuracyEligibility,describeCatalog,deriveAccuracyCases} from '../dsh/domain/case-suggestions.js'
-import {datasetConfigs} from '../dsh/evaluation.js'
+import {readEvaluationWorker} from '../packages/testing/dsh/evaluation.js'
+import {verifiedScore,planCases,finishCases,coverageSummary} from '../packages/testing/dsh/case-coverage.js'
+import {accuracyEligibility,describeCatalog,deriveAccuracyCases} from '../packages/testing/dsh/domain/case-suggestions.js'
+import {datasetConfigs} from '../packages/testing/dsh/evaluation.js'
 
 test('recommendations distinguish AIME 2024 / AIME 2026, spelling typo, ambiguous and composite cases',()=>{
  const rows=[['24','精度','aimi 2024',''],['26','精度','aime2026',''],['amb','精度','AIME 2024 / AIME 2026',''],['rel','可靠性','重启后 AIME2026 精度验证','重启后验证精度仍一致'],['sample','精度','AIME 2026 抽样 pass@4','抽取部分题目，多次采样'],['bad','精度','AIME 2028','']].map(([id,module,title,steps])=>({id,module,kind:module==='可靠性'?'reliability':'accuracy',schema:'poc-v2',title,steps}))

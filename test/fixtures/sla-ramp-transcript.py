@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-worker = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'dsh/fixed-prefix-worker.py'))
+worker = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'packages/testing/dsh/fixed-prefix-worker.py'))
 globals_ = worker['run'].__globals__
 spec = dict(runId=sys.argv[1], modelConfig='fixture_chat', maxModelLen=4096, configSha256='a'*64)
 params = dict(mode='fixed_prefix', inputTokens=64, outputTokens=8, multiPrefixes=2, numPrompts=4, concurrency=4, ramp=True, slaTtftMs=10, slaTpotMs=10)

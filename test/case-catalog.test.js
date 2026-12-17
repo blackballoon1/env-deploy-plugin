@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
-import {legacyBuiltinWorkbookPath,templateWorkbookPath,builtinExecutionRow,createCaseCatalog,maxWorkbookBytes} from '../dsh/case-catalog.js'
+import {legacyBuiltinWorkbookPath,templateWorkbookPath,builtinExecutionRow,createCaseCatalog,maxWorkbookBytes} from '../packages/testing/dsh/case-catalog.js'
 
 // Create stored (uncompressed) XML test variants of the genuine editable baseline.
 async function variant(change, path=legacyBuiltinWorkbookPath) {

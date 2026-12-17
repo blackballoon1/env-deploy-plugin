@@ -4,7 +4,7 @@
 
 ## 项目结构与依赖方向
 
-根目录只管理工作区、构建与验证。根级 `dsh/`、`src/`、`skills/`、`locale/`、`resources/` 及旧测试冻结，仅作历史兼容与回归。新功能、修复和 Skill 改动写入所属插件，勿在旧版做镜像修改。
+根目录只管理工作区、构建与验证。`test/` 直接验证两个插件的源码，`test/fixtures/legacy/` 仅保留旧版兼容测试需要的模块和基线，不得作为业务依赖。新功能、修复和 Skill 改动写入所属插件，勿在旧版做镜像修改。
 
 - `packages/deployment/`（模型部署）：部署、通用 SSH、脚本、监控、日志和推理验收。入口为 [Host](packages/deployment/dsh/host.js) 和 [Client](packages/deployment/dsh/client.js)。
 - `packages/testing/`（POC 测试）：用例、覆盖、评测与独立评测机。入口为 [Host](packages/testing/dsh/host.js) 和 [Client](packages/testing/dsh/client.js)。遵循现有 `dsh/case-*.js`、`dsh/evaluation*.js`、`dsh/domain/` 和 `dsh/infrastructure/` 分工，不为对齐部署包强建目录。
@@ -51,5 +51,5 @@
 
 - 先阅读相关实现和测试，保留工作区原有改动，不顺手改无关范围。新增模块前先确认所属层及依赖方向。
 - 优先写针对行为的测试。SSH、存储和 DSH 注册测试优先注入替身；新增或修改 I/O 时覆盖适用的失败、取消和资源释放场景。默认不连接真实机器或使用真实凭据。
-- 在根目录运行 `npm run build` 构建双包，以 `npm run verify:packages` 为主验证，覆盖制品、单装、组合安装与生命周期。已有构建产物时可用 `npm run test:split` 快速回归。不要用 `npm run build:legacy`、`npm run test:legacy` 或根目录 `npm pack` 代替双包构建与验收。
+- 在根目录运行 `npm run build` 构建双包，以 `npm run verify:packages` 为主验证，覆盖制品、单装、组合安装与生命周期。已有构建产物时可用 `npm run test:split` 快速回归。业务回归使用 `npm run test:regression`，不要在根目录执行 `npm pack`。
 - 若 Windows 沙箱限制 Node 测试子进程，可按工作区 `test:split` 的文件列表用 `node --test --test-isolation=none` 单进程检查；明确说明未完成的验证。通过源码测试不等于已验证制品、重载 DSH 或完成人工交互验收。

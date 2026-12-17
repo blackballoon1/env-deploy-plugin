@@ -1,5 +1,5 @@
 import {createRoot} from 'react-dom/client'
-import {CaseCatalogPanel,type Catalog} from '../../src/client/CaseCatalogPanel'
+import {CaseCatalogPanel,type Catalog} from '../../packages/testing/src/client/CaseCatalogPanel'
 const posts:any[]=[];const fetches:string[]=[];let activated=false
 const calls:any[]=[
  {id:'case-24',kind:'accuracy',module:'精度',schema:'poc-v2',title:'aimi 2024',steps:'30 problems'},

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { createScriptRuns } from '../dsh/service/script-runs.js'
-import { registerScriptRunTool } from '../dsh/tools/script-run-tool.js'
+import { createScriptRuns } from '../packages/deployment/dsh/service/script-runs.js'
+import { registerScriptRunTool } from '../packages/deployment/dsh/tools/script-run-tool.js'
 
 const user = { agent: { session: { id: 'alice' } }, callId: 'call' }
 const input = { target: 'ops@node-01', path: '/opt/model ops/download.sh', kind: 'weights' }

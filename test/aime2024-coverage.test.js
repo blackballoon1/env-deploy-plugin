@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createCaseCatalog } from '../dsh/case-catalog.js'
-import { coverageSummary, planCases, verifiedScore } from '../dsh/case-coverage.js'
-import { createEvaluationService } from '../dsh/evaluation.js'
-import { evaluationBindings } from '../dsh/evaluation-api.js'
+import { createCaseCatalog } from '../packages/testing/dsh/case-catalog.js'
+import { coverageSummary, planCases, verifiedScore } from '../packages/testing/dsh/case-coverage.js'
+import { createEvaluationService } from '../packages/testing/dsh/evaluation.js'
+import { evaluationBindings } from '../packages/testing/dsh/evaluation-api.js'
 
 test('AIME 2024 verifies a historical run from original outputs without inference', async t => {
   const rootDir = await mkdtemp(join(tmpdir(),'aime-coverage-')); t.after(()=>rm(rootDir,{recursive:true,force:true}))

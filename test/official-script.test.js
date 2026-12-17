@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { replaceOfficialParameters } from '../dsh/domain/official-script.js'
-import { registerOfficialScriptTool } from '../dsh/tools/official-script-tool.js'
-import { registerSshScpTool } from '../dsh/tools/ssh-scp.js'
-import { lookupDeployment } from '../src/host/ascend-docs.js'
+import { replaceOfficialParameters } from '../packages/deployment/dsh/domain/official-script.js'
+import { registerOfficialScriptTool } from '../packages/deployment/dsh/tools/official-script-tool.js'
+import { registerSshScpTool } from '../packages/deployment/dsh/tools/ssh-scp.js'
+import { lookupDeployment } from '../packages/deployment/src/host/ascend-docs.js'
 
 const digest = (body) => createHash('sha256').update(body).digest('hex')
 const caller = { agent: { session: { id: 'session-official' } } }

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analysisDraft} from '../src/client/log-analysis.ts'
-import {formatLogEvidence} from '../src/client/model.ts'
+import {analysisDraft} from '../packages/deployment/src/client/log-analysis.ts'
+import {formatLogEvidence} from '../packages/deployment/src/client/model.ts'
 const log=message=>({time:'03:14',machineId:'node-A',level:'ERROR',message})
 test('analysis keeps selected evidence and requests diagnosis only, masking common secrets',()=>{
  const {text,clipped}=analysisDraft({realScriptLogs:true,logs:[log('password="private value"\nAuthorization: Bearer secret-value\napi_key=abc123\nconnection failed')]},formatLogEvidence)

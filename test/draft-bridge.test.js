@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {appendDraft} from '../src/client/draft-bridge.ts'
+import {appendDraft} from '../packages/deployment/src/client/draft-bridge.ts'
 
 test('draft bridge appends only after a correlated acknowledgement from the embedding host', async t=>{
   const frame=new EventTarget(),origin='https://workbench.test';let sent,timer

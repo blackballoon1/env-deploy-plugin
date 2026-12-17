@@ -1,10 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { evaluationBindings } from '../dsh/evaluation-api.js'
-import { ownerResource } from '../dsh/infrastructure/http/workbench-access.js'
-import { createEvaluationTargets } from '../dsh/tools/evaluation-targets.js'
-import { registerMachineInfoTool } from '../dsh/tools/machine-info.js'
-import { registerSshLoginTool } from '../dsh/tools/ssh-login-tool.js'
+import { evaluationBindings } from '../packages/testing/dsh/evaluation-api.js'
+import { ownerResource } from '../packages/testing/dsh/infrastructure/http/workbench-access.js'
+import { createTestEvaluator } from '../packages/testing/dsh/test-evaluator.js'
+import { registerMachineInfoTool } from '../packages/deployment/dsh/tools/machine-info.js'
+import { registerSshLoginTool } from '../packages/deployment/dsh/tools/ssh-login-tool.js'
 
 const base = 'http://localhost/model-deployment/evaluations'
 const caller = { agent: { session: { id: 's1' } } }
@@ -17,8 +17,7 @@ function post(origin = 'http://localhost') {
 test('chat and workbench share session runs; only bounded phase logs reach the workbench', async () => {
   const records = new Map()
   const run = {runId:'one', status:'running', phase:'evaluating', modelConfig:'cfg', dataset:'gsm8k', logs:Array(20).fill('x'.repeat(1000)), metrics:[]}
-  const targets = createEvaluationTargets()
-  targets.record('s1', [{target:'eval', port:2222}])
+  const targets = new Map([['s1', [{target:'eval', port:2222}]]])
   const service = {configs:()=>['cfg'], async start(id,input,opts) {
     assert.equal(id,'s1'); assert.equal(input.confirmed,true)
     assert.deepEqual(opts.sshTargets,[{target:'eval', port:2222}])
@@ -63,16 +62,15 @@ test('performance runs keep measured metrics for the workbench and tolerate lega
   assert.deepEqual(status.metrics, [{metric:'request_throughput', value:1.3153, unit:'req/s'},{metric:'ttft_p95', value:8475, unit:'ms'}])
 })
 
-test('targets come from same-session registration and successful SSH login', async () => {
-  const targets = createEvaluationTargets()
-  const machines = registerMachineInfoTool(ctx, undefined, targets.record)
-  const ssh = registerSshLoginTool(ctx, async () => ({target:'ssh-'+'a'.repeat(32), port:2200, username:'test'}), undefined, targets.record)
-  machines.execute({machines:[{target:'eval', username:'ops', port:2222}]}, caller)
+test('deployment machine registration and login do not grant evaluator access', async t => {
+  const evaluator = createTestEvaluator()
+  t.after(() => evaluator.dispose())
+  const machines = registerMachineInfoTool(ctx)
+  const ssh = registerSshLoginTool(ctx, async () => ({target:'ssh-'+'a'.repeat(32), port:2200, username:'test'}))
+  await machines.execute({machines:[{target:'eval', username:'ops', port:2222}]}, caller)
   await ssh.execute({hostname:'eval', username:'test', password:'secret'}, caller)
-  assert.deepEqual(targets.get('s1'), [{target:'ops@eval', port:2222},{target:'ssh-'+'a'.repeat(32), port:2200}])
-  assert.deepEqual(targets.get('s2'), [])
-  machines.execute({machines:[{target:'other'}]}, caller)
-  assert.deepEqual(targets.get('s1'), [{target:'other'}])
+  assert.deepEqual(evaluator.targets.get('s1'), [])
+  assert.deepEqual(evaluator.targets.get('s2'), [])
 })
 
 test('rejects cross-origin starts, missing session and non-owner requests', async () => {

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {analyzeDefinition,accuracyEligibility,deriveAccuracyCases,describeCatalog} from '../dsh/domain/case-suggestions.js'
-import {planCases,verifiedScore,finishCases,coverageSummary} from '../dsh/case-coverage.js'
-import {datasetConfigs} from '../dsh/evaluation.js'
+import {analyzeDefinition,accuracyEligibility,deriveAccuracyCases,describeCatalog} from '../packages/testing/dsh/domain/case-suggestions.js'
+import {planCases,verifiedScore,finishCases,coverageSummary} from '../packages/testing/dsh/case-coverage.js'
+import {datasetConfigs} from '../packages/testing/dsh/evaluation.js'
 
 const base={source:'uploaded',version:'xlsx-a',cases:[
  {id:'a',schema:'poc-v2',kind:'accuracy',module:'accuracy',title:'aimi 2024'},

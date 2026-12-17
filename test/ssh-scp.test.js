@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { registerSshScpTool } from '../dsh/tools/ssh-scp.js'
+import { registerSshScpTool } from '../packages/deployment/dsh/tools/ssh-scp.js'
 
 const sessionId = 'session-1'
 const agent = { session: { id: sessionId } }

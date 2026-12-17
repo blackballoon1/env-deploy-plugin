@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { registerInferenceVerificationTool } from '../dsh/tools/inference-verification-tool.js'
+import { registerInferenceVerificationTool } from '../packages/deployment/dsh/tools/inference-verification-tool.js'
 
 const args = { action: 'verify', target: 'proxy-node', port: 2222, baseUrl: 'http://127.0.0.1:8000/v1/', model: 'org/Model' }
 const context = { agent: { session: { id: 'test' } } }

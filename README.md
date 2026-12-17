@@ -21,20 +21,15 @@
 
 ```text
 dsh-plugin-poctest/             # 本地仓库目录
-├── packages/deployment/        # [新版] 模型部署插件
-├── packages/testing/           # [新版] POC 测试插件
-├── packages/shared/            # [共用] 插件定义
-├── dsh/                        # [原结构] 一体版后端，另保留新版身份测试
-├── src/                        # [原结构] 一体版前端与解析器
-├── skills/                     # [原结构] 一体版技能
-├── locale/                     # [原结构] 一体版国际化
-├── resources/                  # [原结构] 历史测试资源
-├── test/                       # [原结构] 旧版回归测试
-├── scripts/                    # [共用] 构建与验证
+├── packages/deployment/        # 模型部署插件
+├── packages/testing/           # POC 测试插件
+├── packages/shared/            # 构建时共享的插件定义
+├── public/                     # 公共静态资源
+├── test/                       # 双插件业务回归测试
+│   └── fixtures/legacy/         # 旧版读写兼容样例，不参与打包
+├── scripts/                    # 构建、安装验证与兼容测试
 └── docs/                       # 安装与使用指南
 ```
-
-`[原结构]` 标记拆分前保留的目录，仅用于兼容和回归。
 
 ## 开发与交付
 
@@ -52,11 +47,12 @@ npm run verify:packages
 | `npm run build` | 构建两个插件，输出到各包的 `dist/` |
 | `npm run build:deployment` / `npm run build:testing` | 单独构建 |
 | `npm test` | 构建并执行拆分边界、Host 和生命周期测试 |
+| `npm run test:regression` | 串行运行针对两个插件源码的业务回归测试 |
 | `npm run check` | 拆分版类型检查和测试 |
 | `npm run verify:packages` | 类型检查、打包、隔离单装、双装和测试 |
 | `npm run verify:compat` | 额外使用临时历史数据验证打包后的读写兼容 |
 | `npm run demo:dsh` | 在独立临时 profile 离线安装双包并启动演示，需要 DSH CLI 和依赖缓存 |
 
-新功能只修改 `packages/deployment/` 或 `packages/testing/`。共享身份定义在 [packages/shared](packages/shared/plugin-manifest.js)，构建时复制进各包。根目录旧业务源码仅用于兼容和回归，原测试与构建分别用 `npm run test:legacy` 和 `npm run build:legacy`。旧版发布请使用对应历史分支。
+新功能只修改 `packages/deployment/` 或 `packages/testing/`。共享身份定义在 [packages/shared](packages/shared/plugin-manifest.js)，构建时复制进各包。旧版完整代码可在 Git 历史中查看。独立部署任务服务的入口已迁至 [部署插件](packages/deployment/dsh/task-service-cli.js)。
 
 开发前请阅读[开发约定](Agent.md)。

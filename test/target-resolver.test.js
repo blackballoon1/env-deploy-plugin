@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSshTargetResolver } from '../dsh/infrastructure/ssh/ssh-target-resolver.js'
+import { createSshTargetResolver } from '../packages/deployment/dsh/infrastructure/ssh/ssh-target-resolver.js'
 
 const record = (id, address, port = 22, username = 'root') => ({ id, target: id, address, port, username })
 

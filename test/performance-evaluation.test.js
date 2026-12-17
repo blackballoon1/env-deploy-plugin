@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import {mkdtemp,writeFile,rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {evaluationLoad,performanceResult,performanceOptions} from '../dsh/domain/performance-evaluation.js'
-import {createEvaluationService,performanceDatasetConfigs} from '../dsh/evaluation.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
+import {evaluationLoad,performanceResult,performanceOptions} from '../packages/testing/dsh/domain/performance-evaluation.js'
+import {createEvaluationService,performanceDatasetConfigs} from '../packages/testing/dsh/evaluation.js'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
 
 const load={testType:'performance',dataset:'gsm8k',concurrency:4,numPrompts:32}
 const config={concurrency:4,numPrompts:32}
