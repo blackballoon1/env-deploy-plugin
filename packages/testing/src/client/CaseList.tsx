@@ -31,17 +31,20 @@ export function CaseList({cases,coverage,focus,preview,memory,scope='',children}
   },[cases])
   const statuses=useMemo(()=>new Map(coverage?.rows?.map(r=>[r.id,r])),[coverage])
   const covered=useMemo(()=>new Set(coverage?.coveredIds),[coverage])
-  const rows=useMemo(()=>{
+  const scopeRows=useMemo(()=>{
     const term=query.trim().toLowerCase()
-    return (groups.get(module)??cases).filter(c=>{
-      if(term&&!index.get(c.id)?.includes(term))return false
+    const group=groups.get(module)??cases
+    return term?group.filter(c=>index.get(c.id)?.includes(term)):group
+  },[cases,groups,module,query,index])
+  const rows=useMemo(()=>{
+    return scopeRows.filter(c=>{
       const s=statuses.get(c.id)
       if(!coverage)return true
       if(quick==='covered'&&!covered.has(c.id))return false
       if(quick==='missing'&&(covered.has(c.id)||s?.state==='excluded'))return false
       return !coverage.rows||((!state||s?.state===state)&&(!capability||s?.capability===capability)&&(!verdict||(s?.verdict??'none')===verdict))
     })
-  },[cases,groups,module,query,index,coverage,covered,statuses,quick,capability,state,verdict])
+  },[scopeRows,coverage,covered,statuses,quick,capability,state,verdict])
   const position=id?rows.findIndex(c=>c.id===id):-1
   const selected=rows[position],pages=Math.max(1,Math.ceil(rows.length/size))
   const page=selected?Math.floor(position/size):Math.min(view.page,pages-1),start=page*size
@@ -76,13 +79,13 @@ export function CaseList({cases,coverage,focus,preview,memory,scope='',children}
   function choice(name:string,key:'state'|'capability'|'verdict',options:Record<string,string>){
     return <select aria-label={name+'筛选'} value={view[key]} onChange={e=>filter({[key]:e.target.value,quick:''})}><option value="">全部{name}</option>{Object.entries(options).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select>
   }
-  const metrics:[string,string,number,Partial<View>][]=[['','全部',cases.length,{}]]
+  const metrics:[string,string,number,Partial<View>][]=[['','全部',scopeRows.length,{}]]
   if(coverage){
-    metrics.push(['covered','已覆盖',coverage.covered,{quick:'covered'}],['missing','未覆盖',(coverage.applicable??coverage.total)-coverage.covered,{quick:'missing'}])
-    if(coverage.rows)metrics.push(['failed','未通过',coverage.failed??0,{verdict:'failed'}],['unlinked','待关联',coverage.rows.filter(r=>r.capability==='unlinked').length,{capability:'unlinked'}])
+    metrics.push(['covered','已覆盖',scopeRows.filter(c=>covered.has(c.id)).length,{quick:'covered'}],['missing','未覆盖',scopeRows.filter(c=>!covered.has(c.id)&&statuses.get(c.id)?.state!=='excluded').length,{quick:'missing'}])
+    if(coverage.rows)metrics.push(['failed','未通过',scopeRows.filter(c=>statuses.get(c.id)?.verdict==='failed').length,{verdict:'failed'}],['unlinked','待关联',scopeRows.filter(c=>statuses.get(c.id)?.capability==='unlinked').length,{capability:'unlinked'}])
   }
   return <div className="case-browser" data-detail={!!selected}>
-    {coverage&&<div className="case-metrics">{metrics.map(([key,title,n,patch])=><button key={key} type="button" aria-pressed={key?key===(quick||verdict||capability):!activeFilters} onClick={()=>filter({...initial,size,...patch})}>{title}<strong>{n}</strong></button>)}</div>}
+    {coverage&&<div className="case-metrics">{metrics.map(([key,title,n,patch])=><button key={key} type="button" aria-pressed={key?key===(quick||verdict||capability):!(quick||state||verdict||capability)} onClick={()=>filter({...initial,size,module,query,...patch})}>{title}<strong>{n}</strong></button>)}</div>}
     <div className="case-layout">
       <nav className="case-rail" aria-label={`${label}模块导航`}>{[['',cases] as const,...groups].map(([name,list])=><button type="button" key={name} aria-pressed={module===name} onClick={()=>filter({module:name})}><span>{name||'全部模块'}</span><small>{list.length}</small></button>)}</nav>
       <div className="case-main">
@@ -97,7 +100,7 @@ export function CaseList({cases,coverage,focus,preview,memory,scope='',children}
           <tbody>{rows.slice(start,start+size).map((c,i)=>{
             const s=statuses.get(c.id)
             return <tr key={c.id} data-case={c.id} aria-selected={selected===c} onClick={()=>open(start+i)}>
-              <td title={c.id}>{c.id}</td><td><button type="button" data-id={c.id} title={c.title}>{c.title}</button>{!module&&<small>{moduleName(c)}</small>}</td>
+              <td title={c.id}>{c.id}</td><td><button type="button" data-id={c.id} title={c.title}>{c.title}</button><small className="case-mobile-id">{c.id}</small>{!module&&<small>{moduleName(c)}</small>}</td>
               {!preview&&<><td data-tone={s?.state}>{s?states[s.state]:'—'}</td><td data-tone={s?.verdict}>{s?.verdict?verdicts[s.verdict]:covered.has(c.id)?'已覆盖':'—'}</td></>}
             </tr>
           })}</tbody>

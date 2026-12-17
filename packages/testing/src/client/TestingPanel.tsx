@@ -98,7 +98,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
   </article>
 }
 
-export function TestingPanel({ sessionId, machines = [], onContext, refreshKey=0 }: {sessionId?: string; machines?: TargetMachine[]; onContext?:(session:string|undefined,c:DraftContext)=>void; refreshKey?:string|number}) {
+export function TestingPanel({ sessionId, machines = [], machineSettings, onContext, refreshKey=0 }: {sessionId?: string; machines?: TargetMachine[]; machineSettings?:React.ReactNode; onContext?:(session:string|undefined,c:DraftContext)=>void; refreshKey?:string|number}) {
   const [kind, setKind] = useState<TestType|'overview'>('overview')
   const [runs, setRuns] = useState<Run[]>()
   const [configs, setConfigs] = useState<string[]>([])
@@ -259,15 +259,21 @@ export function TestingPanel({ sessionId, machines = [], onContext, refreshKey=0
     } catch (error) { setSubmitError({kind,message:error instanceof Error ? error.message : '未能确认是否创建任务，请检查运行记录。'}) }
     finally { pending.current = false; setSaving(false); setRefresh(i => i + 1) }
   }
-  return <main className="deployment-panel" aria-labelledby="testing-workbench-link"><div className="panel-scroll"><div className="panel-container eval-panel">
+  return <main className="deployment-panel" aria-label="POC 测试"><div className="panel-scroll"><div className="panel-container eval-panel">
+    <header className="testing-heading"><h1>POC 测试</h1>{machineSettings}</header>
     <nav className="log-mode-switch" aria-label="测试工作台视图"><button type="button" aria-pressed={kind==='overview'} className={kind==='overview'?'primary-button':'secondary-button'} onClick={()=>changeKind('overview')}>用例管理</button>{(Object.keys(types) as TestType[]).map(k => <button type="button" key={k} aria-pressed={kind === k} className={kind === k ? 'primary-button' : 'secondary-button'} onClick={() => changeKind(k)}>{types[k]}</button>)}</nav>
     {kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setScope} onChange={()=>setRefresh(i=>i+1)} onOpenRun={id=>{const run=runs?.find(run=>run.runId===id);if(!run)return false;setOpenRun(id);setKind(run.testType??"accuracy");return true}}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
-    {kind === 'stability' ? <StabilityOverview/> : !sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>{isPerformance && performance?.fixedPrefix && <PerformanceModePicker fixed={fixedMode} onChange={setPrefixMode}/>}<form className="eval-form" onSubmit={fixedMode ? e=>e.preventDefault() : review}>
+    {kind === 'stability' ? <StabilityOverview/> : !sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>
+      <div className="eval-form">
+        <div className="preparation-fields">
+          <label>评测端<select value={location} onChange={e => setLocation(e.target.value as typeof location)}><option value="local" disabled={!localAvailable}>DSH Host 本地</option><option value="ssh">远程评测机（SSH）</option></select></label>
+          {location === 'ssh' && <label>评测机<select required value={target} onChange={e => setTarget(e.target.value)}><option value="">{targets.length?'请选择':'请在页首「评测机」登记'}</option>{targets.map(t => <option key={t} value={t}>{machineLabel(t)}</option>)}</select></label>}
+        </div>
+      </div>
+      {isPerformance && performance?.fixedPrefix && <PerformanceModePicker fixed={fixedMode} onChange={setPrefixMode}/>}<form className="eval-form" onSubmit={fixedMode ? e=>e.preventDefault() : review}>
       <p>{fixedMode ? '先选择生成合成请求的评测机和目标模型，再配置三组对照负载。' : isPerformance ? '选择真实数据集、并发上限和样本数。题目保留自然长度，不指定共享前缀。' : '使用评测端已配置的模型服务和数据集发起真实请求，不部署或重启服务。'}</p>
       <div className="preparation-fields">
-        <label>评测端<select value={location} onChange={e => setLocation(e.target.value as typeof location)}><option value="local" disabled={!localAvailable}>DSH Host 本地</option><option value="ssh">已登记 SSH 机器</option></select></label>
-        {location === 'ssh' && <label>评测机<select required value={target} onChange={e => setTarget(e.target.value)}><option value="">请选择</option>{targets.map(t => <option key={t} value={t}>{machineLabel(t)}</option>)}</select></label>}
         <label>待测模型服务{configs.length === 1 ? <output>{modelLabel(config)}</output> : <select required value={config} onChange={e => setConfig(e.target.value)}>{!configs.length && <option value="">无可用配置</option>}{configs.map(c => <option key={c} value={c}>{modelLabel(c)}</option>)}</select>}</label>
         {!fixedMode && <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{isPerformance && !performance?.datasets.length && <option value="">暂无性能数据集</option>}{Object.entries(isPerformance ? performanceDatasets : accuracyDatasets).filter(([id])=>!isPerformance || performance?.datasets.includes(id)).map(([id,name]) => <option key={id} value={id} disabled={!isPerformance && !enabledDatasets.includes(id)}>{name}{id === 'livecodebench' && !enabledDatasets.includes(id) ? '（未配置离线评分）' : ''}</option>)}</select></label>}
         {isPerformance && !fixedMode && <>
@@ -277,7 +283,6 @@ export function TestingPanel({ sessionId, machines = [], onContext, refreshKey=0
       </div>
       {isPerformance && !fixedMode && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
       {isPerformance && !fixedMode && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
-      {location === 'ssh' && <p>{!targets.length ? '后端没有可选评测机。请在当前对话重新登记 SSH 目标机器，然后刷新。' : '评测将使用当前会话登记的 SSH 连接和端口。'}</p>}
       {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}
       {!fixedMode && <><p>{planFor===planKey?planText:isPerformance?'正在读取性能计划…':'正在匹配用例…'}（仅预览，不消耗推理资源）</p>
       {isPerformance && validPerformance && !loadError && planFor===planKey && <PerformanceMapping plan={performancePlan}/>}

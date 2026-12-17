@@ -2,10 +2,10 @@ import {CaseList,moduleName,type CaseMemory} from './CaseList'
 import {DraftLaunch} from './DraftLaunch'
 import {contextDraft,type DraftContext} from './dialogue-templates'
 import {useEffect,useState,useRef} from 'react'
-import {CaseOverview,Definition} from './CaseOverview'
+import {CaseOverview,Definition,Rates} from './CaseOverview'
 import {CapabilityConnections,CapabilityLibrary,type Section,type TestCapability,type Recommendation} from './CapabilityConnections'
 import type {CaseStatus,Totals,PerformanceRule,Prefill} from './case-types'
-import {ClipboardList,Download,FileUp} from 'lucide-react'
+import {ClipboardList,Download,FileUp,Ellipsis} from 'lucide-react'
 export type Kind='accuracy'|'performance'|'stability'|'reliability'|'other'
 export interface CaseRow {schema?:'poc-v1'|'poc-v2'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;preconditions?:string;expectedResult?:string;executedAt?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:PerformanceRule}
 export interface Catalog {name:string;version:string;source:string;cases:CaseRow[];capabilities?:TestCapability[];recommendations?:Recommendation[]}
@@ -33,43 +33,47 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
  }
  const counts=catalog?{total:catalog.cases.length,modules:new Set(catalog.cases.map(moduleName)).size}:undefined
  const sections:Section[]=['cases','links','library']
- return <section className="surface poc-manager">
+ return <section className="poc-manager">
   {catalog&&<header className="poc-baseline-bar">
     <div className="poc-baseline-heading">
       <span className="poc-baseline-icon"><ClipboardList size={21} aria-hidden="true"/></span>
       <div>
-        <div className="baseline-kicker">当前清单 <span>{catalog.source==='builtin'?'内置示例':'已启用'}</span></div>
         <h2>{catalog.name}</h2>
+        <div className="baseline-kicker"><span>{catalog.source==='builtin'?'内置示例':'已启用'}</span>{counts?.total} 条用例 · {counts?.modules} 个模块</div>
       </div>
     </div>
-    <div className="poc-baseline-actions">
-      <label className="primary-button poc-upload-button" aria-disabled={busy}><FileUp size={15}/>导入清单
+    <div className="poc-baseline-actions" role="group" aria-label="清单操作">
+      <label className="secondary-button poc-upload-button" title="XLSX ≤ 10 MiB · 导入后先预览，确认后生效" aria-disabled={busy}><FileUp size={15}/>导入清单
         <input type="file" aria-label="导入清单" accept=".xlsx" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void preview(file)}}/>
       </label>
-      <a href={`./evaluations?${new URLSearchParams({view:'template',sessionId})}`} download><Download size={14}/>下载模板</a>
-    </div>
-    <div className="baseline-meta">
-      <span><b>{counts?.total}</b> 条用例　<b>{counts?.modules}</b> 个模块</span>
-      <details className="poc-manage"><summary>清单详情</summary><div>
+      <details className="poc-manage" onToggle={e=>{if(!e.currentTarget.open)setReset(false)}}>
+        <summary aria-label="清单详情与更多操作" title="清单详情与更多操作"><Ellipsis size={18}/></summary><div>
+        <strong>清单详情</strong>
         <span>版本：{shortVersion(catalog.version)}</span>
-        <span>支持 10 MiB 以内的 XLSX，导入后需确认才生效。</span>
+        <a href={`./evaluations?${new URLSearchParams({view:'template',sessionId})}`} download><Download size={14}/>下载模板</a>
+        <span>XLSX ≤ 10 MiB · 导入后先预览，确认后生效</span>
         {!review&&catalog.source!=='builtin'&&<div>{reset?<><p>将切换到内置示例，历史记录保留。</p><button className="secondary-button" disabled={busy} onClick={()=>void activate('builtin')}>确认恢复内置基线</button> <button onClick={()=>setReset(false)}>取消</button></>:<button className="text-button" disabled={busy} onClick={()=>setReset(true)}>恢复内置示例</button>}</div>}
       </div></details>
     </div>
   </header>}
-  <div className="eval-form poc-manager-body">
+  <div className="surface eval-form poc-manager-body">
  {msg&&<p role="status" className="poc-manager-message">{msg}</p>}
  {draft&&!review&&<button className="secondary-button" onClick={()=>{setMsg('');setReview(true)}}>查看待启用清单 · {draft.name}（{draft.cases.length} 条）</button>}
  {draft&&review&&<section ref={previewRef} className="poc-draft-panel"><header><div><strong>待启用：{draft.name}</strong><small>{shortVersion(draft.version)} · {draft.cases.length} 条</small></div><span>尚未启用</span></header><p>确认将替换整份清单，不只替换筛选出的用例。历史记录保留。</p><div className="poc-draft-actions"><button disabled={busy} className="primary-button" onClick={()=>void activate(draft.version)}>确认启用此清单</button><button className="secondary-button" disabled={busy} onClick={()=>{setReview(false);setMsg('已收起预览；当前基线未改变。')}}>收起预览</button></div><PendingRows key={draft.version} draft={draft} focus={changedCase}/></section>}
  <div className="case-active" hidden={!!draft&&review}>
  {catalog?<>
- <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
- {section==='cases'&&<div className="poc-model-selector"><label>统计范围
+ <section className="case-summary" aria-label="覆盖率与通过率">
+   <div className="poc-model-selector"><label>统计范围
    <select aria-label="统计范围" value={config} onChange={e=>{setChangedCase('');setConfig(e.target.value)}}>
      <option value="">项目级 · 未指定模型</option>
      {configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}
    </select>
- </label></div>}
+ </label>
+   {current&&<details><summary>统计说明</summary><p>不适用 {current.excluded??0} 条不计入覆盖分母。仅测量 {current.measured??0} 条不计入通过率。</p></details>}
+   </div>
+   {current&&<Rates data={current}/>}
+ </section>
+ <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
  {section==='cases'?<CaseOverview memory={memory??local.current} scope={scope} focus={changedCase} key={scope} catalog={catalog} coverage={current} configs={configs} sessionId={sessionId} onOpenRun={onOpenRun} onChange={onChange} onPrefill={onPrefill} modelLabel={modelLabel} draftContext={draftContext} onDraft={(value,id)=>{setChangedCase(id);setDraft(value);setReview(true);setMsg('已生成规则预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:section==='links'?<CapabilityConnections catalog={catalog} sessionId={sessionId} focus={changedCase} draftContext={draftContext} onCase={openCase} onDraft={(value,ids)=>{setChangedCase(ids[0]??'');setDraft(value);setReview(true);setMsg('已生成精度关联预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:<CapabilityLibrary catalog={catalog} onCase={openCase}/>}</>:<p>正在读取当前项目的 POC 基线…</p>}
  <details><summary>用对话辅助分析</summary><DraftLaunch sessionId={sessionId} choices={(['cases','association'] as const).map(kind=>({title:kind==='cases'?'整理用例要求':'分析能力关联',text:contextDraft(kind,draftContext??{})}))}/></details>
  </div></div></section>

@@ -7,7 +7,7 @@ import {acceptanceDraft,type DraftContext} from './dialogue-templates'
 import './case-overview.css'
 
 import {CaseList,moduleName,type CaseMemory} from './CaseList'
-function Rates({data}:{data:Totals}) {
+export function Rates({data}:{data:Totals}) {
   const judged=(data.passed??0)+(data.failed??0),denominator=data.applicable??data.total
   return <div className="case-rates">{([
     ['项目测试覆盖率',data.covered,denominator],['自动化能力覆盖率',data.automaticSupported,denominator],['自动化执行覆盖率',data.automaticCovered,denominator],['测试通过率',data.passed,judged],
@@ -49,8 +49,6 @@ export function CaseOverview(ctx:Context){
   const {catalog,coverage}=ctx
   const statuses=new Map(coverage?.rows?.map(r=>[r.id,r]))
   return <div className="poc-case-list">
-    {coverage&&<details className="case-progress"><summary>覆盖率与通过率</summary>
-      <Rates data={coverage}/><p className="case-muted">不适用 {coverage.excluded??0} 条不计入覆盖分母。仅测量 {coverage.measured??0} 条不计入通过率。</p></details>}
     <CaseList cases={catalog.cases} memory={ctx.memory} scope={ctx.scope} coverage={coverage} focus={ctx.focus}>
       {c=><Row ctx={ctx} row={c} status={statuses.get(c.id)}/>}
     </CaseList>
