@@ -9,7 +9,7 @@
 | [模型部署](packages/deployment/README.md) | `dsh-plugin-ascend-deploy` | 官方方案、SSH、脚本、监控、日志诊断和推理验收 |
 | [POC 测试](packages/testing/README.md) | `dsh-plugin-ascend-test` | 用例与覆盖、独立评测机、AISBench 精度和性能测试、长稳记录 |
 
-使用同一批次的拆分包及 `SHA256SUMS`。仅选择包含上述包名的 [Ascend 发布](https://github.com/blackballoon1/env-deploy-plugin/releases)，没有对应版本时使用维护者提供的已验证制品或从源码构建。不要直接按“最新版本”下载旧一体包。切换前先备份数据并停用旧插件 `dsh-plugin-poctest`、`dsh-plugin-model-deployment`。
+**[下载正式版 0.1.0](https://github.com/blackballoon1/env-deploy-plugin/releases/tag/ascend-v0.1.0)**。按需选择 `.tgz` 安装包，并用同一版本的 `SHA256SUMS` 校验。切换前先备份数据并停用旧插件 `dsh-plugin-poctest`、`dsh-plugin-model-deployment`。
 
 ## 安装后的首次体验
 
