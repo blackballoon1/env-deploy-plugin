@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { build } from 'esbuild'
 
 const { metafile } = await build({
+  absWorkingDir: process.cwd(),
   entryPoints: ['src/host/ascend-docs.js'],
   outdir: 'dist/host',
   bundle: true,

@@ -1,64 +1,38 @@
-name: Build and release DSH plugin
+name: Release Ascend plugin pair
 
 on:
   push:
-    branches: [poc-ye]
-    tags: ['v*']
+    tags: ['ascend-v*']
 
 permissions:
   contents: read
 
 jobs:
-  package:
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-      - name: Validate release tag and source branch
-        if: github.ref_type == 'tag'
+      - name: Check tag, workspace versions and source branch
         shell: bash
         run: |
           set -euo pipefail
-          version=$(node -p "require('./package.json').version")
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
-          git merge-base --is-ancestor HEAD refs/remotes/origin/poc-ye
-      - run: npm ci
-      - run: npm run check
-      - name: Pack and verify distribution
-        shell: bash
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/plugin-package"
-          mkdir -p "$out"
-          npm pack --pack-destination "$out"
-          cd "$out"
-          packages=(*.tgz)
-          test "${#packages[@]}" -eq 1
-          pkg="${packages[0]}"
-          [[ "$pkg" == dsh-plugin-poctest-*.tgz ]]
-          tar -tzf "$pkg" > "$RUNNER_TEMP/package-files.txt"
-          for entry in package.json cordis.patch.yml dsh/host.js dsh/client.js dist/index.html dist/host/ascend-docs.js locale/zh.json resources/baselines/poc-offline-v1.xlsx resources/baselines/poc-offline-v2.xlsx skills/vllm-ascend-deployment/SKILL.md skills/vllm-ascend-log-diagnosis/SKILL.md skills/vllm-ascend-test-execution/SKILL.md; do
-            grep -Fxq "package/$entry" "$RUNNER_TEMP/package-files.txt"
+          [[ "$GITHUB_REF_NAME" =~ ^ascend-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for kind in deployment testing; do
+            version=$(node -p "require('./packages/$kind/package.json').version")
+            [[ "$GITHUB_REF_NAME" == "ascend-v$version" ]]
           done
-          sha256sum "$pkg" > SHA256SUMS
-          sha256sum --check SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dsh-plugin-poctest-${{ github.sha }}
-          path: ${{ runner.temp }}/plugin-package/
-          if-no-files-found: error
-          retention-days: 14
+          git merge-base --is-ancestor HEAD refs/remotes/origin/refactor/plugin-split ||
+            git merge-base --is-ancestor HEAD refs/remotes/origin/poc-ye
+
+  verify:
+    needs: validate
+    uses: ./.github/workflows/split-packages.yml
 
   release:
-    if: github.ref_type == 'tag'
-    needs: package
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -66,16 +40,20 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: dsh-plugin-poctest-${{ github.sha }}
+          name: ascend-prototypes-ubuntu-latest-${{ github.sha }}
           path: package
-      - name: Publish tested package and checksum
+      - name: Publish verified Linux archives without repacking
         working-directory: package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha256sum --check SHA256SUMS
+          test "$(cat SOURCE_COMMIT)" = "$GITHUB_SHA"
+          version=${GITHUB_REF_NAME#ascend-v}
+          deploy="dsh-plugin-ascend-deploy-$version.tgz"
+          testing="dsh-plugin-ascend-test-$version.tgz"
+          sha256sum "$deploy" "$testing" | diff -u SHA256SUMS -
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "POC离线测试插件 $GITHUB_REF_NAME" \
-            --notes '请下载 Assets 中的 .tgz 安装包和 SHA256SUMS。Source code 是源码，不是安装包。' \
-            ./*.tgz SHA256SUMS
+            --title "Ascend 模型部署与 POC 测试 $version" \
+            --notes '下载所需的 .tgz 与 SHA256SUMS；两个插件可单装或双装，请先停用旧一体插件。' \
+            "$deploy" "$testing" SHA256SUMS SOURCE_COMMIT

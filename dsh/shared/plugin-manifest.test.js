@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {pluginDefinitions,assertSplitPluginCompatibility} from './plugin-manifest.js'
+import {pluginDefinitions,assertSplitPluginCompatibility} from '../../packages/shared/plugin-manifest.js'
 
 test('split packages have unique registry identities and routes',()=>{
  const values=Object.values(pluginDefinitions)

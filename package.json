@@ -1,52 +1,27 @@
 {
-  "name": "dsh-plugin-poctest",
-  "description": "DeepSeek Harness workbench for vLLM Ascend documentation and deployment scenarios",
+  "name": "ascend-plugins-workspace",
   "private": true,
-  "version": "0.1.47",
+  "version": "0.0.0",
   "type": "module",
-  "main": "./dsh/host.js",
-  "exports": {
-    ".": "./dsh/host.js",
-    "./client": "./dsh/client.js",
-    "./locale/*.json": "./locale/*.json",
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "cordis.patch.yml",
-    "dsh",
-    "dist",
-    "docs",
-    "locale",
-    "resources/baselines",
-    "skills"
+  "files": [],
+  "workspaces": [
+    "packages/deployment",
+    "packages/testing"
   ],
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-api-session-controller",
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-session",
-        "@deepseek-ai/dsh-client-ui-tool",
-        "@deepseek-ai/dsh-client-ui-sidebar-right"
-      ]
-    }
-  },
   "scripts": {
-    "dev": "vite --host 127.0.0.1",
-    "test": "node --experimental-strip-types --test test/*.test.js",
+    "build": "npm run build:packages",
+    "test": "npm run build && npm run test:split",
+    "check": "tsc -p tsconfig.split.json && npm test",
+    "prepack": "node -e \"console.error('Root is not a plugin. Run npm run verify:packages instead.');process.exit(1)\"",
+    "dev:legacy": "vite --host 127.0.0.1",
+    "test:legacy": "node --experimental-strip-types --test test/*.test.js",
     "test:sla-ramp": "node --test test/sla-ramp-worker.integration.mjs",
     "test:skill-python": "node --test --test-isolation=none test/official-docs-python.integration.js",
-    "check": "tsc --noEmit && npm test",
     "demo:dsh": "node scripts/launch-demo.mjs",
-    "build": "node scripts/build.mjs",
+    "build:legacy": "node scripts/build.mjs",
     "build:internal": "tsc --noEmit && vite build --base ./ && npm run build:host",
     "build:host": "node scripts/build-host.mjs",
-    "preview": "vite preview --host 127.0.0.1",
-    "prepack": "npm run build",
+    "preview:legacy": "vite preview --host 127.0.0.1",
     "build:deployment": "npm run build --workspace=dsh-plugin-ascend-deploy",
     "build:testing": "npm run build --workspace=dsh-plugin-ascend-test",
     "build:packages": "npm run build:deployment && npm run build:testing",
@@ -71,9 +46,5 @@
     "saxes": "6.0.0",
     "ssh2": "^1.17.0",
     "yauzl": "3.4.0"
-  },
-  "workspaces": [
-    "packages/deployment",
-    "packages/testing"
-  ]
+  }
 }

@@ -20,9 +20,11 @@ for(const kind of ['testing','deployment']) {
     const tools=registry(),skills=registry(),webServer=registry()
     const ctx={tools,skills,webServer,provide(){},effect(fn){off.push(fn())},sessions:new Map([[session.id,session]])}
     t.after(async()=>{for(const fn of off.reverse())if(typeof fn==='function')await fn()})
-    process.env.DSH_ENABLED_PACKAGES='dsh-plugin-poctest'
-    await assert.rejects(host.apply(ctx),/停用旧插件/)
-    assert.equal(off.length,0)
+    for(const legacy of ['dsh-plugin-poctest','dsh-plugin-model-deployment']) {
+      process.env.DSH_ENABLED_PACKAGES=`other, ${legacy}`
+      await assert.rejects(host.apply(ctx),/停用旧插件/)
+      assert.equal(off.length,0)
+    }
     process.env.DSH_ENABLED_PACKAGES=''
     await host.apply(ctx)
     const route=kind==='testing'?'/model-testing':'/ascend-deploy'
@@ -42,6 +44,8 @@ for(const kind of ['testing','deployment']) {
     const evaluate=args=>tools.map.get('run_ascend_evaluation').execute(args,{agent})
     const options=await evaluate({action:'options'})
     assert.deepEqual(options.modelConfigs,['verified_chat'])
+    assert.deepEqual(await evaluate({action:'coverage'}),await evaluate({action:'coverage',modelConfig:'__project__'}))
+    assert.ok((await evaluate({action:'coverage',modelConfig:'verified_chat'})).byModule)
     const plan={action:'plan',dataset:'gsm8k',modelConfig:'verified_chat'}
     assert.equal((await evaluate(plan)).executes,false)
     await assert.rejects(evaluate({...plan,modelConfig:'unknown'}))

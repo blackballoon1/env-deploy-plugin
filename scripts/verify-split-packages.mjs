@@ -4,13 +4,7 @@ import {mkdir, mkdtemp, readFile, readdir, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import assert from 'node:assert/strict'
-import {pluginDefinitions} from '../dsh/shared/plugin-manifest.js'
-import {createCaseCatalog} from '../dsh/case-catalog.js'
-import {createCaseRecords,managedCoverage} from '../dsh/case-management.js'
-import {evaluationProjects} from '../dsh/evaluation-project.js'
-import {createEvaluationService} from '../dsh/evaluation.js'
-import {evaluationBindings} from '../dsh/evaluation-api.js'
-import {openTaskStore} from '../dsh/infrastructure/storage/task-store.js'
+import {pluginDefinitions} from '../packages/shared/plugin-manifest.js'
 
 const root=resolve(import.meta.dirname,'..')
 const scratch=await mkdtemp(join(tmpdir(),'ascend-pack-'))
@@ -44,7 +38,12 @@ for(const [kind,key] of [['deploy','deployment'],['test','testing']]) {
   const required=kind==='test'?['dsh/evaluation-worker.py','dsh/fixed-prefix-worker.py','resources/baselines/poc-offline-v1.xlsx','resources/baselines/poc-offline-v2.xlsx']:['dist/host/ascend-docs.js','dist/host/THIRD_PARTY_NOTICES.txt','skills/vllm-ascend-deployment/scripts/official_docs.py']
   for(const p of ['cordis.patch.yml','dsh/client.js','dsh/host.js','dist/build-manifest.json',...required])assert.ok(paths.includes(p),`Missing ${p}`)
   const forbidden=kind==='test'?/ssh2-sftp|ssh-service|ssh-credentials|deployment-task|\/ssh-scp|\/ssh-tools|\/ascend-docs/:/\/baselines\/|worker\.py$|\/evaluation|case-catalog/
-  for(const p of paths)assert.doesNotMatch(p,forbidden)
+  for(const p of paths){
+    assert.doesNotMatch(p,forbidden)
+    assert.doesNotMatch(p,/__pycache__|\.py[co]$/)
+    if(kind==='test') assert.doesNotMatch(p,/\/task-store\.js$/)
+  }
+  assert.deepEqual(await readFile(join(installed,'dist/host/plugin-manifest.js')),await readFile(join(root,'packages/shared/plugin-manifest.js')))
   run(['--check',join(installed,'dsh/client.js')],cwd)
   hashes.push(`${createHash('sha256').update(await readFile(archive)).digest('hex')}  ${file}`)
   archives.push(archive)

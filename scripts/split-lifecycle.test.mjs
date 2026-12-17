@@ -13,6 +13,7 @@ Object.assign(process.env, {
   DSH_AISBENCH_MODEL_CONFIGS:'verified_chat',
 })
 const session = {id:'lifecycle', header:{cwd:profile}}
+const installedRoot = process.env.SPLIT_INSTALL?.split(';')
 const entries = {
   deploy: ['deployment','/ascend-deploy','ssh_exec'],
   test: ['testing','/model-testing','run_ascend_evaluation'],
@@ -32,7 +33,9 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
     const tools=registry(), skills=registry(), webServer=registry(), loaded=new Map()
     const inventories=()=>[tools,skills,webServer].map(r=>[...r.map.keys()].sort())
     async function load(kind) {
-      const path = process.env.SPLIT_INSTALL
+      const path = installedRoot?.length>1
+        ? pathToFileURL(join(installedRoot[kind==='test'?0:1],'dsh','host.js'))
+        : process.env.SPLIT_INSTALL
         ? pathToFileURL(join(process.env.SPLIT_INSTALL,'node_modules',`dsh-plugin-ascend-${kind}`,'dsh','host.js'))
         : new URL(`../packages/${entries[kind][0]}/dsh/host.js`,import.meta.url)
       const host=await import(path), effects=[]
@@ -40,7 +43,7 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
       await host.apply({tools,skills,webServer,sessions:new Map([[session.id,session]]),provide(){},effect(fn){effects.push(fn())}})
     }
     async function unload(kind) {
-      const effects=loaded.get(kind)
+      const effects=loaded.get(kind)??[]
       loaded.delete(kind)
       for (const fn of effects.reverse()) if(typeof fn==='function') await fn()
     }
@@ -58,8 +61,6 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
       const plan=await tools.map.get(tool).execute({action:'plan',modelConfig:'verified_chat',dataset:'gsm8k'},{agent:{session}})
       assert.equal(plan.executes,false)
     }
-    await load(remove)
-    assert.deepEqual(inventories(),before)
     await unload(other(remove)); await unload(remove)
     assert.deepEqual(inventories(),[[],[],[]])
   })

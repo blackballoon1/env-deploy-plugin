@@ -5,8 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-const archive = join(root, `${name}-${version}.tgz`)
+const plugins = ['deployment', 'testing'].map(kind => JSON.parse(readFileSync(join(root, 'packages', kind, 'package.json'), 'utf8')))
 const macCli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
 const winCli = `${process.env.LOCALAPPDATA ?? ''}\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd`
 const cli = process.env.DSH_CLI ?? (existsSync(macCli) ? macCli : existsSync(winCli) ? winCli : 'dsh')
@@ -25,10 +24,12 @@ function run(command, args, options = {}) {
   if (result.status !== 0) process.exit(result.status ?? 1)
 }
 
-run(npm, ['pack'], { shell })
 run(cli, ['--profile', profile, '--from-default-profile', 'web', '--dump-config'], { stdio: ['inherit', 'ignore', 'inherit'] })
-run(cli, ['plugin', '--profile', profile, 'add', archive, '--offline'])
-console.log(`模型部署插件 v${version}`)
+for (const {name, version} of plugins) {
+  run(npm, ['pack', '--workspace', name])
+  run(cli, ['plugin', '--profile', profile, 'add', `./${name}-${version}.tgz`, '--offline'])
+  console.log(`${name} v${version}`)
+}
 console.log('在 DSH 中选择支持工具调用的模型，即可查询官方部署方案。')
 console.log('模拟部署流程：帮我模拟部署 DeepSeek-V4.1-Flash 模型')
 run(cli, ['--profile', profile, ...process.argv.slice(2)], { cwd: workspace })

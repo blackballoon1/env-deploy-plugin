@@ -15,7 +15,8 @@
     "dist",
     "locale",
     "skills/vllm-ascend-deployment",
-    "skills/vllm-ascend-log-diagnosis"
+    "skills/vllm-ascend-log-diagnosis",
+    "!**/__pycache__/**"
   ],
   "dsh": {
     "bundle": {

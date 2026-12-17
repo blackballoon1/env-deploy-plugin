@@ -16,7 +16,9 @@
     "locale",
     "resources",
     "skills/vllm-ascend-test-execution",
-    "!dsh/infrastructure/ssh/ssh-credentials.js"
+    "!dsh/infrastructure/ssh/ssh-credentials.js",
+    "!dsh/infrastructure/storage/task-store.js",
+    "!**/__pycache__/**"
   ],
   "dsh": {
     "bundle": {

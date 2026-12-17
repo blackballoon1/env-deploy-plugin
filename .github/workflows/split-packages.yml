@@ -5,6 +5,7 @@ on:
   push:
     branches: [refactor/plugin-split, poc-ye]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -32,6 +33,7 @@ jobs:
         run: npm run verify:packages
         env:
           SPLIT_OUTPUT: ${{ runner.temp }}/ascend-archives
+          SPLIT_COMPAT: '1'
       - name: Record source revision
         shell: bash
         run: printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/ascend-archives/SOURCE_COMMIT"

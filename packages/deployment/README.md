@@ -1,7 +1,23 @@
-# vLLM Ascend 部署插件（拆分原型）
+# 模型部署 · vLLM Ascend
 
-独立包：`dsh-plugin-ascend-deploy`。保留部署、脚本分发、监控、部署日志分析和推理验收；不创建评测服务、AISBench worker、POC 清单或测试工具。
+`dsh-plugin-ascend-deploy` 独立提供「模型部署」入口（`/ascend-deploy/`），包括官方教程、SSH 机器、脚本、部署任务、监控、日志与推理验收。只部署不必安装测试包。
 
-Host 与 UI 分别由 `packages/deployment/dsh/host.js` 和 `packages/deployment/src/client/main.tsx` 提供。使用 `/ascend-deploy/` 服务路径，保持原部署数据目录，供历史部署任务兼容。本 package bundle 与运行时需要从 `.tgz` 安装，不能从源码相对路径加载。
+## 安装与首次验收
 
-构建：在 monorepo 根目录运行 `npm ci`，然后 `npm --prefix packages/deployment run build`。独立包正式发布前需在隔离 DSH profile 中确认 host loader、client context、任务续跑与卸载/重连行为。
+1. 从受信来源取得 `dsh-plugin-ascend-deploy-0.1.0.tgz` 和同批 `SHA256SUMS`，核对哈希。统一发布标签约定为 `ascend-v0.1.0`，以实际制品为准。
+2. 确认无进行中的写入，备份配置、任务与 SSH 数据，停用旧 `dsh-plugin-poctest`、`dsh-plugin-model-deployment`。完全退出 Desktop 后在制品目录执行（Web 请在 Host 上替换为实际 profile）：
+
+```sh
+dsh plugin --profile desktop add ./dsh-plugin-ascend-deploy-0.1.0.tgz --offline
+```
+
+3. 离线安装需预备依赖缓存。重启对应 Host，确认包为 `active`，打开「模型部署」查看总览、机器、脚本、监控和日志。可先要求「仅演练，不接入真实机器」。在线官方文档查询需要网络。
+4. 真实操作按只读探测、方案审阅、脚本分发、资源准备、启动、推理验收分步确认。对外入口健康、模型 ID 匹配且真实推理成功才算验收通过。
+
+默认使用内置任务服务，`DSH_DEPLOY_DATA_DIR` 可覆盖任务目录；设置 `DSH_DEPLOY_SERVICE_URL` 或 `DSH_DEPLOY_PORT` 会切换至外部任务服务。双装时可另外安装同版本 `dsh-plugin-ascend-test`，评测机须独立授权。
+
+## 源码开发
+
+在仓库根目录用 Node.js 24 运行 `npm ci --ignore-scripts`、`npm run build:deployment`。交付前指定新的空目录为 `SPLIT_OUTPUT` 并运行 `npm run verify:packages`。安装校验过的压缩包，不从源码相对路径加载。
+
+仓库文档：[安装、离线与回退](../../docs/插件使用指南.md) · [部署实操](../../docs/user/部署插件使用指南.md) · [联动](../../docs/user/部署与测试联动指南.md) · [常见问题](../../docs/user/常见问题.md)。独立包内可查[部署 Skill](skills/vllm-ascend-deployment/SKILL.md)和[日志诊断 Skill](skills/vllm-ascend-log-diagnosis/SKILL.md)。

@@ -1,7 +1,7 @@
 import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises'
 import {join, resolve} from 'node:path'
 import {build} from 'esbuild'
-import {pluginDefinitions} from '../dsh/shared/plugin-manifest.js'
+import {pluginDefinitions} from '../packages/shared/plugin-manifest.js'
 
 const kind = process.argv[2]
 if (!['deployment','testing'].includes(kind)) throw Error('Expected deployment or testing')
@@ -10,6 +10,8 @@ const dir = join(root, 'packages', kind)
 const definition = pluginDefinitions[kind]
 const {name, version} = JSON.parse(await readFile(join(dir,'package.json'),'utf8'))
 if (name !== definition.packageName) throw Error('Package identity mismatch')
+await mkdir(join(dir,'dist/host'),{recursive:true})
+await copyFile(join(root,'packages/shared/plugin-manifest.js'),join(dir,'dist/host/plugin-manifest.js'))
 const defaults = {absWorkingDir:dir, bundle:true, format:'esm', metafile:true}
 const ui = await build({...defaults, entryPoints:['src/client/main.tsx'], outfile:'dist/assets/index.js',
   platform:'browser', target:'es2022', jsx:'automatic', define:{'process.env.NODE_ENV':'"production"'}})
@@ -24,8 +26,9 @@ const dist=join(dir,'dist')
 await mkdir(join(dist,'host'),{recursive:true})
 await writeFile(join(dist,'host/plugin-host.js'),host.outputFiles[0].contents)
 if (kind==='deployment') {
-  process.chdir(dir)
-  await import('./build-host.mjs')
+  // Start the parser build in its workspace so esbuild's metafile paths and license lookup agree.
+  const {execFileSync} = await import('node:child_process')
+  execFileSync(process.execPath,[join(root,'scripts/build-host.mjs')],{cwd:dir,stdio:'inherit'})
 }
 await copyFile(join(root,'public/favicon.png'),join(dist,'favicon.png'))
 await writeFile(join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./assets/index.css"><title>${kind==='testing'?'POC 测试':'模型部署'}</title></head><body><div id="root"></div><script type="module" src="./assets/index.js"></script></body></html>`)

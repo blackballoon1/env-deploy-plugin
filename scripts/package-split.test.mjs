@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFile,access} from 'node:fs/promises'
-import {pluginDefinitions,assertSplitPluginCompatibility} from '../dsh/shared/plugin-manifest.js'
+import {pluginDefinitions,assertSplitPluginCompatibility} from '../packages/shared/plugin-manifest.js'
 const read=p=>readFile(new URL(p,import.meta.url),'utf8')
 test('split identities/routes are unique and old monolith is mutually exclusive',()=>{for(const key of ['packageName','patchId','route','loaderId','localeNamespace'])assert.equal(new Set(Object.values(pluginDefinitions).map(x=>x[key])).size,3,key);assert.throws(()=>assertSplitPluginCompatibility('testing',{enabledPackages:['dsh-plugin-poctest']}),/停用旧插件/);assert.equal(assertSplitPluginCompatibility('legacy',{enabledPackages:['dsh-plugin-poctest']}),true)})
 test('deployment and testing host/client sources have disjoint capabilities',async()=>{const files=['../packages/deployment/dsh/host.js','../packages/testing/dsh/host.js','../packages/deployment/dsh/client.js','../packages/testing/dsh/client.js'],[a,b,c,d]=await Promise.all(files.map(read));assert.doesNotMatch(a,/evaluationBindings|createEvaluationService|run_ascend_evaluation|vllm-ascend-test-execution/);assert.doesNotMatch(b,/registerSshExecTool|registerSshScpTool|registerSingleNodeDeployTool|registerDeploymentTaskTool|modelDeploymentSsh/);assert.doesNotMatch(c,/TestingPanel|model-testing/);assert.doesNotMatch(d,/DeploymentPanel|model-deployment\/\?/);assert.match(b,/registerTestMachineTool/);assert.match(b,/readBoundedJson/);assert.match(b,/model-deployment-evaluations/)})

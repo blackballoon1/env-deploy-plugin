@@ -19,6 +19,10 @@ export function assertSplitPluginCompatibility(plugin, {enabledPackages=[]}={}) 
   const selected=typeof plugin==='string'?pluginDefinitions[plugin]:plugin
   if(!selected?.packageName||!selected.patchId||!selected.route||!selected.loaderId)throw new Error('插件定义不完整。')
   if(!Array.isArray(enabledPackages)||enabledPackages.some(name=>typeof name!=='string'))throw new Error('已启用插件清单无效。')
-  if(enabledPackages.includes('dsh-plugin-poctest')&&selected.packageName!=='dsh-plugin-poctest')throw new Error('检测到旧版 POC 测试一体插件。请先停用旧插件并保留数据目录，再启用拆分后的插件。')
+  const legacy = enabledPackages.map(name => name.trim()).find(name =>
+    name === pluginDefinitions.legacy.packageName || name === 'dsh-plugin-model-deployment')
+  if (legacy && selected.packageName !== pluginDefinitions.legacy.packageName) {
+    throw new Error(`检测到旧版插件 ${legacy}。请先停用旧插件并保留数据目录，再启用拆分后的插件。`)
+  }
   return true
 }

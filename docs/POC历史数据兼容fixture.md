@@ -1,15 +1,10 @@
-# POC 历史数据兼容 fixture
+# POC 历史数据兼容验证
 
-此测试在全新临时目录运行旧版存储模块与两个已安装 tarball 中的拆分模块，不读取或改动任何 DSH profile。
+在根目录安装依赖后执行 `npm run verify:compat`。它通过[双包验证脚本](../scripts/verify-split-packages.mjs)构建并隔离安装两个插件，再用[兼容测试](../scripts/compat-fixture.mjs)验证历史数据。安装依赖可能需要访问软件源。无须手工设置安装路径，也不需要实际 DSH profile、SSH 或模型服务。
 
-先执行 `npm ci --ignore-scripts` 与 `npm run build:packages`，将两个 tarball 安装到同一空目录。设置：
+- 若只跑工作区源码对照，执行 `npm run test:migration`，不代表已验证安装包。
+- 若同时需要类型检查和全套拆分回归，按[构建与发布](development/构建与发布.md)设置 `SPLIT_COMPAT=1` 后执行 `npm run verify:packages`。
 
-- `SPLIT_REPO`：源码 checkout 根目录
-- `SPLIT_WORKSPACE`：已安装两个 tarball 的目录
-- `SPLIT_INSTALL`：测试包与部署包已安装的 `dsh` 目录，以分号分隔
+测试在临时目录中用旧版模块导入清单、写入一条项目范围人工记录并创建已启动的模拟部署任务。新插件读取同一份数据，检查记录、覆盖摘要及任务状态，再新增一条人工记录和一个任务阶段事件。关闭新版存储后重开旧版存储，验证新写入可读。所有推理均由拒绝执行的替身拦截。
 
-然后执行 `npm run test:migration`。
-
-Fixture 核对 `model-deployment-case-records`、`model-deployment-project-index`、模型允许清单、`model-deployment-evaluations` 与 `model-deployment/tasks`。旧包先创建一条项目范围人工记录和带方案/审批的 Mock 任务；拆分测试包重开同目录后比较项目覆盖摘要、记录数、评测运行数及任务 JSON/事件序列，另写入一条记录，再由旧模块确认可读。没有启动推理。
-
-本轮 Windows/Node 26.13.1 的结果：迁移前后人工记录 `1 == 1`、覆盖摘要 SHA-256 相同、评测运行 `0 == 0`、部署任务事件 `3 == 3`；回滚读取新增记录为 2 条，实际推理调用 0 次。
+通过条件：人工记录数量为 `1 → 1 → 2`，迁移前后覆盖结果相同，任务事件增加一条，`rollbackReadable` 为 `true`，`inferenceCalls` 为 `0`。这只覆盖上述样例，不保证任意版本和真实数据均可无损回退。生产切换仍应按[安装指南](插件使用指南.md)停写和备份。

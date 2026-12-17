@@ -10,7 +10,7 @@ import {createCaseCatalog,templateWorkbookPath} from './case-catalog.js'
 import {ownerResource} from './infrastructure/http/workbench-access.js'
 import {createTestEvaluator} from './test-evaluator.js'
 import {registerTestMachineTool} from './tools/test-machine.js'
-import {assertSplitPluginCompatibility,pluginDefinitions} from './shared/plugin-manifest.js'
+import {assertSplitPluginCompatibility,pluginDefinitions} from '../dist/host/plugin-manifest.js'
 const definition=pluginDefinitions.testing,route=definition.route,dist=new URL('../dist/',import.meta.url),home=process.env.DSH_HOME||join(homedir(),'.dsh'),profileDir=process.env.DSH_PROFILE_DIR||home
 const contentTypes=new Map([['css','text/css; charset=utf-8'],['js','text/javascript; charset=utf-8']])
 const headers={'cache-control':'no-store','content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'",'referrer-policy':'no-referrer','x-content-type-options':'nosniff'}

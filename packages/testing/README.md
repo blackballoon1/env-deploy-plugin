@@ -1,7 +1,24 @@
-# POC 测试插件（拆分原型）
+# POC 测试 · 已部署服务评测
 
-独立包：`dsh-plugin-ascend-test`。使用自己的 `/model-testing/` UI 与受保护的评测 API；不注册部署、通用 SSH 命令、SFTP、脚本分发或监控工具。
+`dsh-plugin-ascend-test` 独立提供「POC 测试」入口（`/model-testing/`），可管理用例、覆盖证据、精度与性能评测。只测已有服务无需安装部署包。长稳仅展示记录。
 
-测试 Host 私有化 evaluator、评测机目标绑定和仅存于内存的会话凭据。评测机由测试插件交互登记；凭据不会回传给 Agent。目标授权按 DSH session 绑定，Host 重启后需再次绑定。本原型只允许包内 AISBench / fixed-prefix Python worker，通过 test-only SSH backend 执行；不得改用通用命令接口。历史评测、清单、人工结果和项目索引暂沿用 `model-deployment-evaluations`、`model-deployment-catalogs`、`model-deployment-case-records`、`model-deployment-project-index`，方便迁移兼容。
+## 安装与首次验收
 
-构建：在 monorepo 根目录运行 `npm ci`，然后 `npm --prefix packages/testing run build`。本包独立发布前需要在隔离 DSH profile 确认 Host loader、session context 注入、worker SSH 参数、停止/卸载行为以及旧一体包互斥检查。
+1. 从受信来源取得 `dsh-plugin-ascend-test-0.1.0.tgz` 和同批 `SHA256SUMS`，核对哈希。统一发布标签约定为 `ascend-v0.1.0`，以实际制品为准。
+2. 确认无进行中的写入，备份 profile、清单、评测及人工记录，停用旧 `dsh-plugin-poctest`、`dsh-plugin-model-deployment`。完全退出 Desktop 后在制品目录执行（Web 请在 Host 上替换为实际 profile）：
+
+```sh
+dsh plugin --profile desktop add ./dsh-plugin-ascend-test-0.1.0.tgz --offline
+```
+
+3. 离线安装需预备依赖缓存。重启对应 Host，确认包为 `active`，打开「POC 测试」，不登记机器也可查看内置用例。插件不会自动安装 AISBench 或下载数据集。
+4. 真实评测使用 Linux Host 本地环境或在「评测机」独立登记 Linux SSH 目标。评测端准备 Python、AISBench、服务配置及数据；Host 通过 `DSH_AISBENCH_MODEL_CONFIGS` 或允许清单授权配置短名，必要时用 `DSH_AISBENCH_CWD` 指定评测端工作目录。
+5. 先要求「只预览 GSM8K 性能，并发 1、请求 2，不启动」。核对目标、配置、数据和清单后另行确认运行。按运行 ID 检查成功与失败数、指标及产物，不能把预览当作通过。
+
+双装时可另外安装同版本 `dsh-plugin-ascend-deploy`。测试端仅允许内置 Worker，不提供通用 SSH 或 SFTP。SSH 授权按会话绑定，凭据只存内存，不继承部署授权，插件重载或 Host 重启后需重新登记。
+
+## 源码开发
+
+在仓库根目录用 Node.js 24 运行 `npm ci --ignore-scripts`、`npm run build:testing`。交付前指定新的空目录为 `SPLIT_OUTPUT` 并运行 `npm run verify:packages`。
+
+仓库文档：[安装、离线与回退](../../docs/插件使用指南.md) · [测试实操](../../docs/user/测试插件使用指南.md) · [联动](../../docs/user/部署与测试联动指南.md) · [常见问题](../../docs/user/常见问题.md)。独立包内可查[评测 Skill](skills/vllm-ascend-test-execution/SKILL.md)。

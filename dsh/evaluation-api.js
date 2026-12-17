@@ -127,7 +127,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
           return {catalogVersion:c.catalog.version,name:c.catalog.name,source:c.catalog.source,executes:false,
             ...(load?{testType:'performance',modelConfig:input.modelConfig,dataset:input.dataset,performance:load,performancePlan,cases:performancePlan.matched,note:(input.dataset==='textvqa'?'每个请求将向所选模型服务发送题面和一张 JPEG 图片。':'')+(performancePlan.matched.length?'拟验证 '+performancePlan.matched.length+' 条性能用例；仅完整实测证据计覆盖。':'独立性能测量，预计新增覆盖 0 条。')}:{cases:planCases(c.catalog,input.dataset,input.modelConfig,input)})}
         }
-        if(action==='coverage'){if(!input.modelConfig)throw new Error('请指定要统计的模型配置。');return management(owner,c,input.modelConfig)}
+        if(action==='coverage'){return input.modelConfig?management(owner,c,input.modelConfig):management(owner,c,projectScope)}
         if(action!=='start')throw new Error('未知评测操作。')
         if(!opts.modelConfigs.includes(input.modelConfig))throw new Error('没有可用的受信模型配置。')
         if(input.confirmed!==true)throw new Error('用户明确要求运行后才可启动评测。')
