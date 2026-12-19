@@ -106,7 +106,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
 }
 
 export function TestingPanel({ sessionId, machines = [], machineSettings, onContext, refreshKey=0 }: {sessionId?: string; machines?: TargetMachine[]; machineSettings?:React.ReactNode; onContext?:(session:string|undefined,c:DraftContext)=>void; refreshKey?:string|number}) {
-  const [kind, setKind] = useState<TestType|'home'|'overview'|'reports'|'tasks'|'environment'>('home')
+  const [kind, setKind] = useState<TestType|'home'|'overview'|'reports'|'tasks'>('home')
   const [lastTest,setLastTest]=useState<TestType>('accuracy')
   const executing=kind==='accuracy'||kind==='performance'||kind==='stability'
   const [batches,setBatches]=useState<BatchRecord[]>([])
