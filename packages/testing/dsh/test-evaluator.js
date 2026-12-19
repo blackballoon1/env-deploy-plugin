@@ -4,7 +4,7 @@ import {validateSshCredential, validateSshEndpoint, validateTarget} from './doma
 import {createSsh2Backend} from './infrastructure/ssh/ssh2-backend.js'
 import {workbenchTargetId} from './infrastructure/ssh/ssh-workbench-store.js'
 
-const workers = {aisbench:new URL('./evaluation-worker.py',import.meta.url), fixed:new URL('./fixed-prefix-worker.py',import.meta.url)}
+import {workerFiles as workers, interpreterFor} from './domain/evaluation-engines.js'
 
 // The public ID matches historical runs. Each authentication gets its own pool
 // generation. Neither credentials nor session grants survive a Host restart.
@@ -36,6 +36,13 @@ export function createTestEvaluator({createClient} = {}) {
     } finally { pending.delete(key) }
   }
 
+  async function requestStabilityStop(sessionId,target,{runId,port,signal}={}) {
+    if(disposed)throw Error('测试插件已停用。')
+    const binding=sessions.get(sessionId)?.get(validateTarget(target))
+    if(!binding||binding.record.port!==port)throw Error('当前会话未授权该长稳目标或端口。')
+    return ssh.requestStabilityStop(binding.connection,{runId,sessionId,port,signal})
+  }
+
   function remove(sessionId,target) {
     const rows = sessions.get(sessionId), binding = rows?.get(target)
     if (!binding) throw Error('评测机不属于当前会话。')
@@ -47,10 +54,10 @@ export function createTestEvaluator({createClient} = {}) {
   async function run(target,script,payload,{sessionId,port,signal,kind,interpreter='python3'} = {}) {
     const binding = sessions.get(sessionId)?.get(validateTarget(target))
     if (!binding || binding.record.port !== port) throw Error('当前会话未授权该评测机或端口。')
-    const python = kind==='fixed' && process.env.DSH_AISBENCH_FIXED_PYTHON || 'python3'
+    const python = interpreterFor(kind)
     if (interpreter!==python || !Object.hasOwn(workers,kind) || script!==await readFile(workers[kind],'utf8')) throw Error('仅允许内置评测 worker 和受信解释器。')
     if (sessions.get(sessionId)?.get(target)!==binding) throw Error('评测机授权已变更。')
-    return ssh.runWorker(binding.connection,{script,payload,interpreter},{signal})
+    return ssh.runWorker(binding.connection,{script,payload,interpreter,inspectOnly:kind.startsWith('inspect_')},{signal})
   }
-  return {targets,register,remove,run,dispose(){disposed=true; sessions.clear(); ssh.dispose()}}
+  return {targets,register,remove,run,requestStabilityStop,dispose(){disposed=true; sessions.clear(); ssh.dispose()}}
 }

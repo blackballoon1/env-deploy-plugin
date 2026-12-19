@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { readSshPassword, targetPasswordFile } from '../packages/deployment/dsh/infrastructure/ssh/ssh-credentials.js'
 import { createSshService } from '../packages/deployment/dsh/infrastructure/ssh/ssh-service.js'
 import { createSsh2Backend } from '../packages/deployment/dsh/infrastructure/ssh/ssh2-backend.js'
+import { createSsh2Backend as createTestSshBackend } from '../packages/testing/dsh/infrastructure/ssh/ssh2-backend.js'
 import { openSshWorkbenchStore, workbenchTargetId } from '../packages/deployment/dsh/infrastructure/ssh/ssh-workbench-store.js'
 import { sshConnectionsResource } from '../packages/deployment/dsh/infrastructure/http/ssh-connections-resource.js'
 import { ownerResource } from '../packages/deployment/dsh/infrastructure/http/workbench-access.js'
@@ -27,12 +28,13 @@ const trust = JSON.stringify({ 'node.test': { port: 2222 } })
 class Client extends EventEmitter {
   connect(options) { this.options = options }
   destroy() { this.destroyed = true; this.emit('close') }
-  exec(_command, callback) {
+  exec(command, callback) {
+    this.commands??=[];this.commands.push(command)
     const channel = new PassThrough()
     channel.stderr = new PassThrough()
     channel.close = () => channel.emit('close', null)
     callback(null, channel)
-    queueMicrotask(() => channel.emit('close', 0))
+    queueMicrotask(() => {channel.end('{"accepted":true}');channel.emit('close', 0)})
   }
   ready() { this.emit('ready') }
 }
@@ -482,6 +484,21 @@ test('SSH targets can use the local default key after agent authentication fails
   assert.equal(reads, 1)
   clients[0].ready()
   await result
+})
+
+test('SSH long-run stop writes one fixed UUID marker without exposing a shell API',async t=>{
+  const clients=[]
+  const ssh=createTestSshBackend({createClient:()=>{const client=new Client();clients.push(client);return client}})
+  t.after(()=>ssh.dispose())
+  const target={hostname:'node.test',port:2222,user:'ops',readCredential:()=>({password:'fixture-password'})}
+  const id='11111111-2222-4333-8444-555555555555'
+  const stopped=ssh.requestStabilityStop(target,{runId:id,sessionId:'session-test',port:2222})
+  await pause();clients[0].ready();assert.deepEqual(await stopped,{accepted:true})
+  const command=clients[0].commands[0]
+  assert.match(command,/O_EXCL/);assert.match(command,/O_NOFOLLOW/)
+  assert.match(command,/\/tmp\/dsh-stability-/);assert.match(command,/'stop'/)
+  await assert.rejects(ssh.requestStabilityStop(target,{runId:'../../etc',sessionId:'session-test',port:2222}),/无效/)
+  assert.equal(clients[0].commands.length,1)
 })
 
 test('reuses concurrent handshakes and reconnects after the old transport closes', async (t) => {

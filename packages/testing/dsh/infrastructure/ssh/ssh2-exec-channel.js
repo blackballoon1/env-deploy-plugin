@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { openSshChannel } from './ssh2-operation.js'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+const executeFile=promisify(execFile)
 
 const MAX_OUTPUT = 512 * 1024
 const MAX_STDERR = 4096
@@ -120,5 +123,14 @@ export function execStream(acquire, command, { signal, openTimeout, closeTimeout
 }
 
 export function execCommand(acquire, command, { timeout = DEFAULT_TIMEOUT_MS, signal, captureResult = false, openTimeout, closeTimeout } = {}) {
-  return collectOutput(execStream(acquire, command, { openTimeout, closeTimeout }), { timeout, signal, captureResult })
+  return collectOutput(execStream(acquire, command, { openTimeout, closeTimeout, signal }), { timeout, signal, captureResult })
+}
+
+export async function execFileNoShell(file,args,{timeout=DEFAULT_TIMEOUT_MS}={}){
+  try{
+    const result=await executeFile(file,args,{timeout,maxBuffer:MAX_OUTPUT,encoding:'utf8',windowsHide:true})
+    return {stdout:result.stdout,stderr:result.stderr,exitCode:0,truncated:false}
+  }catch(error){
+    return {stdout:error.stdout??'',stderr:error.stderr??'',exitCode:Number.isInteger(error.code)?error.code:null,truncated:false}
+  }
 }

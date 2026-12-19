@@ -1,14 +1,18 @@
+import {stabilityLoad,stabilityResult,stabilityProgress,maxRequests} from './domain/stability.js'
 import { bindCases, finishCases, verifiedScore, verifiedSplitLabel } from './case-coverage.js'
+import { createEvaluationLeases } from './domain/evaluation-leases.js'
+import { createAccuracyBatches } from './accuracy-batches.js'
 import { bindPerformanceCases, planPerformanceCases } from './domain/performance-cases.js'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { evaluationLoad, performanceResult } from './domain/performance-evaluation.js'
 import { fixedPrefixSchema, fixedPrefixResult, fixedBudget, rampResult } from './domain/fixed-prefix.js'
 import { validateTarget } from './domain/ssh-target.js'
+import {engineFor, engines, interpreterFor, promptLoad, workerFiles} from './domain/evaluation-engines.js'
 
 export const datasetConfigs = Object.freeze({
   gsm8k: 'gsm8k_gen_0_shot_cot_chat_prompt', aime2024: 'aime2024_gen_0_shot_chat_prompt',
@@ -106,7 +110,7 @@ export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3
     function read(line) {
       if (!line.trim()) return
       const message = JSON.parse(line)
-      if (Object.hasOwn(phases, message?.phase)) progress(message.phase)
+      if (Object.hasOwn(phases, message?.phase)) progress(message.phase,message.progress)
       else if (message?.result && result === undefined) result = message.result
       else throw new Error('无效的评测进度消息。')
     }
@@ -138,16 +142,19 @@ export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3
 function evaluationRunner(sshStream) {
   return async (run, progress, signal, sessionId, target, sshTargets=[]) => {
     const fixed = run.performance?.mode === 'fixed_prefix'
-    const script = await readFile(new URL(fixed ? './fixed-prefix-worker.py' : './evaluation-worker.py', import.meta.url), 'utf8')
+    const kind = run.engine ?? (fixed?'fixed':'aisbench')
+    const script = await readFile(workerFiles[kind], 'utf8')
     const payload = {runId:run.runId,modelConfig:run.modelConfig,cwd:process.env.DSH_AISBENCH_CWD || '',...(run.performance && {performance:run.performance})}
-    if(!fixed) Object.assign(payload,{datasetConfig:(run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset],verifyExisting:run.verifyExisting === true,lcbImage:run.dataset==='livecodebench'?offlineImage():'',gsm8kTest:process.env.DSH_AISBENCH_GSM8K_TEST || ''})
+    if(kind==='stability')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',stability:run.stability})
+    if(kind==='evalscope') payload.cwd=process.env.DSH_EVALSCOPE_CWD || ''
+    if(kind==='aisbench') Object.assign(payload,{datasetConfig:(run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset],verifyExisting:run.verifyExisting === true,lcbImage:run.dataset==='livecodebench'?offlineImage():'',gsm8kTest:process.env.DSH_AISBENCH_GSM8K_TEST || ''})
     const data = Buffer.from(JSON.stringify(payload)).toString('base64')
-    const interpreter = fixed && process.env.DSH_AISBENCH_FIXED_PYTHON || 'python3'
+    const interpreter = interpreterFor(kind)
     if(interpreter!=='python3' && (!interpreter.startsWith('/') || /[\x00-\x1f\x7f]/.test(interpreter))) throw new Error('需要受信 Python 的绝对路径。')
     const argv = ['-I', '-c', script, data]
     signal.throwIfAborted()
     const child = run.location === 'ssh'
-      ? sshStream(run.target, script, payload, {port:run.port??sshTargets.find(t=>t.target===run.target)?.port,sessionId,kind:fixed?'fixed':'aisbench',interpreter,signal})
+      ? sshStream(run.target, script, payload, {port:run.port??sshTargets.find(t=>t.target===run.target)?.port,sessionId,kind,interpreter,signal})
       : spawn(interpreter, argv, { stdio: ['ignore', 'pipe', 'ignore'], shell: false })
     const worker = await child
     if(!worker||typeof worker.on!=='function'||!worker.stdout)throw new Error('SSH worker adapter did not return a child-process stream.')
@@ -155,7 +162,7 @@ function evaluationRunner(sshStream) {
   }
 }
 
-export function createEvaluationService({rootDir, onUpdate, sshStream, executeRun = evaluationRunner(sshStream), platform = process.platform} = {}) {
+export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopStability, writeStopMarker, executeRun = evaluationRunner(sshStream), platform = process.platform} = {}) {
   if (!rootDir) throw new Error('需要私有评测记录目录。')
   const active = new Map(), activeSessions = new Set(), controllers=new Map()
   const lifecycle = new AbortController()
@@ -177,9 +184,9 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     if (typeof runId !== 'string' || !uuid.test(runId)) return null
     try {
       const run = JSON.parse(await readFile(join(dir, `${runId}.json`), 'utf8'))
-      if (run.status !== 'running') return run
+      if (!['running','stopping'].includes(run.status)) return run
       const current = active.get(runId)
-      return current ? clone(current) : finishCases({...run, status:'incomplete', error:'Host 已失去本次执行跟踪；请核对评测机产物，不自动重跑。'})
+      return current ? clone(current) : finishCases({...run,status:'incomplete',stopReason:'interrupted',error:'Host 已失去本次执行跟踪；停止信号或远端状态均无法确认。请核对评测机，不自动重跑。'})
     } catch (e) { if (e.code === 'ENOENT') return null; throw e }
   }
   async function list(sessionId) {
@@ -188,17 +195,35 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     const rows = await Promise.all(names.filter(s => s.endsWith('.json')).map(s => get(sessionId, s.slice(0, -5))))
     return rows.filter(Boolean).sort((a,b) => b.createdAt.localeCompare(a.createdAt))
   }
-  async function launch(sessionId,run,opts={}) {
+  async function launch(sessionId,run,opts={},release) {
     try {
-      const executeController=new AbortController();controllers.set(run.runId,executeController)
+    const executeController=new AbortController();controllers.set(run.runId,executeController)
       const signal=AbortSignal.any([lifecycle.signal,executeController.signal])
-      const result = await executeRun(clone(run), (phase) => {
+    const result = await executeRun(clone(run), (phase,progress) => {
+        if(run.stability&&phase==='evaluating'&&progress){
+          const next=stabilityProgress(run.stability,progress,run.progress)
+          if(next)run.progress=next
+        }
         if (!Object.hasOwn(phases, phase) || run.logs.length >= 4 || run.phase === phase) return
         run.phase = phase
-        const text=run.performance?.mode==='fixed_prefix'?{preflight:'正在检查受信模型配置与本地 tokenizer。',evaluating:'正在执行已确认的定长前缀对照。',collecting:'正在核对组级实测证据。'}[phase]:phases[phase]
-        run.logs.push(`${iso()} ${text}`)
-      }, signal, sessionId, run.target, opts?.sshTargets ?? [])
-      if (run.performance?.ramp) {
+        const text=run.stability?{preflight:'核对长稳配置。',evaluating:'按已确认间隔发起长稳请求。',collecting:'核验时间窗口与错误统计。'}[phase]:run.performance?.mode==='fixed_prefix'?{preflight:'正在检查受信模型配置与本地 tokenizer。',evaluating:'正在执行已确认的定长前缀对照。',collecting:'正在核对组级实测证据。'}[phase]:phases[phase]
+        run.logs.push(`${iso()} ${run.engine==='evalscope'?text.replace('AISBench','EvalScope'):text}`)
+      }, signal, sessionId, run.target, opts?.sshTargets ?? [], run.stability ? {stopMarker:run.stopMarker,isStopRequested:()=>active.get(run.runId)?.stopRequestedAt!=null} : undefined)
+      if(run.stability){
+        const checked=stabilityResult(run,result)
+        if(!checked){
+          run.status=result?.failure==='stability-config'?'failed':'incomplete'
+          run.error=run.status==='failed'?'请检查受信评测目录和长稳服务映射。':'长稳样本或停止条件无法核验，不能据此判定稳定性。'
+        }else{
+          run.stabilityResult=checked
+          const {completed,failed,elapsedMs}=checked
+          run.progress={completed,failed,elapsedMs}
+          run.status=checked.stopReason==='duration'?'completed':checked.stopReason==='manual'?'cancelled':'incomplete'
+          run.stopReason=checked.stopReason
+          if(run.status==='incomplete')run.error='达到连续错误上限，提前停止；仅保留已测窗口。'
+          if(run.status==='cancelled')run.error='已停止继续发起新请求；停止信号到达前可能已有一个请求在途，报告仅含已完成样本，不代表服务端中止该请求。'
+        }
+      } else if (run.performance?.ramp) {
         const checked=rampResult(run,result)
         if(checked) run.rampResult=checked
         if(checked && checked.stopReason!=='incomplete_evidence') {run.status='completed';run.exitCode=0}
@@ -215,6 +240,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
         else run.error=result?.failure==='fixed-prefix-config'?'定长执行器预检失败，请核对受信模型配置、评测端 Python 与本地 tokenizer。':result?.failure==='fixed-prefix-warmup'?'定长场景预热失败，已停止后续负载。':'缺少完整定长证据，或有请求失败、实际 token 长度不符；不自动重跑。'
       } else if (result && Object.hasOwn(failure, result.failure)) {
         run.status = 'failed'; run.error = failure[result.failure]
+        if(run.engine==='evalscope') run.error=result.failure==='performance-config'?'请核对 EvalScope 版本、解释器和评测机模型配置。':run.error.replace('AISBench','EvalScope')
         if (Number.isInteger(result.code)) run.exitCode = result.code
       } else if (run.performance) {
         const checked = performanceResult(run, result)
@@ -236,8 +262,10 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     } catch {
       run.status = 'failed'; run.error = '无法确认评测执行结果。请核对评测机 Python 3、连接及本次产物；跟踪中断不代表远端任务已停止。'
     }
+    release?.()
     Object.assign(run, finishCases(run))
-    const summary = run.error || (run.rampResult ? `摸高已停止（${run.rampResult.stopReason}）；共同最高已测达标档：${run.rampResult.highestPassingConcurrency??'无'}，不推断容量上界。` : run.fixedPrefixResult ? '三组正式请求及实际输入、输出长度已核对。' : run.performance ? `已核对并发上限 ${run.performance.concurrency} 下的 ${run.performanceEvidence.successful} 个请求及性能指标。` : `已核对 ${verifiedSplitLabel(run.dataset)} 全部 ${run.evidence.valid} 个样本及准确率。`)
+    const summary = run.error || (run.stabilityResult?`长稳${run.stabilityResult.stopReason==='manual'?'人工停止':run.stabilityResult.stopReason==='duration'?'到时结束':'连续错误停止'}：已核验 ${run.stabilityResult.completed} 次请求，失败 ${run.stabilityResult.failed} 次。仅为测量，不判定验收。`:run.rampResult ? `摸高已停止（${run.rampResult.stopReason}）；共同最高已测达标档：${run.rampResult.highestPassingConcurrency??'无'}，不推断容量上界。` : run.fixedPrefixResult ? '三组正式请求及实际输入、输出长度已核对。' : run.performance ? `已核对并发上限 ${run.performance.concurrency} 下的 ${run.performanceEvidence.successful} 个请求及性能指标。` : `已核对 ${verifiedSplitLabel(run.dataset)} 全部 ${run.evidence.valid} 个样本及准确率。`)
+    if(run.stabilityResult){delete run.stopRequestedAt}
     run.finishedAt = iso(); run.logs.push(`${run.finishedAt} ${summary}${run.caseCoverage ? ` 已覆盖 ${run.caseCoverage.covered}/${run.caseCoverage.planned} 条计划用例。` : ''}`)
     try { await store(sessionId, run) } finally { active.delete(run.runId); activeSessions.delete(sessionId); controllers.delete(run.runId) }
   }
@@ -247,8 +275,10 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
   function validatedRequest(sessionId, input, {allowedTargets = [], sshTargets = [], catalog, projectKey} = {}) {
     lifecycle.signal.throwIfAborted()
     folder(sessionId)
-    const performance = evaluationLoad(input)
-    if (Object.keys(input).some(k => !['location','target','modelConfig','dataset','confirmed','catalogVersion','caseId','caseThreshold','testType','concurrency','numPrompts',...Object.keys(fixedPrefixSchema)].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
+    const engine=engineFor(input)
+    const stability=engine==='stability'?stabilityLoad(input):undefined
+    const performance = stability?null:engine==='evalscope'?promptLoad(input):evaluationLoad(input)
+    if (!stability&&Object.keys(input).some(k => !['engine','location','target','modelConfig','dataset','confirmed','catalogVersion','caseId','caseThreshold','testType','concurrency','numPrompts',...Object.keys(fixedPrefixSchema)].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
     if (Object.hasOwn(input,'catalogVersion') && (!catalog || input.catalogVersion !== catalog.version)) throw new Error('用例清单版本已变更，请刷新核对后再提交。')
     const {location, target, modelConfig, dataset} = input
     if (!['local','ssh'].includes(location)) throw new Error('评测位置无效。')
@@ -257,49 +287,125 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
     if (location === 'ssh' && (!Array.isArray(authorizedTargets) || !authorizedTargets.includes(validateTarget(target)))) throw new Error('目标不在本会话已登记评测机中。')
     // Performance-only datasets never reach the accuracy branch, and accuracy
     // datasets never borrow the perf table: each mode validates its own map.
-    if (performance) {
-      if (performance.mode!=='fixed_prefix' && (typeof dataset !== 'string' || !Object.hasOwn(performanceDatasetConfigs, dataset))) throw new Error('性能模式暂不支持该数据集。')
+    if(stability){
+      if(!projectKey||!catalog?.version||input.catalogVersion!==catalog.version)throw Error('长稳测试需要当前项目及已核对的清单版本。')
+      if(!process.env.DSH_EVALSCOPE_CWD?.startsWith('/'))throw Error('请配置评测端服务映射目录 DSH_EVALSCOPE_CWD。')
+    }else if (performance) {
+      if (engine==='aisbench' && (typeof dataset !== 'string' || !Object.hasOwn(performanceDatasetConfigs, dataset))) throw new Error('性能模式暂不支持该数据集。')
     } else {
       if (typeof dataset !== 'string' || !Object.hasOwn(datasetConfigs, dataset)) throw new Error('不支持的精度数据集。')
       if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
     }
     if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     const port = location === 'ssh' ? sshTargets.find(machine => machine.target === target)?.port : undefined
-    return {performance,location,target,port,modelConfig,dataset, projectKey,catalogVersion:catalog?.version}
+    if(stability){
+      const machine=sshTargets.find(row=>row.target===target)
+      const binding=createHash('sha256').update(JSON.stringify([process.env.DSH_EVALSCOPE_CWD,describeModel(modelConfig),machine?.hostname,machine?.username])).digest('hex')
+      return {engine,stability,binding,location,target,port,modelConfig,projectKey,catalogVersion:catalog.version}
+    }
+    return {engine,performance,location,target,port,modelConfig,dataset, projectKey,catalogVersion:catalog?.version}
+  }
+  function grantPreview(sessionId,request,frozen) {
+    const now=Date.now(), planId=randomUUID()
+    for(const [key,p] of previews) if(p.until<=now) previews.delete(key)
+    if(previews.size>=2048 && !previews.has(sessionId)) throw new Error('待确认计划过多，请稍后再试。')
+    previews.set(sessionId,{planId,key:JSON.stringify(request),frozen,until:now+15*60000})
+    return planId
+  }
+  function planStability(sessionId,input,opts){
+    const request=validatedRequest(sessionId,input,opts)
+    if(!request.stability||'confirmed' in input||'planId' in input)throw Error('请先预览长稳负载。')
+    const {location,target,port,modelConfig,catalogVersion,stability}=request
+    return {location,target,port,modelConfig,catalogVersion,stability,testType:'stability',executes:false,planId:grantPreview(sessionId,request),maxRequests:maxRequests(stability),note:'单并发非流式、最多输出 32 token。到时停止新请求，连续失败提前结束，不计用例覆盖。'}
+  }
+  function planPrompt(sessionId,input,opts) {
+    const request=validatedRequest(sessionId,input,opts)
+    if(request.engine!=='evalscope'||'planId' in input||'confirmed' in input) throw Error('请重新预览 EvalScope 负载。')
+    return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope 重复同一提示词，每次最多输出 ${engines.evalscope.maxTokens} token，可能命中缓存；仅独立测量，不计用例覆盖。`}
   }
   function planFixed(sessionId,input,opts) {
     const request=validatedRequest(sessionId,input,opts)
     if (request.performance?.mode!=='fixed_prefix' || 'planId' in input || 'confirmed' in input) throw new Error('请预览独立的定长负载。')
     const performancePlan=planPerformanceCases(opts?.catalog,input)
     const frozen=bindPerformanceCases(opts?.catalog,input)
-    const now=Date.now(), planId=randomUUID()
-    for(const [key,p] of previews) if(p.until<=now) previews.delete(key)
-    if(previews.size>=2048 && !previews.has(sessionId)) throw new Error('待确认计划过多，请稍后再试。')
-    previews.set(sessionId,{planId,key:JSON.stringify(request),frozen,until:now+15*60000})
+    const planId=grantPreview(sessionId,request,frozen)
     const {performance:p}=request
     return {executes:false,planId,testType:'performance',performanceMode:p.mode,...request,prefixTokens:Math.floor(p.inputTokens*9/10),...fixedBudget(p),
       scenarios:['none','single','multi'],performancePlan,cases:performancePlan.matched,
       note:(p.ramp?'预算按全部潜在档含预热计算；每档依次测三场景，平均 TTFT 和 TPOT 任一超过阈值则不启动下一档。缺证据中止，不推断容量上界。':'三组依次测试，不自动提高并发。共享前缀组每个前缀预热一次（输出 1 token），预热不计正式指标。')+(frozen?`拟验证 ${frozen.planned} 条用例，以分组实测证据为准。`:'独立测量，不计清单覆盖。')}
   }
+  const lease=createEvaluationLeases()
+  const describeModel=name=>evaluationCatalog(rootDir).find(m=>m.name===name)
+  const reserve=(scope,opts)=>lease(scope,opts.sshTargets?.find(m=>m.target===scope.target),describeModel(scope.modelConfig))
+  const queues=createAccuracyBatches({folder,signal:lifecycle.signal,validatedRequest,describeModel,reserve,
+    busy:id=>activeSessions.has(id)||active.size>=8,submit,grantPreview,previews})
+  // The public start never forwards a caller-supplied queue ticket or callback.
   async function start(sessionId,input,opts={}) {
+    if(queues.has(sessionId)) throw Error('本会话已有精度队列，不能同时提交单项任务。')
+    return submit(sessionId,input,opts)
+  }
+  async function stop(sessionId,runId,{confirmed=false,sshTargets=[]}={}){
+    if(confirmed!==true)throw Error('停止长稳测试需要明确确认。')
+    if(typeof runId!=='string'||!uuid.test(runId))throw Error('运行 ID 无效。')
+    const stored=await get(sessionId,runId)
+    if(!stored||stored.testType!=='stability')throw Error('当前会话未找到长稳运行。')
+    const run=active.get(runId)
+    const controller=controllers.get(runId)
+    if(!controller||!run)throw Error('Host 已失去跟踪；不会重放或向评测机发送停止信号。请核对原评测机状态。')
+    if(run.status==='stopping'||run.stopRequestedAt)throw Error('停止信号已发送，请查询状态。')
+    if(run.stopReason==='manual')throw Error('人工停止请求已提交，请查询状态。')
+    if(run.status!=='running')throw Error('该长稳任务已结束，无需再次停止。')
+    if(run.location==='ssh'){
+      if(!Array.isArray(sshTargets)||!sshTargets.some(t=>t.target===run.target&&(t.port??22)===(run.port??22)))throw Error('原评测机授权已变更；无法安全发送停止信号。')
+      if(typeof sshStopStability!=='function')throw Error('当前 SSH 后端不支持长稳停止信号。')
+    }
+    if(run.stopRequestedAt)throw Error('停止信号已发送，请查询状态。')
+    const requestedAt=iso();run.stopRequestedAt=requestedAt;run.stopReason='manual';run.status='stopping'
+    try{await store(sessionId,run)}catch(error){run.status='running';delete run.stopRequestedAt;delete run.stopReason;throw error}
+    try{
+      if(run.location==='local'){
+        if(platform!=='linux')throw Error('当前 Host 不能安全写入 Linux 长稳停止标记。')
+        if(typeof writeStopMarker==='function')await writeStopMarker(run.stopMarker,runId,sessionId)
+        else writeFileSync(run.stopMarker,'stop',{flag:'wx',mode:0o600})
+      }else await sshStopStability(run.target,{runId,sessionId,port:run.port??sshTargets.find(t=>t.target===run.target)?.port??22})
+      return {accepted:true,run:clone(run),note:'停止标记已写入；Worker 将在检查标记后不再发起新请求。当前在途请求仍可能完成。'}
+    }catch(error){
+      run.status='running';delete run.stopRequestedAt;delete run.stopReason
+      await store(sessionId,run)
+      throw Error(`停止信号未确认送达；任务可能仍在运行。请查询状态后再决定（${error instanceof Error?error.message:'IO error'}）。`)
+    }
+  }
+  async function submit(sessionId,input,opts,queue) {
     if (input?.confirmed !== true) throw new Error('开始真实推理前需要明确确认。')
     const request=validatedRequest(sessionId,input,opts)
     const {performance,location,target,port,modelConfig,dataset,projectKey}=request, {catalog}=opts
     if (activeSessions.has(sessionId) || active.size >= 8) throw new Error('本会话已有任务，或 Host 已达并发上限。')
     const fixed=performance?.mode==='fixed_prefix'
-    const caseCoverage = catalog && (performance ? bindPerformanceCases(catalog,input) : bindCases(catalog,dataset,modelConfig,input))
-    if(fixed){
+    const {engine}=request
+    const caseCoverage = request.stability||engine==='evalscope'?undefined:catalog && (performance ? bindPerformanceCases(catalog,input) : bindCases(catalog,dataset,modelConfig,input))
+    // A private batch ticket is issued only after revalidating the entire frozen matrix.
+    if(request.stability||(fixed&&!queue)||engine==='evalscope'){
       const grant=previews.get(sessionId)
-      if(!grant || grant.until<=Date.now() || grant.planId!==input.planId || grant.key!==JSON.stringify(request) || JSON.stringify(grant.frozen)!==JSON.stringify(caseCoverage)) throw new Error('请重新预览并明确确认相同目标、模型和定长负载。')
+      if(!grant || grant.until<=Date.now() || grant.planId!==input.planId || grant.key!==JSON.stringify(request) || JSON.stringify(grant.frozen)!==JSON.stringify(caseCoverage)) throw new Error(request.stability?'请重新预览并确认相同长稳计划。':engine==='evalscope'?'请重新预览并确认相同 EvalScope 负载。':'请重新预览并明确确认相同目标、模型和定长负载。')
       previews.delete(sessionId)
     }
     const runId = randomUUID(), createdAt = iso()
-    const run = {runId, sessionId, testType:performance?'performance':'accuracy', ...(performance && {performance,catalogVersion:catalog?.version}), status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
-      ...(typeof projectKey === 'string' && projectKey && {projectKey}), ...(caseCoverage && {caseCoverage}), modelConfig, ...(!fixed && {dataset}), ...(fixed && {performanceMode:'fixed_prefix'}), createdAt, phase:'submitted', logs:[`${createdAt} 已提交${fixed?'定长前缀对照':' AISBench '}后台执行；原始产物仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-aisbench-${runId}`}
+    const run = {runId, sessionId, testType:request.stability?'stability':performance?'performance':'accuracy', ...(request.stability&&{stability:request.stability,catalogVersion:catalog.version}), ...(performance && {performance,catalogVersion:catalog?.version}), status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
+      ...(typeof projectKey === 'string' && projectKey && {projectKey}), ...(caseCoverage && {caseCoverage}), modelConfig, ...(!fixed&&!request.stability && {dataset}), ...(fixed && {performanceMode:'fixed_prefix'}), engine, createdAt, phase:'submitted', logs:[`${createdAt} 已提交 ${engines[engine].label} 后台执行；原始产物仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-${request.stability?'stability':engine==='evalscope'?'evalscope':'aisbench'}-${runId}`,...(request.stability&&{stopMarker:`/tmp/dsh-stability-${runId}.stop`})}
+    const release=queue?undefined:reserve(request,opts)
     active.set(runId, run); activeSessions.add(sessionId)
-    try { await store(sessionId, run) } catch (e) { active.delete(runId); activeSessions.delete(sessionId); throw e }
+    try {
+      if(queue){
+        run.batchId=queue.batchId
+        await queue.submitted(runId)
+        lifecycle.signal.throwIfAborted()
+      }
+      await store(sessionId, run)
+    } catch (e) { active.delete(runId); activeSessions.delete(sessionId); release?.(); throw e }
     const initial = clone(run)
-    void launch(sessionId,run,opts).catch(async()=>{run.status='failed';run.error='后台执行失败，结果无法核验。';active.delete(run.runId);activeSessions.delete(sessionId);controllers.delete(run.runId);try{await store(sessionId,run)}catch{}})
+    const completion=launch(sessionId,run,opts,release).catch(async()=>{run.status='failed';run.error='后台执行失败，结果无法核验。';active.delete(run.runId);activeSessions.delete(sessionId);controllers.delete(run.runId);try{await store(sessionId,run)}catch{}})
+    if(queue){await completion;return clone(run)}
+    void completion.finally(release)
     return initial
   }
   const verifying = new Set()
@@ -332,5 +438,5 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, executeRu
       return reviewed
     } finally { verifying.delete(runId) }
   }
-  return {start, planFixed, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort() }}
+  return {start, stop, batch:queues.batch, planFixed, planPrompt, planStability, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort() }}
 }

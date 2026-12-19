@@ -1,0 +1,25 @@
+.report-center { min-width:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.report-center .rc-body,.report-center .rc-comparison,.report-center .rc-item { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; padding:14px; font-size:.88rem; line-height:1.55; }
+.report-center .rc-body p,.report-center .rc-body dl,.report-center .rc-body dd { margin:0; }
+.report-center small { font-size:.8rem; color:var(--muted); }
+.report-center .rc-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr)); gap:10px; }
+.report-center label { display:grid; gap:4px; min-width:0; }
+.report-center select { width:100%; min-width:0; border:1px solid var(--border-strong); border-radius:8px; padding:7px; color:var(--text); background:var(--surface); font:inherit; }
+.report-center .rc-stats,.report-center .rc-bar,.report-center .rc-actions,.report-center .card-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.report-center .rc-bar,.report-center .card-header { justify-content:space-between; }
+.report-center .rc-stats span { background:var(--raised); padding:6px 10px; border-radius:8px; }
+.report-center .rc-comparison,.report-center .rc-item { border:1px solid var(--border); border-radius:12px; }
+.report-center .rc-active { border-color:var(--blue); background:var(--blue-subtle); }
+.report-center .rc-failed { color:var(--red); }
+.report-center .rc-plot { margin:0; padding:10px; border-radius:8px; background:var(--raised); }
+.report-center .rc-plot svg { display:block; width:100%; color:var(--blue); }
+.report-center .rc-plot>div,.report-center dl>div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:5px; }
+.report-center .rc-scroll { max-width:100%; overflow:auto; }
+.report-center table { width:100%; text-align:left; border-collapse:collapse; white-space:nowrap; font-size:.8rem; }
+.report-center th,.report-center td { padding:7px; border-bottom:1px solid var(--border); }
+.report-center summary { cursor:pointer; color:var(--blue); }
+.report-center .rc-item dl>div { border-bottom:1px solid var(--border); padding:5px 0; }
+.report-center .rc-comparison>strong { border-top:1px solid var(--border); padding-top:10px; }
+.report-center .rc-comparison dl>div { padding:4px 0; border-bottom:1px solid var(--border); }
+.report-center .rc-comparison dd { min-width:0; text-align:right; }
+.report-center .rc-scroll th:first-child { position:sticky; left:0; background:var(--surface); }

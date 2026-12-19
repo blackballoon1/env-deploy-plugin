@@ -1,0 +1,13 @@
+.load-matrix { padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px; overflow-wrap: anywhere; min-width: 0; }
+.load-matrix fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.load-matrix legend { padding: 0 0 6px; font-size: .88rem; }
+.load-matrix .matrix-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.load-matrix .matrix-fields, .load-matrix .matrix-budget { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 10rem),1fr)); gap:8px; margin-block:10px; }
+.load-matrix .matrix-fields label { display:grid; min-width:0; gap:4px; font-size:.86rem; }
+.load-matrix .matrix-fields :is(input,select) { min-width:0; width:100%; box-sizing:border-box; }
+.load-matrix .matrix-budget span { display:grid; gap:2px; background:var(--raised); padding:8px; border-radius:6px; font-size:.82rem; }
+.load-matrix .matrix-budget b { font-size:1rem; font-variant-numeric:tabular-nums; }
+.load-matrix ol { padding-inline-start:24px; max-height:30vh; overflow:auto; }
+.load-matrix li { padding-block:5px; border-bottom:1px solid var(--border); }
+.load-matrix li div { font-size:.84rem; color:var(--soft); }
+.load-matrix dialog { max-height:85vh; overflow:auto; }

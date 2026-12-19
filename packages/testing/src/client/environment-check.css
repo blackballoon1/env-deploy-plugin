@@ -1,0 +1,11 @@
+.environment-check { margin: 0 15px 14px; font-size: .85rem; line-height: 1.55; overflow-wrap: anywhere; }
+.environment-check > span { display: inline-block; margin: 4px 8px; color: var(--muted); }
+.environment-check > details { margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
+.environment-check summary { color: var(--blue); cursor: pointer; }
+.environment-row { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.environment-modes { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-inline-start: 6px; }
+.environment-modes span { padding: 1px 6px; color: var(--blue); background: var(--surface); border-radius: 5px; }
+.environment-row ul { margin: 6px 0; padding-inline-start: 1.4em; }
+.environment-check p { margin: 4px 0; color: var(--soft); }
+.environment-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,225px),1fr)); gap: 6px; padding-block: 6px; }
+.environment-list > div { background: var(--surface); padding: 6px 8px; border-radius: 6px; }

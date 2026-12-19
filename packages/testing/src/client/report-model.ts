@@ -1,0 +1,253 @@
+import { verifiedScore } from '../../dsh/domain/verified-score.js'
+import { verifyFixedRun, fixedPerformanceUnits } from '../../dsh/domain/fixed-performance-cases.js'
+import { finishPerformanceCases } from '../../dsh/domain/performance-cases.js'
+import { evaluationLoad, performanceResult } from '../../dsh/domain/performance-evaluation.js'
+
+// All text sent to a draft or exported comes from this vocabulary, not logs,
+// source paths, errors, original case wording, model names or machine labels.
+const datasets = new Map(Object.entries({gsm8k:'GSM8K',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',livecodebench:'LiveCodeBench',gpqa:'GPQA',math500:'MATH-500',textvqa:'TextVQA',evalscope_prompt:'重复提示词'}))
+const naturalNames = new Map(Object.entries({output_throughput:'输出吞吐',request_throughput:'请求吞吐',ttft_p50:'首 token 延迟 P50',ttft_p95:'首 token 延迟 P95',e2e_p50:'端到端延迟 P50',e2e_p95:'端到端延迟 P95'}))
+export const groupNames = {none:'无共享',single:'单前缀',multi:'多前缀'}
+export const fixedNames = {outputTokensPerSecond:'输出吞吐',ttftMeanMs:'平均 TTFT',ttftP95Ms:'TTFT P95',tpotMeanMs:'平均 TPOT',tpotP95Ms:'TPOT P95',requestsPerSecond:'请求吞吐',logicalTokensPerSecond:'逻辑吞吐',outputTokensPerSecondPerCard:'单卡输出吞吐',cacheHitRate:'缓存命中率'}
+export type Scenario=keyof typeof groupNames
+export type FixedMetric=keyof typeof fixedNames
+export type Sample={scenario:Scenario;concurrency:number;values:Record<FixedMetric,number|null>;exceeded:FixedMetric[]}
+const states = new Map(Object.entries({completed:'已完成',running:'执行中',incomplete:'证据不完整',failed:'执行失败',cancelled:'已取消',queued:'等待中'}))
+type Metric = {label:string;unit:string;value:number}
+type Acceptance = {passed:number;failed:number;measured:number;unverified:number}
+export interface ReportRow {
+  id:string;model:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
+  criteria:Record<string,unknown>;verified:boolean;metrics:Metric[];acceptance:Acceptance
+  samples?:Sample[];cards?:number;limits?:Partial<Record<FixedMetric,number>>;thresholds?:number[];evaluator:string
+}
+// Runtime records include evidence fields beyond the compact TestingPanel UI type.
+type Raw = Record<string,any>
+const blank=():Acceptance=>({passed:0,failed:0,measured:0,unverified:0})
+const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0
+function summarize(run:Raw,score:number|null):Acceptance {
+  const binding=run.caseCoverage
+  const counts=blank()
+  if(!Array.isArray(binding?.cases))return counts
+  counts.unverified=binding.cases.length
+  if(!binding.catalogVersion||binding.modelConfig!==run.modelConfig||binding.planned!==binding.cases.length||run.engine==='evalscope'||(run.catalogVersion!=null&&binding.catalogVersion!==run.catalogVersion))return counts
+  try {
+    const performance=run.testType==='performance'
+    if(performance&&run.catalogVersion!==binding.catalogVersion)return counts
+    const cases=performance?finishPerformanceCases(run).caseCoverage.cases:binding.cases
+    for(const c of cases){
+      let status=performance?c.status:'unverified'
+      if(!performance&&score!=null&&c.kind==='accuracy'&&c.scope==='full'&&c.dataset===run.dataset){
+        if(c.threshold===null)status='measured'
+        else if(Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=100)status=score>=c.threshold?'passed':'failed'
+      }
+      if(status==='passed'||status==='failed'||status==='measured'){
+        counts[status as keyof Acceptance]++;counts.unverified--
+      }
+    }
+    return counts
+  }catch{return {...blank(),unverified:binding.cases.length}}
+}
+
+function normalize(r:Raw):ReportRow {
+  const p=r.performance,accuracy=r.testType==='accuracy',fixed=!accuracy&&p?.mode==='fixed_prefix',prompt=r.engine==='evalscope'
+  const dataset=fixed?'合成 token':datasets.get(r.dataset)??'未知数据集'
+  const mode=accuracy?'AISBench 精度':fixed?p.ramp?'内置并发摸高':'内置定长对照':prompt?'EvalScope 性能':'AISBench 性能'
+  const state=states.get(r.status)??'未确认'
+  const base:ReportRow={id:r.runId,model:typeof r.modelConfig==='string'?r.modelConfig:'',time:Date.parse(r.createdAt),mode,dataset,state,
+    evaluator:r.location==='local'?'本地':r.location==='ssh'?`SSH · ${r.target}${r.port?`:${r.port}`:''}`:'未知',
+    load:'',summary:r.status==='completed'?'未通过证据核对':state,criteria:{},verified:false,metrics:[],acceptance:blank()}
+  if(Array.isArray(r.caseCoverage?.cases))base.acceptance.unverified=r.caseCoverage.cases.length
+  if(r.status!=='completed'||r.exitCode!==0||!base.model||!Number.isFinite(base.time))return base
+  if(!['local','ssh'].includes(r.location)||(r.location==='ssh'&&(!r.target||typeof r.target!=='string')))return base
+  const criteria:Record<string,unknown>={工具与模式:mode,模型配置:base.model,数据集:dataset,评测端:JSON.stringify([r.location,r.target,r.port]),清单版本:r.catalogVersion??r.caseCoverage?.catalogVersion,
+    项目:r.projectKey,用例与规则:JSON.stringify(r.caseCoverage?.cases?.map((c:Raw)=>[c.id,c.kind,c.dataset,c.scope,c.threshold,c.performanceRule]))}
+  const metrics:Metric[]=[]
+  let load='',summary='',score:number|null=null
+  try {
+    if(fixed){
+      if(r.engine!==undefined&&r.engine!=='fixed')return base
+      const result=verifyFixedRun(r)
+      if(!result)return base
+      load=`${p.inputTokens} → ${p.outputTokens} token · ${p.multiPrefixes} 前缀 · ${p.ramp?'最高':''}并发 ${p.concurrency} · 每组 ${p.numPrompts} 条${p.cardCount?` · ${p.cardCount} 卡`:''}`
+      Object.assign(criteria,{输入:p.inputTokens,输出:p.outputTokens,多前缀数:p.multiPrefixes,并发:p.concurrency,每组请求数:p.numPrompts,物理卡数:p.cardCount,TTFT门槛:p.slaTtftMs,TPOT门槛:p.slaTpotMs,配置摘要:result.ramp?.configSha256??r.fixedPrefixResult?.configSha256})
+      const lengths=new Set(result.ramp?.evidence.levels.map((l:Raw)=>l.maxModelLen)??[r.fixedPrefixResult?.maxModelLen])
+      if(lengths.size!==1)return base
+      criteria.最大上下文=[...lengths][0]
+      base.cards=p.cardCount
+      if(result.ramp)base.limits={ttftMeanMs:p.slaTtftMs,tpotMeanMs:p.slaTpotMs}
+      const levels=result.ramp?.levels??[{concurrency:p.concurrency,groups:result.groups}]
+      base.samples=levels.flatMap(({concurrency,groups}:Raw)=>groups.map((g:Raw)=>{
+        const values={} as Sample['values'],exceeded:FixedMetric[]=[]
+        for(const k of Object.keys(fixedNames) as FixedMetric[]){
+          values[k]=g[k]===null?null:k==='cacheHitRate'?g[k]*100:g[k]
+          const limit=base.limits?.[k]
+          if(limit!==undefined&&g[k]>limit)exceeded.push(k)
+        }
+        return {scenario:g.scenario,concurrency,values,exceeded}
+      }))
+      if(result.ramp){
+        const ramp=result.ramp
+        load+=` · TTFT ≤ ${p.slaTtftMs} ms / TPOT ≤ ${p.slaTpotMs} ms/token`
+        summary=`共同达标最高档：${ramp.highestPassingConcurrency??'无'} · ${ramp.stopReason==='limit_reached'?'达到计划上限':'首个违约档 '+ramp.levels.at(-1)?.concurrency}`
+        if(ramp.highestPassingConcurrency!=null)metrics.push({label:'三组共同最高达标并发',value:ramp.highestPassingConcurrency,unit:'并发'})
+        for(const key of Object.keys(groupNames) as (keyof typeof groupNames)[]){
+          const peak=ramp.highestPassingByScenario[key]
+          if(peak!=null)metrics.push({label:`${groupNames[key]} · 最高达标并发`,value:peak,unit:'并发'})
+        }
+      }else for(const g of result.groups??[]){
+        for(const key of Object.keys(fixedNames) as (keyof typeof fixedNames)[]){
+          const value=g[key],ratio=key==='cacheHitRate'
+          if(Number.isFinite(value))metrics.push({label:`${groupNames[g.scenario as keyof typeof groupNames]} · ${fixedNames[key]}`,unit:ratio?'%':fixedPerformanceUnits[key],value:ratio?value*100:value})
+        }
+        summary='三组请求与长度已核对'
+      }
+    }else if(accuracy){
+      if(p||(r.engine!==undefined&&r.engine!=='aisbench'))return base
+      score=verifiedScore(r.dataset,r.metrics,r.evidence)
+      if(score==null)return base
+      metrics.push({label:'准确率',value:score,unit:'%'})
+      load=`全量 ${r.evidence.valid} 题`;summary=`答对 ${r.evidence.correct} / ${r.evidence.valid}`
+      Object.assign(criteria,{样本版本:r.dataset==='gsm8k'?r.evidence.splitBlob:r.evidence.splitSha256,模板修订:r.evidence.configRevision,模板:r.evidence.datasetConfig})
+    }else{
+      if(!p||Object.keys(p).some(k=>!['concurrency','numPrompts'].includes(k)))return base
+      if(prompt){
+        if(r.dataset!=='evalscope_prompt'||![p.concurrency,p.numPrompts].every(v=>positive(v)&&Number.isSafeInteger(v))||p.concurrency>64||p.numPrompts>256||p.concurrency>p.numPrompts)return base
+      }else{
+        if(r.engine!==undefined&&r.engine!=='aisbench')return base
+        evaluationLoad({testType:'performance',dataset:r.dataset,...p})
+      }
+      const verified=performanceResult(r,r)
+      if(!verified||verified.performanceEvidence.failed)return base
+      load=`并发 ${p.concurrency} · ${p.numPrompts} 条${prompt?' · 最多输出 128 token':''}`
+      summary=`${p.numPrompts} 条请求全部成功`
+      Object.assign(criteria,{并发:p.concurrency,请求数:p.numPrompts})
+      for(const [name,label] of naturalNames){
+        const m=verified.metrics.find(item=>item.metric===name)
+        if(m)metrics.push({label,value:m.value,unit:m.unit})
+      }
+    }
+  }catch{return base}
+  const acceptance=summarize(r,score)
+  if(accuracy&&acceptance.passed+acceptance.failed)base.thresholds=Array.from(new Set<number>(r.caseCoverage.cases
+    .filter((c:Raw)=>c.kind==='accuracy'&&c.dataset===r.dataset&&c.scope==='full'&&Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=100)
+    .map((c:Raw)=>c.threshold)))
+  return {...base,verified:true,criteria,load,metrics,summary,acceptance}
+}
+
+export function reportRows(runs:readonly unknown[],sessionId:string):ReportRow[]{
+  const rows:ReportRow[]=[]
+  const ids=new Set<string>()
+  for(const value of runs){
+    const r=value as Raw
+    if(!r||!sessionId||r.sessionId!==sessionId||!['accuracy','performance','stability'].includes(r.testType)||typeof r.runId!=='string'||!r.runId||ids.has(r.runId))continue
+    ids.add(r.runId)
+    try{
+      if(r.testType==='stability'){
+        const result=r.stabilityResult
+        rows.push({id:r.runId,model:typeof r.modelConfig==='string'?r.modelConfig:'',time:Date.parse(r.createdAt),mode:'长稳观测',dataset:'连续服务',state:states.get(r.status)??'未确认',evaluator:r.location==='local'?'本地':r.location==='ssh'?`SSH · ${r.target}${r.port?`:${r.port}`:''}`:'未知',load:result?`${result.durationSeconds} 秒 · 每 ${result.intervalSeconds} 秒 · 窗口 ${result.windowSeconds} 秒`:'运行证据待完成',summary:result?`已测 ${result.completed} 次 · 失败 ${result.failed} · ${result.stopReason==='duration'?'到时':result.stopReason==='manual'?'手动停止':'提前停止'}`:'长稳运行记录',criteria:{},verified:false,metrics:[],acceptance:blank()})
+      }else rows.push(normalize(r))
+    }catch{ /* malformed legacy record; never use as evidence */ }
+  }
+  return rows.sort((a,b)=>b.time-a.time)
+}
+export function differences(a:ReportRow,b:ReportRow){
+  if(!a.verified||!b.verified)return ['缺少完整核验证据']
+  return Array.from(new Set([...Object.keys(a.criteria),...Object.keys(b.criteria)])).filter(k=>a.criteria[k]!==b.criteria[k])
+}
+export function sameConditions(rows:ReportRow[],anchor:ReportRow){
+  return rows.filter(r=>!differences(anchor,r).length).sort((a,b)=>a.time-b.time)
+}
+export function acceptanceRates(a:Acceptance){
+  const judged=a.passed+a.failed, covered=judged+a.measured,total=covered+a.unverified
+  return {judged,covered,total,passed:judged?a.passed*100/judged:null,coverage:total?covered*100/total:null}
+}
+// Change only the indicated dimension. Never collapse repeats, or use an
+// evaluator address as a proxy for a deployment or physical card count.
+export function comparisonAxis(anchor:ReportRow,row:ReportRow){
+  const delta=differences(anchor,row)
+  if(delta.length!==1)return null
+  if(delta[0]==='物理卡数')return anchor.cards&&row.cards?delta[0]:null
+  return ['模型配置','评测端','配置摘要'].includes(delta[0])?delta[0]:null
+}
+export function change(value:number|null,base:number|null){
+  if(value===null||base===null||base<=0)return null
+  const pct=(value/base-1)*100
+  return Number.isFinite(pct)?pct:null
+}
+export function cacheComparison(row:ReportRow,point:Sample){
+  const base=row.samples?.find(s=>s.concurrency===point.concurrency&&s.scenario==='none')?.values
+  if(!base||point.scenario==='none')return null
+  const v=point.values
+  return {输出吞吐变化百分比:change(v.outputTokensPerSecond,base.outputTokensPerSecond),平均TTFT变化百分比:change(v.ttftMeanMs,base.ttftMeanMs),平均TPOT变化百分比:change(v.tpotMeanMs,base.tpotMeanMs)}
+}
+export function scaling(a:ReportRow,b:ReportRow,scenario:Scenario,concurrency:number){
+  if(comparisonAxis(a,b)!=='物理卡数'||!a.cards||!b.cards)return null
+  const [small,large]=a.cards<b.cards?[a,b]:[b,a]
+  const throughput=(r:ReportRow)=>r.samples?.find(s=>s.scenario===scenario&&s.concurrency===concurrency)?.values.outputTokensPerSecond
+  const x=throughput(small),y=throughput(large)
+  if(!x||y==null)return null
+  const speedup=y/x,efficiency=speedup*100*small.cards!/large.cards!
+  return Number.isFinite(efficiency)?{基准卡数:small.cards,对照卡数:large.cards,加速比:speedup,扩展效率百分比:efficiency}:null
+}
+export type CurvePoint={concurrency:number;metrics:Metric[];selected:boolean}
+export function concurrencyCurve(rows:ReportRow[],anchor:ReportRow,scenario:Scenario):CurvePoint[]{
+  if(!anchor.verified||typeof anchor.criteria.并发!=='number')return []
+  // Each ramp is its own experiment. For independent runs use the selected
+  // observation at its level and the latest matching observation elsewhere.
+  const candidates=anchor.limits?[anchor]:[...rows.filter(r=>differences(anchor,r).join()==='并发').sort((a,b)=>a.time-b.time),anchor]
+  const points=new Map<number,CurvePoint>()
+  for(const r of candidates){
+    if(!r.samples)points.set(r.criteria.并发 as number,{concurrency:r.criteria.并发 as number,metrics:r.metrics,selected:r===anchor})
+    else for(const s of r.samples.filter(v=>v.scenario===scenario)){
+      const metrics=(Object.keys(fixedNames) as FixedMetric[]).flatMap(k=>{
+        const value=s.values[k]
+        return value===null?[]:[{label:fixedNames[k],unit:k==='cacheHitRate'?'%':fixedPerformanceUnits[k],value}]
+      })
+      points.set(s.concurrency,{concurrency:s.concurrency,metrics,selected:r===anchor})
+    }
+  }
+  return [...points.values()].sort((a,b)=>a.concurrency-b.concurrency)
+}
+export function firstPlateau(points:CurvePoint[]){
+  const outputs=points.map(p=>p.metrics.find(m=>m.label==='输出吞吐')?.value)
+  const i=outputs.findIndex((v,i)=>v!==undefined&&outputs[i-1]!==undefined&&v<=outputs[i-1]!)
+  return i<1?null:[points[i-1].concurrency,points[i].concurrency]
+}
+export function acceptanceText({passed,failed,measured,unverified}:Acceptance){
+  return [passed&&`通过 ${passed}`,failed&&`未通过 ${failed}`,measured&&`仅测量 ${measured}`,unverified&&`待核验 ${unverified}`].filter(Boolean).join(' · ')||'独立测量，未关联用例'
+}
+export function sanitizedReport(rows:ReportRow[]){
+  const groups:ReportRow[]=[]
+  return rows.map((r,i)=>{
+    let index=groups.findIndex(a=>!differences(a,r).length)
+    if(r.verified&&index===-1)index=groups.push(r)-1
+    return {序号:i+1,可比组:r.verified?index+1:null,场景:r.mode,数据集:r.dataset,状态:r.state,条件:r.load,摘要:r.summary,本次验收:acceptanceText(r.acceptance),已核对指标:r.metrics,实测档位:r.verified?r.samples:undefined,精度门槛:r.thresholds}
+  })
+}
+export function insightDraft(rows:ReportRow[],anchor:ReportRow,scenario:Scenario,peer?:ReportRow){
+  if(!anchor.verified||!rows.includes(anchor)||peer&&(!rows.includes(peer)||!comparisonAxis(anchor,peer)))throw Error('不支持的对比条件')
+  const curve=concurrencyCurve(rows,anchor,scenario)
+  // The bridge accepts 8192 characters. Keep whole observations, never cut JSON.
+  const describe=(r:ReportRow)=>({条件:r.load,摘要:r.summary,验收:acceptanceText(r.acceptance),精度门槛:r.thresholds,
+    指标:r.samples?undefined:r.metrics,档位:r.samples?.map(s=>[s.concurrency,groupNames[s.scenario],s.values.outputTokensPerSecond,s.values.ttftMeanMs,s.values.tpotMeanMs,s.values.cacheHitRate,s.values.outputTokensPerSecondPerCard,s.exceeded.map(k=>fixedNames[k])])})
+  const history=sameConditions(rows,anchor).slice(-6)
+  const trend=anchor.metrics.map(m=>`${m.label} (${m.unit})`)
+  const columns=[...new Set(curve.flatMap(p=>p.metrics.map(m=>`${m.label} (${m.unit})`)))]
+  const levels=curve.map(p=>[p.concurrency,...columns.map(k=>p.metrics.find(m=>`${m.label} (${m.unit})`===k)?.value??null)])
+  const data={模式:anchor.mode,数据集:anchor.dataset,选中轮:describe(anchor),
+    档位列:anchor.samples?'并发,场景,输出token/s,平均TTFT(ms),平均TPOT(ms/token),缓存命中率%,单卡token/s,超限项':undefined,
+    横比:peer?{唯一变化:comparisonAxis(anchor,peer),对照轮:describe(peer)}:undefined,
+    曲线:curve.length?{场景:anchor.samples?groupNames[scenario]:anchor.mode,首次吞吐不增区间:firstPlateau(curve),
+      列:anchor.limits?undefined:['并发',...columns],按并发档:anchor.limits?undefined:levels}:undefined,
+    同条件趋势列:trend,由早到晚:history.map(r=>anchor.metrics.map(m=>r.metrics.find(o=>o.label===m.label)?.value??null))}
+  const prompt='仅分析下列脱敏实测证据，不调用工具、不执行测试。给出验收结论、差距和可复验的调优建议。精度差距用百分点。按实测档分析吞吐、时延、SLA 和潜在瓶颈，前缀收益对比同档无共享；扩展效率仅在只改变卡数时按同档同场景吞吐倍数除以卡数倍数。分开讨论不同配置和场景；缺测不是零，不外推、不把相关性当因果，标明还需哪些证据。\n'
+  const draft=prompt+JSON.stringify(data)
+  if(draft.length<=8192)return draft
+  return prompt+'仅保留选中轮及对照轮的主要实测指标，未附完整曲线与历史。\n'+JSON.stringify({...data,曲线:undefined,同条件趋势列:undefined,由早到晚:undefined})
+}
+export function analysisDraft(rows:ReportRow[],label:string){
+  const anchor=rows.at(-1)
+  if(!anchor?.verified||rows.some(r=>differences(anchor,r).length))throw Error('仅支持已核对的同条件记录。')
+  const series=rows.slice(-6).map((r,i)=>({轮次:i+1,摘要:r.summary,本次验收:acceptanceText(r.acceptance),指标:r.metrics.find(m=>m.label===label)??null}))
+  return `请只分析以下已脱敏的 POC 实测结果，不调用工具或启动测试。按时间从早到晚，结合验收结论解释变化和下一步排查建议。缺测不作零值；不推断未测并发、模型版本或瓶颈原因。\n${anchor.mode} · ${anchor.dataset} · ${anchor.load}\n${JSON.stringify(series)}`
+}

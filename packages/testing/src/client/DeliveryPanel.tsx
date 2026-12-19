@@ -1,0 +1,44 @@
+import {useRef,useState} from 'react'
+import {reportDocument,type ReportDocument} from './report-reports'
+import {makeDocx} from './delivery-docx'
+import {makePdf} from './delivery-pdf'
+import {storeZip} from '../../dsh/shared/delivery-zip.js'
+import type {ReportRow} from './report-model'
+import type {StabilityResult} from './stability-plan'
+
+const formats={docx:'Word 报告',pdf:'PDF 报告',zip:'脱敏证据包'}
+type Format=keyof typeof formats
+const mime={docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',pdf:'application/pdf',zip:'application/zip'}
+export async function archive(report:ReportDocument){
+  const files:Record<string,Uint8Array>={'report.docx':makeDocx(report),'report.pdf':await makePdf(report),'evidence.json':new TextEncoder().encode(JSON.stringify(report,null,2))}
+  const hashes=[]
+  for(const [name,bytes] of Object.entries(files)){
+    const digest=await crypto.subtle.digest('SHA-256',new Uint8Array(bytes))
+    hashes.push(Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')+'  '+name)
+  }
+  return storeZip({...files,'SHA256SUMS':hashes.join('\n')+'\n'})
+}
+export function DeliveryPanel({rows,stability}:{rows:ReportRow[];stability:StabilityResult[]}){
+  const [include,setInclude]=useState(false),[message,setMessage]=useState(''),[busy,setBusy]=useState(false)
+  const lock=useRef(false)
+  async function save(format:Format){
+    if(lock.current)return
+    lock.current=true;setBusy(true);setMessage('正在本地生成文件…')
+    try{
+      const report=reportDocument(rows,include?stability:[])
+      const bytes=format==='docx'?makeDocx(report):format==='pdf'?await makePdf(report):await archive(report)
+      const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:mime[format]}))
+      try{
+        const a=document.createElement('a');a.href=url;a.download=`POC-${new Date().toISOString().slice(0,10)}.${format}`;a.click()
+        setMessage(`已请求下载${formats[format]}。请在浏览器中核实保存结果。`)
+      }finally{window.setTimeout(()=>URL.revokeObjectURL(url),30000)}
+    }catch{setMessage('无法生成文件。请缩小筛选范围，检查浏览器下载权限及安全上下文后重试。')}
+    finally{lock.current=false;setBusy(false)}
+  }
+  return <details className="prefix-insight"><summary>客户交付 · Word、PDF 与脱敏证据包</summary>
+    <p>当前筛选 {rows.length} 轮。仅导出脱敏统计与指标，按运行计次，不含原始日志。PDF 为图片版；证据包含 Word、PDF、结构化摘要与 SHA-256 清单。</p>
+    {stability.length>0&&<label><input type="checkbox" checked={include} disabled={busy} onChange={e=>setInclude(e.target.checked)}/>另附本会话已载入的全部长稳观测（{stability.length} 轮，不受上方筛选限制）</label>}
+    <div className="rc-bar">{(Object.keys(formats) as Format[]).map(format=><button className="secondary-button" key={format} type="button" disabled={busy||(!rows.length&&!(include&&stability.length))} onClick={()=>void save(format)}>{formats[format]}</button>)}</div>
+    {message&&<p role="status">{message}</p>}
+  </details>
+}

@@ -32,6 +32,9 @@ if (kind==='deployment') {
   const {execFileSync} = await import('node:child_process')
   execFileSync(process.execPath,[join(root,'scripts/build-host.mjs')],{cwd:dir,stdio:'inherit'})
 }
+if(kind==='testing' && (!uiModules.includes('src/client/Stability.tsx') || !hostModules.includes('dsh/evaluation-api.js') || !hostModules.includes('dsh/evaluation.js'))) {
+  throw Error('测试插件的 UI 或 Host 长稳入口未包含在此构建中。')
+}
 await copyFile(join(root,'public/favicon.png'),join(dist,'favicon.png'))
 await writeFile(join(dist,'index.html'),`<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="./assets/index.css"><title>${kind==='testing'?'POC 测试':'模型部署'}</title></head><body><div id="root"></div><script type="module" src="./assets/index.js"></script></body></html>`)
 const assets=['index.html','favicon.png','assets/index.css','assets/index.js']

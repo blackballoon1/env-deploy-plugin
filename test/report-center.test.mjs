@@ -1,0 +1,161 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {reportRows,sanitizedReport,analysisDraft,sameConditions,differences,acceptanceRates,comparisonAxis,cacheComparison,scaling,concurrencyCurve,firstPlateau,insightDraft} from '../packages/testing/src/client/report-model.ts'
+import {rampResult} from '../packages/testing/dsh/domain/fixed-prefix.js'
+
+const secret='SENSITIVE'
+const base={runId:secret,sessionId:'current',status:'completed',exitCode:0,createdAt:'2026-01-10T01:00:00Z',modelConfig:secret,location:'ssh',target:secret,logs:[secret],error:secret}
+function accuracy(){
+  const source=`outputs/${secret}/score.json`
+  return {...base,testType:'accuracy',dataset:'aime2024',engine:'aisbench',
+    metrics:[{metric:'accuracy',unit:'%',value:50,dataset:'aime2024',source}],
+    evidence:{expected:30,valid:30,correct:15,source,splitSha256:'9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'},
+    caseCoverage:{planned:1,modelConfig:secret,catalogVersion:secret,cases:[{kind:'accuracy',dataset:'aime2024',scope:'full',id:secret,threshold:60,status:'passed'}]}}
+}
+function perf(engine='aisbench'){
+  const dataset=engine==='aisbench'?'gsm8k':'evalscope_prompt'
+  const performance={concurrency:2,numPrompts:4}
+  const metrics=['output_throughput','request_throughput','ttft_p50','ttft_p95','e2e_p50','e2e_p95'].map((metric,i)=>({metric,value:i+1,unit:i===0?'token/s':i===1?'req/s':'ms',dataset,source:`outputs/${secret}/performances/dsh_perf_${secret}/${dataset}.${i<=1?'json':'csv'}`}))
+  return {...base,engine,dataset,testType:'performance',performance,metrics,performanceEvidence:{...performance,successful:4,failed:0}}
+}
+function fixed(ramp=false){
+  const p={mode:'fixed_prefix',inputTokens:100,outputTokens:8,multiPrefixes:2,concurrency:2,numPrompts:4,...(ramp?{ramp:true,slaTtftMs:2,slaTpotMs:4}:{})}
+  const run={...base,engine:'fixed',testType:'performance',performanceMode:'fixed_prefix',performance:p}
+  const shared={...p,runId:run.runId,modelConfig:run.modelConfig}
+  const result={...shared,maxModelLen:256,source:'summary.json',details:'requests.jsonl',configSha256:'0'.repeat(64),groups:['none','single','multi'].map((scenario,count)=>({
+    scenario,prefixCount:count,warmupRequests:count,prefixTokens:count?90:0,numPrompts:4,successful:4,failed:0,elapsedSeconds:2,promptTokens:400,completionTokens:32,
+    inputLengthMatches:4,outputLengthMatches:4,inputMatchRatio:1,outputMatchRatio:1,minInputTokens:100,maxInputTokens:100,minOutputTokens:8,maxOutputTokens:8,
+    cacheHitRate:null,cacheSource:null,ttftMeanMs:1,ttftP95Ms:2,tpotMeanMs:3,tpotP95Ms:4,outputTokensPerSecond:16,logicalTokensPerSecond:216,requestsPerSecond:2,outputTokensPerSecondPerCard:null,
+  }))}
+  return ramp?{...run,rampResult:rampResult(run,{rampEvidence:{...shared,levels:[{...result,concurrency:1},result]}})}:{...run,fixedPrefixResult:result}
+}
+const row=r=>reportRows([r],'current')[0]
+
+test('only the current session is used; accuracy and acceptance are recomputed from split evidence',()=>{
+  const a=accuracy(),verified=row(a)
+  assert.deepEqual(verified.acceptance,{passed:0,failed:1,measured:0,unverified:0})
+  assert.equal(verified.metrics[0].value,50)
+  assert.equal(reportRows([a,a,{...a,runId:'other',sessionId:'other'}],'current').length,1)
+  for(const edit of [{status:'incomplete'},{status:'failed'},{exitCode:1},{evidence:{...a.evidence,correct:16}},{evidence:{...a.evidence,splitSha256:'wrong'}},{metrics:[...a.metrics,...a.metrics]}]){
+    const rejected=row({...a,...edit});assert.equal(rejected.verified,false);assert.deepEqual(rejected.metrics,[]);assert.equal(rejected.acceptance.unverified,1)
+  }
+})
+
+test('natural perf and EvalScope retain the correct units; partial, relabelled or mixed evidence is refused',()=>{
+  const a=perf(),b=perf('evalscope')
+  assert.equal(row(a).metrics.length,6);assert.equal(row(b).metrics[0].unit,'token/s')
+  assert.ok(differences(row(a),row(b)).includes('工具与模式'))
+  for(const edit of [{engine:'evalscope'},{engine:'other'},{performanceEvidence:{...a.performanceEvidence,successful:3,failed:1}},{runId:'different'}])assert.equal(row({...a,...edit}).verified,false)
+  b.metrics[2].unit='s';assert.equal(row(b).verified,false)
+})
+
+test('fixed groups and ramps use verified measurements and recompute peaks, rejecting partial evidence',()=>{
+  const a=fixed(),b=fixed(true)
+  b.rampResult.highestPassingConcurrency=999
+  assert.equal(row(b).metrics[0].value,2)
+  assert.equal(row(a).metrics.filter(m=>m.label.endsWith('· 输出吞吐')).length,3)
+  assert.ok(!row(a).metrics.some(m=>m.label.endsWith('缓存命中率')))
+  assert.deepEqual(sameConditions([row(a)],row(b)),[])
+  a.fixedPrefixResult.groups[0].outputTokensPerSecond=99
+  b.rampResult.levels[0].groups.pop()
+  assert.equal(row(a).verified,false);assert.equal(row(b).verified,false)
+})
+
+test('grouping isolates changes in rule, target, model, load and version and orders peers chronologically',()=>{
+  const a=accuracy(),b={...a,createdAt:'2026-01-09T01:00:00Z',runId:'earlier'}
+  const rows=reportRows([a,b],'current')
+  assert.deepEqual(sameConditions(rows,rows[0]).map(r=>r.id),['earlier',secret])
+  for(const edit of [{target:'other'},{port:2200},{modelConfig:'different'},{caseCoverage:{...a.caseCoverage,catalogVersion:'new'}},{caseCoverage:{...a.caseCoverage,cases:[{...a.caseCoverage.cases[0],threshold:50}]}}])assert.ok(differences(row(a),row({...a,...edit})).length)
+  const c=perf(),d=structuredClone(c);d.performance.concurrency=d.performanceEvidence.concurrency=1
+  assert.deepEqual(differences(row(c),row(d)),['并发'])
+})
+
+test('only allowlisted summaries reach export or draft; no session, raw identifiers, or free text',()=>{
+  const rows=[accuracy(),perf(),perf('evalscope'),fixed(),fixed(true)].map(row)
+  const output=sanitizedReport(rows)
+  assert.equal(new Set(output.map(r=>r.可比组)).size,5)
+  assert.doesNotMatch(JSON.stringify(output),/SENSITIVE|current|outputs\//)
+  for(const r of rows){
+    const draft=analysisDraft([r],r.metrics[0].label)
+    assert.doesNotMatch(draft,/SENSITIVE|current|outputs\//)
+    assert.match(draft,/不调用工具/)
+  }
+  assert.throws(()=>analysisDraft(rows,'准确率'))
+})
+
+test('ramp charts never use stored peaks or unobserved levels; SLA and cache evidence are scenario-specific',()=>{
+  const run=fixed(true)
+  run.performance.concurrency=run.rampResult.evidence.concurrency=4
+  const grp=run.rampResult.levels[1].groups[1]
+  grp.ttftMeanMs=3
+  grp.cacheHitRate=0
+  grp.cacheSource='usage.prompt_tokens_details.cached_tokens'
+  const a=row(run),points=concurrencyCurve([row(fixed()),a],a,'single')
+  assert.deepEqual(points.map(p=>p.concurrency),[1,2])
+  assert.equal(points[0].metrics.some(m=>m.label==='缓存命中率'),false)
+  assert.equal(points[1].metrics.find(m=>m.label==='缓存命中率').value,0)
+  assert.deepEqual(a.samples.filter(s=>s.exceeded.length).map(s=>[s.concurrency,s.scenario,s.exceeded]),[[2,'single',['ttftMeanMs']]])
+  assert.equal(cacheComparison(a,a.samples[4]).平均TTFT变化百分比,200)
+  assert.deepEqual(firstPlateau(points),[1,2])
+  assert.equal(a.metrics[0].value,1)
+  assert.doesNotMatch(insightDraft([a],a,'single'),/SENSITIVE|outputs\/|current|requests.jsonl/)
+})
+
+test('independent concurrency curves vary only concurrency, not request count, endpoint, configuration or engine',()=>{
+  const a=perf(),b=perf(),bad=perf()
+  b.performanceEvidence.concurrency=b.performance.concurrency=1
+  bad.performanceEvidence.concurrency=bad.performance.concurrency=3
+  bad.target='other'
+  const anchor=row(a)
+  const points=concurrencyCurve([anchor,row(b),row(b),row(bad),row(perf('evalscope'))],anchor,'none')
+  assert.deepEqual(points.map(p=>p.concurrency),[1,2])
+  assert.deepEqual(concurrencyCurve([anchor],row({...a,status:'failed'}),'none'),[])
+})
+
+test('scaling requires confirmed physical counts, the same configuration, measured level and scenario',()=>{
+  const withCards=count=>{
+    const run=fixed()
+    for(const obj of [run.performance,run.fixedPrefixResult])Object.assign(obj,{cardCount:count,cardCountSource:'user_confirmed'})
+    for(const g of run.fixedPrefixResult.groups)g.outputTokensPerSecondPerCard=16/count
+    return run
+  }
+  const a=row(withCards(2)),b=row(withCards(4)),c=withCards(4)
+  c.fixedPrefixResult.configSha256='a'.repeat(64)
+  assert.deepEqual(scaling(b,a,'single',2),{基准卡数:2,对照卡数:4,加速比:1,扩展效率百分比:50})
+  assert.equal(scaling(a,b,'multi',1),null)
+  assert.equal(scaling(a,row(c),'multi',2),null)
+  assert.equal(scaling(a,row(fixed()),'multi',2),null)
+  assert.doesNotMatch(insightDraft([a,b],a,'multi',b),/SENSITIVE|outputs\/|current/)
+})
+
+test('accuracy thresholds and cross-model comparisons require matching rules and independently verified scores',()=>{
+  const a=row(accuracy()),run=accuracy()
+  run.modelConfig=run.caseCoverage.modelConfig='OTHER_SECRET'
+  run.metrics[0].value=60;run.evidence.correct=18
+  const b=row(run)
+  assert.deepEqual(b.thresholds,[60]);assert.equal(comparisonAxis(a,b),'模型配置')
+  assert.equal(acceptanceRates(a.acceptance).passed,0)
+  assert.equal(acceptanceRates(b.acceptance).passed,100)
+  assert.deepEqual(acceptanceRates({passed:0,failed:0,measured:1,unverified:1}),{judged:0,covered:1,total:2,passed:null,coverage:50})
+  assert.doesNotMatch(insightDraft([a,b],a,'none',b),/SENSITIVE|OTHER_SECRET|outputs\/|current/)
+  run.caseCoverage.cases[0].threshold=70
+  const changed=row(run)
+  assert.equal(comparisonAxis(a,changed),null)
+  assert.throws(()=>insightDraft([a,changed],a,'none',changed))
+})
+
+test('large draft respects the bridge budget without cutting a measurement or shifting a missing column',()=>{
+  const anchor=row(fixed())
+  const rows=Array.from({length:32},(_,i)=>{
+    const run=fixed()
+    run.performance.concurrency=run.fixedPrefixResult.concurrency=i%4+1
+    if(i%4===0)Object.assign(run.fixedPrefixResult.groups[0],{cacheHitRate:0.5,cacheSource:'usage.prompt_tokens_details.cached_tokens'})
+    return row(run)
+  })
+  const draft=insightDraft([anchor,...rows],anchor,'none')
+  assert.ok(draft.length<=8192)
+  const data=JSON.parse(draft.split('\n').at(-1))
+  assert.equal(data.曲线.按并发档[0].at(-1),50)
+  assert.equal(data.曲线.按并发档[1].at(-1),null)
+  assert.equal(data.由早到晚.length,6)
+})

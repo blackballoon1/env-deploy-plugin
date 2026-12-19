@@ -17,3 +17,8 @@
 .prefix-report th,.prefix-report td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
 .prefix-report thead,.prefix-report tr:nth-child(even) { background:var(--raised); }
 .prefix-report caption { text-align:left; color:var(--muted); padding:8px 0; }
+.prefix-presets { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 10px; font-size:.85rem; }
+.prefix-presets button { padding:5px 10px; border:1px solid var(--border); border-radius:8px; background:var(--surface); color:var(--text); font:inherit; }
+.prefix-presets button:hover,.prefix-presets button[aria-pressed=true] { border-color:var(--blue); color:var(--blue); background:var(--blue-subtle); }
+.prefix-presets button:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+.prefix-insight { background:var(--raised); padding:10px 12px; border-inline-start:3px solid var(--violet); border-radius:6px; line-height:1.7; font-variant-numeric:tabular-nums; }

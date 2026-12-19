@@ -1,16 +1,29 @@
-import {Check, Database, Layers3} from 'lucide-react'
+import {Check, Database, Layers3, TrendingUp, MessageSquare} from 'lucide-react'
+import {defaultPrefixLoad, type PrefixDraft} from './dialogue-templates'
 import './performance-modes.css'
 
 const modes = [
-  {fixed:false, title:'真实数据集', tag:'自然长度', description:'用真实题目或图文，测用户等待时间与服务吞吐。', icon:Database},
-  {fixed:true, title:'定长上下文与前缀缓存', tag:'合成负载', description:'指定输入和输出长度，对照无共享、单前缀和多前缀。', icon:Layers3},
+  {fixed:false, ramp:false, title:'真实数据集', tag:'自然长度', description:'用真实题目或图文，测用户等待时间与服务吞吐。', icon:Database},
+  {fixed:true, ramp:false, title:'定长上下文与前缀缓存', tag:'定长三组对照', description:'固定并发上限，对照无共享、单前缀和多前缀的延迟与吞吐。', icon:Layers3},
+  {fixed:true, ramp:true, title:'并发摸高', tag:'多档 SLA', description:'逐档增加并发，找出三组均满足延迟要求的最高已测档位。', icon:TrendingUp},
 ] as const
 
-export function PerformanceModePicker({fixed,onChange}:{fixed:boolean;onChange:(next:boolean)=>void}) {
+export function selectPrefixMode(draft:PrefixDraft=defaultPrefixLoad,ramp=false):PrefixDraft {
+  const {ramp:wasRamp,slaTtftMs,slaTpotMs,...base}=draft
+  return ramp ? {...base,ramp:true,...(wasRamp?{slaTtftMs,slaTpotMs}:{})} : base
+}
+
+export function PerformanceModePicker({fixed,ramp=false,allowFixed=true,allowRamp=false,onChange,prompt=false,onPrompt}:{fixed:boolean;ramp?:boolean;allowFixed?:boolean;allowRamp?:boolean;onChange:(next:boolean,ramp:boolean)=>void;prompt?:boolean;onPrompt?:()=>void}) {
   return <div className="perf-mode-picker" role="group" aria-label="性能负载模式">
-    {modes.map(({fixed:value,title,tag,description,icon:Icon})=><button type="button" key={tag} className={'perf-mode-card '+(value?'prefix':'dataset')} aria-label={title} aria-pressed={value===fixed} onClick={()=>onChange(value)}>
-      <span className="perf-mode-top"><span className="perf-mode-icon"><Icon size={17} aria-hidden="true"/></span><span>{tag}</span><span className="perf-mode-state" aria-hidden="true">{value===fixed?<><Check size={12}/> 已选</>:null}</span></span>
+    {modes.filter(mode=>(allowFixed||!mode.fixed)&&(allowRamp||!mode.ramp)).map(({fixed:value,ramp:climb,title,tag,description,icon:Icon})=>{
+      const selected=!prompt&&value===fixed&&(!fixed||climb===(allowRamp&&ramp))
+      return <button type="button" key={tag} className={'perf-mode-card '+(climb?'ramp':value?'prefix':'dataset')} aria-label={title} aria-pressed={selected} onClick={()=>onChange(value,climb)}>
+      <span className="perf-mode-top"><span className="perf-mode-icon"><Icon size={17} aria-hidden="true"/></span><span>{value?tag:'AISBench'}</span><span className="perf-mode-state" aria-hidden="true">{selected?<><Check size={12}/> 已选</>:null}</span></span>
       <strong>{title}</strong><span className="perf-mode-desc">{description}</span>
-    </button>)}
+    </button>})}
+    {onPrompt&&<button type="button" className="perf-mode-card" aria-pressed={prompt} onClick={onPrompt}>
+      <span className="perf-mode-top"><span className="perf-mode-icon"><MessageSquare size={17} aria-hidden="true"/></span> EvalScope {prompt&&<span className="perf-mode-state"><Check size={12}/> 已选</span>}</span>
+      <strong>重复提示词</strong><span className="perf-mode-desc">对同一条消息做流式压测，观察首字延迟和吞吐。可能命中缓存。</span>
+    </button>}
   </div>
 }

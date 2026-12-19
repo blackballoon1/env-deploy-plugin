@@ -1,0 +1,13 @@
+.poc-stability { min-width:0; padding:10px; overflow-wrap:anywhere; border:1px solid var(--border); border-radius:9px; font-size:.88rem; font-variant-numeric:tabular-nums; }
+.poc-stability fieldset { min-width:0; padding:0; margin:0; border:0; }
+.poc-stability legend { padding:0; font-weight:600; }
+.poc-stability .stability-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:8px; margin-block:10px; }
+.poc-stability .stability-grid :is(label,span) { min-width:0; display:grid; gap:4px; }
+.poc-stability .stability-grid input { box-sizing:border-box; width:100%; min-width:0; }
+.poc-stability .stability-grid span { padding:8px; background:var(--raised); border-radius:6px; }
+.poc-stability .stability-grid b { font-size:1rem; }
+.poc-stability dialog { max-height:85vh; overflow:auto; }
+.poc-stability summary { cursor:pointer; }
+.poc-stability .stability-windows { max-height:45vh; overflow:auto; }
+.poc-stability .stability-windows > div { border-top:1px solid var(--border); padding-block:8px; display:grid; gap:4px; }
+.poc-stability .stability-windows meter { width:100%; height:8px; }

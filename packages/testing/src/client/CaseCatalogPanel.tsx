@@ -1,5 +1,6 @@
 import {CaseList,moduleName,type CaseMemory} from './CaseList'
 import {DraftLaunch} from './DraftLaunch'
+import {CatalogPlan} from './CatalogPlan'
 import {contextDraft,type DraftContext} from './dialogue-templates'
 import {useEffect,useState,useRef,useId} from 'react'
 import {CaseOverview,Definition,Rates} from './CaseOverview'
@@ -17,7 +18,7 @@ export const evaluationAnchor=(id:string)=>`evaluation-${id}`
 export const shortVersion=(version:string)=>version.replace(/([a-f0-9]{10})[a-f0-9]{54}$/,'$1')
 export function CaseResults({value}:{value?:RunCases}){if(!value)return <p>此运行未绑定用例清单，不计入覆盖。</p>;return <details><summary>运行证据 · {value.name} · {shortVersion(value.catalogVersion)} · 计划 {value.planned} 条，已覆盖 {value.covered} 条</summary>{value.cases.length?<ul>{value.cases.map(c=><li key={c.id}><b>{c.id} · {states[c.status]??c.status}</b> — {c.title}。{c.reason}{typeof c.score==='number'&&` 实测 ${c.score.toFixed(2)}%。`}{c.metrics?.map(m=><small key={m.metric}> · {m.metric}：{m.value} {m.unit}</small>)}</li>)}</ul>:<p>独立评测，没有匹配用例。</p>}</details>}
 interface Props {memory?:CaseMemory;returnId?:string;onPrefill:Prefill;draftContext?:DraftContext;modelLabel:(key:string)=>string;sessionId:string;catalog?:Catalog;pendingCatalog?:Catalog;coverage?:Coverage;configs:string[];config:string;setConfig:(v:string)=>void;onChange:()=>void;onOpenRun?:(id:string)=>boolean}
-export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatalog,coverage,configs,config,draftContext,modelLabel,setConfig,onChange,onOpenRun,onPrefill}:Props){
+export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatalog,coverage,configs,config,draftContext,modelLabel,setConfig,onChange,onOpenRun,onPrefill,onBatch,onMatrix}:Props&{onMatrix?:(loads:import('./accuracy-queue').MixedLoad[])=>void;onBatch?:(datasets:string[])=>void}){
  const [changedCase,setChangedCase]=useState(returnId??''),previewRef=useRef<HTMLDivElement>(null),[section,setSection]=useState<Section>('cases')
  const [draft,setDraft]=useState<Catalog>(),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[reset,setReset]=useState(false)
  const local=useRef<CaseMemory>(new Map())
@@ -85,6 +86,7 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
    </div>
    {current&&<Rates data={current}/>}
  </section>
+ {onBatch&&<CatalogPlan onMatrix={onMatrix} catalog={catalog} coverage={current} model={config} onBatch={onBatch} onPerformance={onPrefill} onCase={openCase}/>}
  <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
  {section==='cases'?<CaseOverview memory={memory??local.current} scope={scope} focus={changedCase} key={scope} catalog={catalog} coverage={current} configs={configs} sessionId={sessionId} onOpenRun={onOpenRun} onChange={onChange} onPrefill={onPrefill} modelLabel={modelLabel} draftContext={draftContext} onDraft={(value,id)=>{setChangedCase(id);setDraft(value);setReview(true);setMsg('已生成规则预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:section==='links'?<CapabilityConnections catalog={catalog} sessionId={sessionId} focus={changedCase} draftContext={draftContext} onCase={openCase} onDraft={(value,ids)=>{setChangedCase(ids[0]??'');setDraft(value);setReview(true);setMsg('已生成精度关联预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:<CapabilityLibrary catalog={catalog} onCase={openCase}/>}</>:<p>正在读取当前项目的 POC 基线…</p>}
  </div></div></section>

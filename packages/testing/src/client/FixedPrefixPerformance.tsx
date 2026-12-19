@@ -14,6 +14,33 @@ function GroupTable({result}:{result:PrefixEvidence}){
     ['共享前缀 token',(g:Group)=>num(g.prefixTokens)],['成功 / 失败',(g:Group)=>`${g.successful} / ${g.failed}`],['实际输入范围（token/条）',(g:Group)=>`${num(g.minInputTokens)} – ${num(g.maxInputTokens)}`],['实际输出范围（token/条）',(g:Group)=>`${num(g.minOutputTokens)} – ${num(g.maxOutputTokens)}`],['实际输入 / 输出 token 总数',(g:Group)=>`${num(g.promptTokens)} / ${num(g.completionTokens)}`],['输入长度匹配 / 输出达到目标',(g:Group)=>`${num(g.inputMatchRatio,true)} / ${num(g.outputMatchRatio,true)}`],['实测缓存命中率',(g:Group)=>`${num(g.cacheHitRate,true)}${g.cacheSource ? ' · '+g.cacheSource : ''}`],['TTFT 均值 / P95（ms）',(g:Group)=>`${num(g.ttftMeanMs)} / ${num(g.ttftP95Ms)}`],['TPOT 均值 / P95（ms/token）',(g:Group)=>`${num(g.tpotMeanMs)} / ${num(g.tpotP95Ms)}`],['输出吞吐（token/s）',(g:Group)=>num(g.outputTokensPerSecond)],['逻辑总吞吐（token/s）',(g:Group)=>num(g.logicalTokensPerSecond)],['QPS（req/s）',(g:Group)=>num(g.requestsPerSecond)],['单卡输出吞吐（token/s/卡）',(g:Group)=>num(g.outputTokensPerSecondPerCard)]
   ] as const).map(([name,render])=><tr key={name}><th scope="row">{name}</th>{result.groups.map(g=><td key={g.scenario}>{render(g)}</td>)}</tr>)}</tbody></table></div>
 }
+function comparison(value:number|null,baseline:number|null){
+  if(value==null||baseline==null||baseline<=0||!Number.isFinite(value)||!Number.isFinite(baseline))return '不可比较'
+  const change=(value-baseline)/baseline
+  return `${change>0?'+':''}${num(change,true)}`
+}
+function Comparison({groups,count}:{groups:Group[];count:number}){
+  const baseline=groups.find(g=>g.scenario==='none')
+  if(!baseline||groups.length!==3||groups.some(g=>g.failed!==0||g.successful!==count||g.inputMatchRatio!==1||g.outputMatchRatio!==1)){
+    return <p>三组请求或长度匹配证据不足，仅展示实测值，不计算相对变化。</p>
+  }
+  return <div className="prefix-insight"><strong>相对无共享长前缀的变化</strong>
+    {groups.filter(g=>g.scenario!=='none').map(g=><div key={g.scenario}>{labels[g.scenario]} · 平均首 token 延迟 {comparison(g.ttftMeanMs,baseline.ttftMeanMs)} · 输出吞吐 {comparison(g.outputTokensPerSecond,baseline.outputTokensPerSecond)}</div>)}
+  </div>
+}
+function RampInsight({result,load}:{result:RampResult;load:Load}){
+  const last=result.levels[result.levels.length-1]
+  if(result.stopReason==='limit_reached')return <div className="prefix-insight">三组均已通过计划上限 {load.concurrency} 并发，更高并发尚未验证。</div>
+  if(result.stopReason!=='sla_exceeded'||!last)return <div className="prefix-insight">证据不足，不能据此判定 SLA 边界。</div>
+  return <div className="prefix-insight"><strong>并发 {last.concurrency} · 超出 SLA 的组别与指标</strong>
+    {last.groups.map(g=>{
+      const reasons=[]
+      if(g.ttftMeanMs!=null&&load.slaTtftMs!=null&&g.ttftMeanMs>load.slaTtftMs)reasons.push(`平均 TTFT ${g.ttftMeanMs} ms`)
+      if(g.tpotMeanMs!=null&&load.slaTpotMs!=null&&g.tpotMeanMs>load.slaTpotMs)reasons.push(`平均 TPOT ${g.tpotMeanMs} ms/token`)
+      return reasons.length?<div key={g.scenario}>{labels[g.scenario]} · {reasons.join('，')}</div>:null
+    })}
+  </div>
+}
 function SlaCriteria({load}:{load:PrefixLoad}){
   return <>每档同测三组，每组均须平均 TTFT ≤ {load.slaTtftMs} ms、平均 TPOT ≤ {load.slaTpotMs} ms/token，且零失败。首个违约档测完即停止；请求失败、长度不符或证据不足时停止，不据此判定 SLA 边界。</>
 }
@@ -22,9 +49,10 @@ export function PrefixReport({load,result,rampResult}:{load:Load;result?:PrefixE
   return <div className="eval-form prefix-report"><strong>{load.ramp?'SLA 并发爬升':'定长上下文与前缀缓存对照'}</strong><p>输入 {load.inputTokens} token · 目标输出 {load.outputTokens} token · 并发上限 {load.concurrency} · {load.ramp?'每档每组':'每组'} {load.numPrompts} 条正式请求</p>
     {load.ramp ? <><p><SlaCriteria load={load}/></p>{rampResult ? <>
       <p>最高已测档位：{rampResult.levels.length?Math.max(...rampResult.levels.map(l=>l.concurrency)):'暂无'} · 三组均通过的最高已测档位：{rampResult.highestPassingConcurrency??'无'}。停止原因：{stopReasons[rampResult.stopReason]??rampResult.stopReason}。</p>
+      <RampInsight result={rampResult} load={load}/>
       {rampResult.highestPassingByScenario && <p>各组满足 SLA 的最高已测档位：{(['none','single','multi'] as const).map(s=>`${labels[s]} ${rampResult.highestPassingByScenario![s]??'无'}`).join(' · ')}。</p>}
       {rampResult.levels.map(l=><details key={l.concurrency}><summary>并发 {l.concurrency} · {l.passed?'通过':rampResult.stopReason==='incomplete_evidence'?'未确认通过':'违约'}</summary><GroupTable result={l}/></details>)}
-    </>:<p>暂无经核验的爬升结果。</p>}</> : result?.groups?.length ? <GroupTable result={result}/> : <p>暂无经核验的分组结果。</p>}
+    </>:<p>暂无经核验的爬升结果。</p>}</> : result?.groups?.length ? <><Comparison groups={result.groups} count={load.numPrompts}/><GroupTable result={result}/></> : <p>暂无经核验的分组结果。</p>}
     {(result||rampResult) && <p>{cards ? `折算物理卡数：${cards}（${result?.cardCountSource??load.cardCountSource}）`:'未提供核实的物理卡数，不折算单卡吞吐。'} 缺缓存证据、无足够输出 token 或无法折算时，对应指标显示「未采集」。{result?.source && `来源：${result.source}`}</p>}</div>
 }
 const fields = [['inputTokens','每条输入（token）',16,262144],['outputTokens','目标输出（token）',1,4096],['multiPrefixes','多前缀组的前缀数',2,32],['concurrency','每组并发上限',1,32],['numPrompts','每组正式请求数',1,256]] as const
@@ -55,7 +83,13 @@ export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,
   }
   const validSla=!load.ramp||allowRamp&&(load.slaTtftMs??0)>0&&(load.slaTpotMs??0)>0
   return <form className="eval-form prefix-load-form" onSubmit={e=>{e.preventDefault();if(validSla)void submit(false)}}><fieldset disabled={busy}><legend>定长上下文与前缀缓存测试</legend><p>通过受信模型服务的流式 completions 接口发送合成 token。三组依次运行；不修改服务缓存配置。实际覆盖以已匹配规则和本次核验证据为准。</p>
+    <div className="prefix-presets" role="group" aria-label="输入与目标输出长度预设">
+      <span>输入 / 目标输出</span>
+      {[2,8,32,128].map(k=><button key={k} type="button" aria-pressed={load.inputTokens===k*1024&&load.outputTokens===1024} onClick={()=>{setPreview(undefined);setError('');setLoad({...load,inputTokens:k*1024,outputTokens:1024})}}>{k}K / 1K</button>)}
+    </div>
+    <p>可在下方自定义长度。请核实服务上下文可容纳输入与目标输出之和{load.inputTokens>0&&load.outputTokens>0?`（${num(load.inputTokens+load.outputTokens)} token）`:''}。</p>
     {allowRamp && <label><input type="checkbox" checked={!!load.ramp} onChange={e=>toggleRamp(e.target.checked)}/>SLA 并发爬升</label>}
+    {load.ramp&&<p>请填写两项平均延迟上限。逐档对照三组，首个违约档测完即停止。</p>}
     <div className="preparation-fields">{fields.map(([id,label,min,max])=><label key={id}>{load.ramp && id==='concurrency'?'爬升并发上限':load.ramp && id==='numPrompts'?'每档每组正式请求数':label}<input type="number" required min={id==='outputTokens'&&load.ramp?2:id==='numPrompts'?Math.max(load.concurrency,2*load.multiPrefixes):min} max={max} step={1} value={load[id]||''} onChange={e=>setLoad({...load,[id]:Number(e.target.value)})}/></label>)}
     {load.ramp && ([['slaTtftMs','平均 TTFT 上限（ms）'],['slaTpotMs','平均 TPOT 上限（ms/token）']] as const).map(([id,label])=><label key={id}>{label}<input type="number" required min={0} step="any" value={load[id]??''} onChange={e=>setLoad({...load,[id]:e.target.value===''?undefined:Number(e.target.value)})}/></label>)}
     <label>已核实的物理卡数（选填）<input type="number" min={1} max={512} step={1} value={cards} onChange={e=>{setCards(e.target.value);setChecked(false)}}/></label>{cards && <label><input required type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我已核实这是本次推理服务使用的物理卡数</label>}</div></fieldset>
