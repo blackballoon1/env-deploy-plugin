@@ -36,7 +36,7 @@ export function contextDraft(kind:DraftKind,c:DraftContext) {
   if(kind==='association')return `请分析当前已启用 POC 基线中的所有用例，先核对原文并查询可用测试能力。按用例逐条给出已匹配、需确认、需补充参数、部分匹配或暂无能力的原因。AIME 2024/2026 必须按年份区分，疑似拼写错误要标为待确认；复合可靠性/长稳要求不可仅以精度测试代替。若需持久关联精度，请先提交 accuracy_rules_preview 待确认版本，展示完整差异，明确确认后再启用。只预览、不修改、不运行推理。`
   if(kind==='cases')return `请查询当前项目已启用的 POC 基线与 ${m} 的用例进度。按模块列出项目覆盖、自动化能力、自动化执行覆盖和通过率，区分人工与自动证据、阻塞和不适用。列出可执行、待关联与尚需人工验证的用例编号。只查询，不修改记录、不发起测试。`
   if(kind==='deploy')return `我现在需要部署 ${m} 1P1D 分离，版本采用 v0.30.0，模型权重下载在 /tmp/poc/model 下（如已下载请提供路径），脚本在 /tmp/poc/script（如已下载请提供路径），docker 容器挂载在 /tmp/poc 下。机器信息如下：${h}（先只预览方案，不要下载、部署或启动服务）`
-  if(kind==='accuracy')return `我要在 ${h} 机器下，在 ${dataLabel(safeId(c.accuracyDataset)??'gsm8k')} 数据集上对 ${m} 做精度测试，${credentials}`
+  if(kind==='accuracy')return `我要在 ${h} 机器下，在 ${dataLabel(safeId(c.accuracyDataset)??'gsm8k')} 数据集上对 ${m} 做精度测试。先预览，等我确认再执行。提交后只回复一次任务编号和查看入口，不展开分析、不轮询、不重复提交。${credentials}`
   if(kind==='fixedPrefix') {
     const p=c.fixedPrefix??defaultPrefixLoad
     const integer=(n:number,min:number,max:number,label:string)=>Number.isSafeInteger(n) && n>=min && n<=max ? n : `〔${label}〕`

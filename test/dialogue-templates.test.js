@@ -5,7 +5,7 @@ const context={model:'glm5.3',machine:'192.0.2.8:2222',performanceDataset:'textv
 test('all templates use display context only and leave execution pending',()=>{
   for(const kind of ['deploy','accuracy','performance','fixedPrefix','image']){const draft=contextDraft(kind,context);assert.match(draft,/glm5\.3/);assert.match(draft,/192\.0\.2\.8:2222/);assert.doesNotMatch(draft,/do-not-disclose/)}
   const deploy=contextDraft('deploy',context);for(const token of ['1P1D 分离','v0.30.0','/tmp/poc/model','/tmp/poc/script','docker 容器挂载在 /tmp/poc 下','机器信息如下：192.0.2.8:2222','只预览'])assert.ok(deploy.includes(token),token)
-  assert.match(contextDraft('accuracy',context),/我要在 192\.0\.2\.8:2222 机器下，在 AIME 2024 数据集上对 glm5.3 做精度测试，机器信息账密如下：〔主机、账号、密码〕$/)
+  assert.match(contextDraft('accuracy',context),/我要在 192\.0\.2\.8:2222 机器下，在 AIME 2024 数据集上对 glm5.3 做精度测试。先预览，等我确认再执行。提交后只回复一次.*不轮询、不重复提交。机器信息账密如下：〔主机、账号、密码〕$/)
   assert.match(contextDraft('performance',context),/我要在 192\.0\.2\.8:2222 机器下，在 TextVQA 真实数据集上对 glm5.3 做性能图文测试，并发数：2，请求数：8。.*先预览计划/)
   assert.match(contextDraft('image',context),/我要在 192\.0\.2\.8:2222 机器下，在 TextVQA 真实数据集上对 glm5.3 做性能图文测试，并发数：2，请求数：8。.*先预览计划/)
   // 图文只能落在 TextVQA：即使表单里选了文本性能数据集，草稿也不能变成“AIME 图文”。

@@ -89,6 +89,13 @@ test('chat acknowledges once and keeps plans and evidence separate from live pro
   assert.deepEqual(summary.metrics,finished.metrics)
   assert.deepEqual(summary.caseCoverage.cases,[{id:'C',status:'failed',score:80,threshold:90}])
   assert.equal(finished.caseCoverage.cases[0].title,'irrelevant')
+  const accuracy={...finished,dataset:'gsm8k',metrics:[{metric:'accuracy',value:80,unit:'%'}],reasoning_content:'hidden',logs:['raw output']}
+  const answer=render('status',accuracy)
+  assert.match(answer,/已完成.*准确率 80%.*有效样本 10\/10，答对 8.*C 未达标.*90%/)
+  const cases=[...Array(5).fill({id:'ok',status:'passed'}),{id:'last',status:'failed'}]
+  assert.match(render('status',{...accuracy,caseCoverage:{cases}}),/共 6 条，未达标 1 条/)
+  assert.doesNotMatch(answer,/hidden|raw output|irrelevant|\{/)
+  assert.match(render('status',{runId:'r',dataset:'gsm8k',status:'incomplete',note:'缺少证据'}),/结果待核验.*缺少证据/)
   assert.doesNotMatch(render('start',{status:'failed',note:'error'}),/已提交/)
 })
 

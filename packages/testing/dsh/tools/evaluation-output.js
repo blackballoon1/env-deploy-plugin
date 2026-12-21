@@ -23,6 +23,28 @@ export function renderEvaluation(args, result) {
       return text(`${subject}（${result.runId}）：${phase}。${progress}${stop}${taskCenter}`)
     }
   }
+  if (args?.action === 'status' && result.runId && result.dataset && !result.performance && !result.stability
+      && (!result.testType || result.testType === 'accuracy') && ['completed','failed','incomplete'].includes(result.status)) {
+    const {runId,modelConfig,dataset,status,metrics,samples,caseCoverage,note} = result
+    const state = {completed:'已完成',failed:'失败',incomplete:'结果待核验'}[status]
+    const parts = [`${[modelConfig,dataset].filter(Boolean).join(' / ')}（${runId}）：${state}`]
+    for (const {metric,value,unit} of metrics ?? []) {
+      if (Number.isFinite(value)) parts.push(`${metric === 'accuracy' ? '准确率' : metric} ${value}${unit ?? ''}`)
+    }
+    if (Number.isInteger(samples?.valid)) parts.push(`有效样本 ${samples.valid}/${samples.expected ?? '未知'}，答对 ${samples.correct ?? '未知'}`)
+    if (caseCoverage?.cases?.length) {
+      const verdict = {passed:'达标',failed:'未达标',measured:'仅测量',unverified:'待核验'}
+      const rows = caseCoverage.cases.slice(0,5).map(({id,status,threshold}) => `${id} ${verdict[status] ?? '待核验'}${Number.isFinite(threshold)?`（阈值 ${threshold}%）`:''}`)
+      parts.push(rows.join('、'))
+      if (caseCoverage.cases.length > rows.length) {
+        const failed = caseCoverage.cases.filter(c => c.status === 'failed').length
+        const pending = caseCoverage.cases.filter(c => !['passed','failed','measured'].includes(c.status)).length
+        parts.push(`仅列前 5 条，共 ${caseCoverage.cases.length} 条，未达标 ${failed} 条，待核验 ${pending} 条，详见「测试报告」`)
+      }
+    }
+    if (note) parts.push(note)
+    return text(parts.join('；'))
+  }
   if (args?.action === 'status' && result.runId && result.caseCoverage?.cases) {
     // Keep measured evidence, not the potentially long descriptions from Excel.
     const {cases,...coverage} = result.caseCoverage
