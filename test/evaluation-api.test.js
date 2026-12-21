@@ -31,6 +31,9 @@ test('chat and workbench share session runs; only bounded phase logs reach the w
   const submitted = await tool.execute({action:'start', modelConfig:'cfg', location:'ssh', target:'eval', dataset:'gsm8k', confirmed:true}, caller)
   assert.equal(submitted.runId, 'one')
   assert.equal(submitted.logs, undefined)
+  const receipt = tool.output.render({action:'start'}, submitted)[0].text
+  assert.match(receipt,/精度测试已提交后台.*one.*任务中心/)
+  assert.doesNotMatch(receipt,/\{|evaluating|完成|通过/)
   const get = async id => (await api.resource(new Request(`${base}?sessionId=${id}`))).json()
   assert.deepEqual((await get('s2')).runs, [])
   const [listed] = (await get('s1')).runs
@@ -60,6 +63,33 @@ test('performance runs keep measured metrics for the workbench and tolerate lega
   const tool = api.tool(ctx)
   const status = await tool.execute({action:'status', runId:'perf'}, caller)
   assert.deepEqual(status.metrics, [{metric:'request_throughput', value:1.3153, unit:'req/s'},{metric:'ttft_p95', value:8475, unit:'ms'}])
+})
+
+test('chat acknowledges once and keeps plans and evidence separate from live progress', () => {
+  const tool=evaluationBindings({},new Map()).tool(ctx)
+  const render=(action,value)=>{
+    const blocks=tool.output.render({action},value)
+    assert.equal(blocks.length,1)
+    return blocks[0].text
+  }
+  const run={runId:'run-1',modelConfig:'cfg',status:'running',phase:'preflight',caseCoverage:{cases:[{title:'long'.repeat(2000)}]}}
+  for(const props of [{performance:{concurrency:1}},{performance:{},performanceMode:'fixed_prefix'},{stability:{durationSeconds:90}}]) {
+    const receipt=render('start',{...run,...props})
+    assert.match(receipt,props.stability?/长稳测试/:/性能测试/)
+    assert.match(receipt,/run-1.*任务中心/)
+    assert.ok(receipt.length<150)
+  }
+  assert.match(render('batch_start',{batch:{batchId:'batch-1',status:'running',items:[{},{}]}}),/batch-1.*2 项.*任务中心/)
+  assert.match(render('status',{...run,progress:{completed:5,failed:1},stopRequestedAt:'time'}),/已尝试 5 次，失败 1 次.*尚未确认结束/)
+  const plan={planId:'p',catalogVersion:'v',budget:{requests:5},executes:false}
+  assert.deepEqual(JSON.parse(render('plan',plan)),plan)
+  const finished={...run,status:'completed',metrics:[{metric:'accuracy',value:80}],samples:{valid:10,expected:10,correct:8},caseCoverage:{covered:1,cases:[{id:'C',title:'irrelevant',status:'failed',score:80,threshold:90}]}}
+  const summary=JSON.parse(render('status',finished))
+  assert.deepEqual(summary.samples,finished.samples)
+  assert.deepEqual(summary.metrics,finished.metrics)
+  assert.deepEqual(summary.caseCoverage.cases,[{id:'C',status:'failed',score:80,threshold:90}])
+  assert.equal(finished.caseCoverage.cases[0].title,'irrelevant')
+  assert.doesNotMatch(render('start',{status:'failed',note:'error'}),/已提交/)
 })
 
 test('deployment machine registration and login do not grant evaluator access', async t => {
