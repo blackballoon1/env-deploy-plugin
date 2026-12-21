@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {EventEmitter} from 'node:events'
+import {createServer} from 'node:http'
 
 const profile=await mkdtemp(join(tmpdir(),'split-host-'))
 Object.assign(process.env,{DSH_HOME:profile,DSH_PROFILE_DIR:profile,DSH_DEPLOY_SSH_CONFIG_DIR:profile,DSH_DEPLOY_SSH_TRUST:'{}',DSH_DEPLOY_SERVICE_URL:'http://127.0.0.1:1',DSH_AISBENCH_MODEL_CONFIGS:'verified_chat',DSH_ENABLED_PACKAGES:''})
@@ -12,6 +13,14 @@ const base=process.env.SPLIT_INSTALL ? pathToFileURL(join(process.env.SPLIT_INST
 const entry=k=>base??new URL(`../packages/${k}/dsh/host.js`,import.meta.url)
 const session={id:'example-session',header:{cwd:profile}}, agent={session}
 const peer={principal:{kind:'owner'}}
+if(!base)test('machine UI rejects empty or malformed replies without leaking JSON errors',async()=>{
+  const {machineResponse}=await import('../packages/testing/src/client/evaluator-machine.ts')
+  await assert.rejects(machineResponse(new Response(null,{status:405}),'bind'),/HTTP 405/)
+  await assert.rejects(machineResponse(new Response('unauthorized',{status:401}),'list'),/登录/)
+  await assert.rejects(machineResponse(new Response('{'),'bind'),/不完整/)
+  await machineResponse(Response.json({machine:{target:'example'}},{status:201}),'bind')
+  await machineResponse(Response.json({removed:true}),'remove')
+})
 for(const kind of ['testing','deployment']) {
   if(base && (kind==='testing'?'test':'deploy')!==process.env.SPLIT_KIND)continue
   test(`${kind}: register Host, exercise routes and dispose`,async t=>{
@@ -38,12 +47,31 @@ for(const kind of ['testing','deployment']) {
       assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'));assert.equal(skills.map.size,2);return
     }
     assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','remove_poc_test_evaluator','run_ascend_evaluation'])
-    const api=webServer.map.get(route+'/evaluations').resource, machines=webServer.map.get(route+'/test-machines').resource
+    const server=createServer((req,res)=>{
+      const endpoint=webServer.map.get(new URL(req.url,'http://localhost').pathname)
+      return endpoint.handler(req,res,req.headers['x-test-guest']?{principal:{kind:'guest'}}:peer)
+    })
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+    t.after(()=>server.close())
+    const origin=`http://127.0.0.1:${server.address().port}`
+    for(const path of ['/test-machines','/evaluations']) {
+      const endpoint=webServer.map.get(route+path)
+      assert.equal(endpoint.auth,'required')
+      assert.equal(typeof endpoint.handler,'function')
+      assert.ok(!('resource' in endpoint))
+    }
     const query='?sessionId='+session.id
-    assert.equal((await machines(request(query),{principal:{kind:'guest'}})).status,403)
-    assert.deepEqual(await (await machines(request(query),peer)).json(),{machines:[]})
-    assert.equal((await machines(request(query,{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({sessionId:'other'})}),peer)).status,403)
-    const data=await (await api(request(query),peer)).json()
+    const machines=origin+route+'/test-machines'+query
+    const post=(input,source=origin)=>({method:'POST',headers:{origin:source,'content-type':'application/json'},body:JSON.stringify(input)})
+    assert.equal((await fetch(machines,{headers:{'x-test-guest':'1'}})).status,403)
+    assert.deepEqual(await (await fetch(machines)).json(),{machines:[]})
+    assert.equal((await fetch(machines,post({sessionId:'other'}))).status,403)
+    assert.equal((await fetch(machines,post({sessionId:session.id},'https://other.invalid'))).status,403)
+    const invalid=await fetch(machines,post({sessionId:session.id}))
+    assert.equal(invalid.status,400)
+    assert.match((await invalid.json()).error,/评测机/)
+    const api=origin+route+'/evaluations'
+    const data=await (await fetch(api+query)).json()
     assert.ok(data.catalog?.cases?.length,JSON.stringify(data.error))
     const evaluate=args=>tools.map.get('run_ascend_evaluation').execute(args,{agent})
     const options=await evaluate({action:'options'})

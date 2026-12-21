@@ -5,7 +5,7 @@ import {TestingPanel} from './TestingPanel'
 import {PluginUpdates} from '../../../shared/PluginUpdates'
 import {version} from '../../package.json'
 import {appendDraft} from './draft-bridge'
-import type {TargetMachine} from './evaluator-machine'
+import {machineResponse,type TargetMachine} from './evaluator-machine'
 import './styles.css'
 import './app.css'
 
@@ -17,8 +17,8 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
   const url='./test-machines?sessionId='+encodeURIComponent(sessionId)
   async function load(signal?:AbortSignal){
     try{
-      const r=await fetch(url,{credentials:'same-origin',cache:'no-store',signal}),d=await r.json()
-      if(!r.ok)throw Error(d.error??'查询评测机失败。')
+      const r=await fetch(url,{credentials:'same-origin',cache:'no-store',signal})
+      const d=await machineResponse(r,'list')
       if(signal?.aborted)return
       const rows=d.machines??[]
       setMachines(rows);onMachines(rows)
@@ -29,8 +29,8 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
     setBusy(true);setStatus('')
     try{
       const body=target?{sessionId,action:'remove',target}:{sessionId,hostname:host,username:user,port:Number(port),[method]:secret}
-      const r=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),d=await r.json()
-      if(!r.ok)throw Error(d.error??(target?'移除失败':'登记评测机失败。'))
+      const r=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+      await machineResponse(r,target?'remove':'bind')
       if(!target){setSecret('');setForm(false)}
       setStatus(target?'已解除绑定。':'评测机已登记到当前会话。');await load()
     }catch(e){setStatus(e instanceof Error?e.message:'更新评测机失败。')}finally{setBusy(false)}
