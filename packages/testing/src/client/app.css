@@ -111,3 +111,52 @@
   .eval-panel>.log-mode-switch {justify-content:space-between;gap:4px}
   .eval-panel>.log-mode-switch button {font-size:13px;flex:none;width:auto}
 }
+
+.eval-panel:is([data-view=execution],[data-view=reports])>.surface {
+  font-family:"Segoe UI Variable Text","PingFang SC","Microsoft YaHei UI",sans-serif;
+  font-size:14px;line-height:1.6;font-variant-numeric:tabular-nums;
+}
+.eval-panel:is([data-view=execution],[data-view=reports])>.surface>.card-header {padding:12px 15px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+.eval-panel:is([data-view=execution],[data-view=reports])>.surface>.card-header h2,
+.eval-panel[data-view=reports]>.surface>h2 {font-size:17px;font-weight:600;line-height:1.4}
+.eval-panel[data-view=reports]>.surface>h2 {padding:14px 15px}
+.eval-panel[data-view=execution]>.log-mode-switch {gap:6px;border:0;flex-wrap:wrap}
+.eval-panel[data-view=execution]>.log-mode-switch button {flex:1 1 6em;padding:8px 4px;border:0;border-radius:8px;background:var(--canvas)}
+.eval-panel[data-view=execution]>.log-mode-switch button[aria-pressed=true] {background:var(--blue-subtle);color:var(--blue);font-weight:600;box-shadow:inset 0 0 0 1px var(--blue-line)}
+.execution-target {padding-top:15px}
+.execution-target h3,.execution-load {margin:0;font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px}
+.execution-target h3:before,.execution-load:before {content:'';width:3px;height:15px;border-radius:3px;background:var(--blue)}
+.execution-load {padding:14px 15px 10px;border-top:1px solid var(--border)}
+.eval-panel[data-view=execution] .surface>.secondary-button {margin:0 15px 12px;max-width:calc(100% - 30px)}
+.execution-hint {margin:0 15px 14px;padding:9px 12px;border-radius:8px;background:var(--blue-subtle);color:var(--text);font-size:13px}
+.eval-panel[data-view=execution] :is(.eval-form,.environment-check,.eval-report) {font-size:14px;line-height:1.6}
+.eval-panel[data-view=execution] .eval-form>p:not([role]):not([class]) {margin:0;color:var(--soft);font-size:13px}
+.eval-panel[data-view=execution] .preparation-fields {gap:12px;align-items:end}
+.eval-panel[data-view=execution] .preparation-fields label,.report-center .rc-filters label {gap:6px;font-size:13px;color:var(--soft);font-weight:500}
+.eval-panel[data-view=execution] .preparation-fields :is(select,output,input:not([type=checkbox],[type=radio])),.report-center .rc-filters select {
+  min-height:38px;min-width:0;padding:7px 10px;border-radius:8px;color:var(--text);font-family:inherit;font-size:14px;font-weight:400;
+}
+.execution-target output {background:var(--raised);overflow-wrap:anywhere}
+.report-center :is(.rc-body,.rc-item,.rc-comparison) {font-size:14px;line-height:1.6;padding:15px}
+.report-center .rc-body {gap:14px}
+.report-center small,.report-center table,.report-center .rc-notes {font-size:13px}
+.report-center .rc-notes {color:var(--soft)}
+.report-center .rc-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.report-center .rc-stats span {display:flex;flex-direction:column;justify-content:space-between;gap:5px;background:var(--canvas);color:var(--soft);padding:12px;font-size:13px;border-radius:10px}
+.report-center .rc-stats b {font-size:24px;line-height:1.2;font-weight:600;color:var(--text)}
+.report-center .rc-stats span:first-child {background:var(--blue-subtle)}
+.report-center .rc-stats span:first-child b {color:var(--blue)}
+.report-center .rc-stats b.rc-failed {color:var(--red)}
+.report-center .rc-bar strong {font-size:15px;font-weight:600}
+.report-center .rc-item {gap:7px}
+.report-center .rc-actions {justify-content:flex-end}
+.report-center .rc-empty {padding:24px 12px;text-align:center;color:var(--soft);background:var(--canvas);border-radius:10px}
+@media(max-width:640px){
+  .report-center .rc-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .report-center .rc-stats span {padding:9px 7px;font-size:12px}
+  .report-center :is(.rc-body,.rc-item,.rc-comparison) {padding:12px}
+}
+@media(max-width:350px){
+  .report-center .rc-filters,.report-center .rc-stats {grid-template-columns:minmax(0,1fr)}
+  .report-center .rc-stats span {flex-direction:row;align-items:center}
+}
