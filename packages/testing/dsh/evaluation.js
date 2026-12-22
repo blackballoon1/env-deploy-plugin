@@ -38,7 +38,7 @@ const availableDatasets = () => Object.keys(datasetConfigs).filter(id => id !== 
 const shortName = /^[A-Za-z][A-Za-z0-9_]{0,119}$/u
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
 const allowedFile = rootDir => join(rootDir, 'allowed-model-configs.json')
-// Optional display metadata in the admin allowlist: {name, modelId, endpoint}.
+// Optional display metadata in the admin allowlist: {name, modelId, modelVersion, quantization, endpoint}.
 // Only expose the service origin, never credentials, paths or query parameters.
 export const evaluationCatalog = (rootDir) => {
   const entries = (process.env.DSH_AISBENCH_MODEL_CONFIGS || '').split(',')
@@ -55,6 +55,9 @@ export const evaluationCatalog = (rootDir) => {
     if (typeof name !== 'string' || !shortName.test(name)) continue
     const details = {name}
     if (typeof entry?.modelId === 'string' && /^[\w./+-]{1,128}$/.test(entry.modelId)) details.modelId = entry.modelId
+    for (const field of ['modelVersion','quantization']) {
+      if (typeof entry?.[field] === 'string' && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(entry[field])) details[field] = entry[field]
+    }
     try {
       const url = new URL(entry.endpoint)
       if (['https:', 'http:'].includes(url.protocol)) details.endpoint = url.origin
@@ -146,7 +149,7 @@ function evaluationRunner(sshStream) {
     const script = await readFile(workerFiles[kind], 'utf8')
     const payload = {runId:run.runId,modelConfig:run.modelConfig,cwd:process.env.DSH_AISBENCH_CWD || '',...(run.performance && {performance:run.performance})}
     if(kind==='stability')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',stability:run.stability})
-    if(kind==='evalscope') payload.cwd=process.env.DSH_EVALSCOPE_CWD || ''
+    if(kind==='evalscope')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',dataset:run.dataset})
     if(kind==='aisbench') Object.assign(payload,{datasetConfig:(run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset],verifyExisting:run.verifyExisting === true,lcbImage:run.dataset==='livecodebench'?offlineImage():'',gsm8kTest:process.env.DSH_AISBENCH_GSM8K_TEST || ''})
     const data = Buffer.from(JSON.stringify(payload)).toString('base64')
     const interpreter = interpreterFor(kind)
@@ -240,7 +243,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
         else run.error=result?.failure==='fixed-prefix-config'?'定长执行器预检失败，请核对受信模型配置、评测端 Python 与本地 tokenizer。':result?.failure==='fixed-prefix-warmup'?'定长场景预热失败，已停止后续负载。':'缺少完整定长证据，或有请求失败、实际 token 长度不符；不自动重跑。'
       } else if (result && Object.hasOwn(failure, result.failure)) {
         run.status = 'failed'; run.error = failure[result.failure]
-        if(run.engine==='evalscope') run.error=result.failure==='performance-config'?'请核对 EvalScope 版本、解释器和评测机模型配置。':run.error.replace('AISBench','EvalScope')
+        if(run.engine==='evalscope') run.error=result.failure==='performance-config'?'请核对 EvalScope 版本、解释器和评测机模型配置。'+(run.dataset===engines.evalscope.realDataset?'请同时核对工作目录下的 aime2024.jsonl 和锁定摘要。':''):run.error.replace('AISBench','EvalScope')
         if (Number.isInteger(result.code)) run.exitCode = result.code
       } else if (run.performance) {
         const checked = performanceResult(run, result)
@@ -321,7 +324,8 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
   function planPrompt(sessionId,input,opts) {
     const request=validatedRequest(sessionId,input,opts)
     if(request.engine!=='evalscope'||'planId' in input||'confirmed' in input) throw Error('请重新预览 EvalScope 负载。')
-    return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope 重复同一提示词，每次最多输出 ${engines.evalscope.maxTokens} token，可能命中缓存；仅独立测量，不计用例覆盖。`}
+    const source=request.dataset===engines.evalscope.realDataset?`发送锁定版 AIME 2024 前 ${request.performance.numPrompts} 道题面，每题一次，不发送答案`:'重复同一提示词，可能命中缓存'
+    return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope ${source}，每次最多输出 ${engines.evalscope.maxTokens} token。仅测性能，不计用例覆盖。`}
   }
   function planFixed(sessionId,input,opts) {
     const request=validatedRequest(sessionId,input,opts)
@@ -390,7 +394,12 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       previews.delete(sessionId)
     }
     const runId = randomUUID(), createdAt = iso()
-    const run = {runId, sessionId, testType:request.stability?'stability':performance?'performance':'accuracy', ...(request.stability&&{stability:request.stability,catalogVersion:catalog.version}), ...(performance && {performance,catalogVersion:catalog?.version}), status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
+    const identity = {}
+    if (!request.stability && !performance) {
+      const model = describeModel(modelConfig)
+      for (const key of ['modelId','modelVersion','quantization']) if (model?.[key]) identity[key] = model[key]
+    }
+    const run = {runId, sessionId, ...identity, testType:request.stability?'stability':performance?'performance':'accuracy', ...(request.stability&&{stability:request.stability,catalogVersion:catalog.version}), ...(performance && {performance,catalogVersion:catalog?.version}), status:'running', location, ...(location === 'ssh' && {target}), ...(port !== undefined && {port}),
       ...(typeof projectKey === 'string' && projectKey && {projectKey}), ...(caseCoverage && {caseCoverage}), modelConfig, ...(!fixed&&!request.stability && {dataset}), ...(fixed && {performanceMode:'fixed_prefix'}), engine, createdAt, phase:'submitted', logs:[`${createdAt} 已提交 ${engines[engine].label} 后台执行；原始产物仅留评测机。`], metrics:[], artifactDir:`/tmp/dsh-${request.stability?'stability':engine==='evalscope'?'evalscope':'aisbench'}-${runId}`,...(request.stability&&{stopMarker:`/tmp/dsh-stability-${runId}.stop`})}
     const release=queue?undefined:reserve(request,opts)
     active.set(runId, run); activeSessions.add(sessionId)

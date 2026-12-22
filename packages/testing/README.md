@@ -28,7 +28,7 @@ dsh plugin --profile desktop add ./dsh-plugin-ascend-test.tgz --offline
 1. 在「用例管理」选择模型统计范围，展开「规划待测项」。相同负载合并，规则未确认或无法自动核验的条目单列。预填精度批次或逐组核对性能参数，不会自动发送请求。
 2. 在精度或性能页选择评测端，按需检查工具环境。只读检查不安装依赖、执行模型配置或调用模型接口。探测成功不代表正式预检通过。
 3. 性能测试中的「批量性能与混合队列」可将已关联用例预填为有序负载，也可按预设生成多输入长度和并发矩阵。执行前核对整批预算；精度前置只保证已核验，不保证业务达标。任务中心可复用负载重新预览。精度多选后先预览再确认。批次在 Host 上串行运行，关闭页面无需重新提交。建议将不支持完整核验的数据集单独运行。任务中心可停止后续项目，不能终止当前推理。失败或证据不完整会停止后续；Host 中断后不自动恢复，核对原运行再预览重试。
-4. 性能页可选 AISBench 自然长度、内置三组定长对照、SLA 并发摸高或 EvalScope 重复提示词。EvalScope 适配 `evalscope[perf]==1.16.0`、Python ≥3.11，需在 Host 指定 `DSH_EVALSCOPE_CWD` 和可选 `DSH_EVALSCOPE_PYTHON`（均为评测机绝对路径）。模型目录映射、无鉴权直连与流式 usage 要求见[评测 Skill](skills/vllm-ascend-test-execution/SKILL.md)。ACSBench 等未接入工具仅可登记已有外部报告。
+4. 性能页可选 AISBench 自然长度、内置三组定长对照、SLA 并发摸高或 EvalScope 重复提示词与 AIME 2024 真实题面。EvalScope 适配 `evalscope[perf]==1.16.0`、Python ≥3.11，需在 Host 指定 `DSH_EVALSCOPE_CWD` 和可选 `DSH_EVALSCOPE_PYTHON`（均为评测机绝对路径）。模型目录映射、无鉴权直连与流式 usage 要求见[评测 Skill](skills/vllm-ascend-test-execution/SKILL.md)。ACSBench 等未接入工具仅可登记已有外部报告。
 5. 「测试报告」基于本会话最近 30 条运行记录，核对指标证据并按已知参数分组；相同参数不代表同一硬件或模型版本。可导出脱敏 JSON 或将分析摘要插入对话，草稿不会自动发送。同页「客户交付」可在本地生成 Word、图片版 PDF 和包含结构化摘要及 SHA-256 校验和的脱敏证据包。长稳报告单独勾选后附加，取本会话已加载的全部长稳记录。验收率按本次运行计次，不能代替按清单 ID 去重的项目覆盖率。
 
 ## 源码开发
@@ -36,3 +36,9 @@ dsh plugin --profile desktop add ./dsh-plugin-ascend-test.tgz --offline
 在仓库根目录用 Node.js 24 运行 `npm ci --ignore-scripts`、`npm run build:testing`。交付前指定新的空目录为 `SPLIT_OUTPUT` 并运行 `npm run verify:packages`。
 
 仓库文档：[安装、离线与回退](../../docs/插件使用指南.md) · [测试实操](../../docs/user/测试插件使用指南.md) · [联动](../../docs/user/部署与测试联动指南.md) · [常见问题](../../docs/user/常见问题.md)。独立包内可查[评测 Skill](skills/vllm-ascend-test-execution/SKILL.md)。
+
+### 精度报告中的版本与量化对比
+
+管理员可在 Host 的 `allowed-model-configs.json` 数组中登记 `{"name":"demo_chat","modelId":"demo","modelVersion":"v1.2","quantization":"W8A8"}`。后两项可选，限 1 至 64 个字符，以英文字母或数字开头，其余可含英文字母、数字和 `._+-`。精度任务提交时记录标签，历史记录不补填。
+
+在「测试报告」选择一轮精度结果，再从「多模型 / 配置横向对比」选择对照轮。模型标识和版本均已登记且一致时，可区分量化方式变化与配置、量化方式同时变化。差值按选中轮减对照轮计算。标签来自管理员登记，归因前还需核对实际部署、推理参数及错题原始回答。

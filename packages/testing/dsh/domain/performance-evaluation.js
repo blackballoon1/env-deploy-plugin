@@ -38,5 +38,7 @@ export function performanceResult(run,result) {
     names.add(m.metric); metrics.push({dataset:m.dataset,metric:m.metric,unit:m.unit,value:m.value,source:m.source})
   }
   if (typeof run.runId!=='string' || !artifactStem.endsWith(`/performances/dsh_perf_${run.runId.replaceAll('-','')}/${run.dataset}`)) return null
-  return {metrics,performanceEvidence:{concurrency,numPrompts,successful:ev.successful,failed:ev.failed}}
+  const aime=run.dataset==='evalscope_aime2024'
+  if(aime&&(run.engine!=='evalscope'||numPrompts>30||ev.matchedPrompts!==numPrompts||ev.splitSha256!=='9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'))return null
+  return {metrics,performanceEvidence:{concurrency,numPrompts,successful:ev.successful,failed:ev.failed,...(aime&&{matchedPrompts:ev.matchedPrompts,splitSha256:ev.splitSha256})}}
 }

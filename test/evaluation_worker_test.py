@@ -56,6 +56,7 @@ class ResultEvidence(unittest.TestCase):
                 pred.write_text('\n'.join(map(json.dumps,rows)))
                 return worker['gsm8k_evidence'](root, metrics, split)
             self.assertEqual(verify()['valid'], 1319)
+            self.assertEqual(verify()['incorrectIds'], [])
             rows[-1]['id'] = 0
             self.assertIsNone(verify())
             rows[-1]['id'] = 1318
@@ -85,6 +86,7 @@ class ResultEvidence(unittest.TestCase):
                 pred.write_text('\n'.join(map(json.dumps,items)))
                 return worker['aime2024_evidence'](root,metrics,split)
             self.assertEqual(verify(rows[::-1])['correct'],27)
+            self.assertEqual(len(verify(rows[::-1])['incorrectIds']),3)
             self.assertIsNone(verify(rows[:-1]))
             self.assertIsNone(verify(rows[:-1] + rows[:1]))
             for changes in ({'success':False},{'prediction':''},{'gold':'4'},{'origin_prompt':'wrong question'}):

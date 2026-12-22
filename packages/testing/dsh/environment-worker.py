@@ -146,34 +146,43 @@ def pinned(path, expected, limit, normalize=False):
         return 'unknown'
 
 
-def dataset_files(key, root, gsm):
+def image_sample(images):
+    try:
+        if not direct(images) or linked(images) or not images.is_dir():
+            return 'missing'
+        with os.scandir(images) as entries:
+            for entry in islice(entries, 64):
+                if entry.name.lower().endswith(('.jpg', '.jpeg')) and regular(Path(entry.path)):
+                    return 'present'
+            return 'unknown' if next(entries, None) else 'missing'
+    except OSError:
+        return 'unknown'
+
+
+def dataset_files(key, root, gsm, parts):
     if key == 'textvqa':
         base = root / 'textvqa'
-        images = base / 'train_images'
-        if (not regular(base / 'textvqa_json/textvqa_val.jsonl') or not regular(base / 'textvqa_json/textvqa_val_annotations.json')
-                or linked(images) or not images.is_dir()):
-            return 'missing'
-        try:
-            with os.scandir(images) as entries:
-                for entry in islice(entries, 64):
-                    if entry.name.lower().endswith(('.jpg', '.jpeg')) and regular(Path(entry.path)):
-                        return 'present'
-                return 'unknown' if next(entries, None) else 'missing'
-        except OSError:
-            return 'unknown'
-    if key == 'livecodebench':
+        for name in ('textvqa_val.jsonl', 'textvqa_val_annotations.json'):
+            parts[name] = 'present' if regular(base / 'textvqa_json' / name) else 'missing'
+        parts['train_images'] = image_sample(base / 'train_images')
+    elif key == 'livecodebench':
         base = root / 'code_generation_lite'
         sizes = [1252609773, 713377060, 623360766, 1204644685, 557699297, 134303240]
-        parts = [base / ('test%s.jsonl' % n) for n in ('', 2, 3, 4, 5, 6)]
-        if not all(regular(path) for path in parts):
-            return 'missing'
-        script = pinned(base / 'code_generation_lite.py', 'c71eaf4560b476b6f5c21a5732b10457ce543321', 5013)
-        if script != 'verified':
-            return script
-        try:
-            return 'present' if [path.lstat().st_size for path in parts] == sizes else 'mismatch'
-        except OSError:
-            return 'unknown'
+        for suffix, size in zip(('', 2, 3, 4, 5, 6), sizes):
+            path = base / ('test%s.jsonl' % suffix)
+            parts[path.name] = 'missing'
+            if not regular(path):
+                continue
+            try:
+                parts[path.name] = 'present' if path.lstat().st_size == size else 'mismatch'
+            except OSError:
+                parts[path.name] = 'unknown'
+        parts['code_generation_lite.py'] = pinned(base / 'code_generation_lite.py', 'c71eaf4560b476b6f5c21a5732b10457ce543321', 5013)
+    if parts:
+        for state in ('missing', 'mismatch', 'unknown'):
+            if state in parts.values():
+                return state
+        return 'present'
     if key not in ('gsm8k','aime2024','aime2026'):
         return 'unknown'
     # Same pinned splits as evaluation-worker.py. Hash only the small pinned files.
@@ -193,6 +202,8 @@ def inspect(args):
     if engine == 'evalscope':
         cwd = Path(configured) if configured and Path(configured).is_absolute() else None
         versions = distributions(('evalscope', 'aiohttp', 'openai'))
+        if cwd:
+            result['aime2024'] = pinned(cwd / 'aime2024.jsonl', '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507', 12963)
         result.update(version=versions.pop('evalscope'), dependencies=versions, cwd=bool(cwd and cwd.is_dir()), model=mapping(cwd, model))
     elif engine == 'fixed':
         cwd = Path(configured or '/tmp/poc/bench/benchmark')
@@ -219,7 +230,8 @@ def inspect(args):
             if not re.fullmatch(r'[A-Za-z0-9_]+', template):
                 raise ValueError('dataset')
             files = list(islice(templates.rglob(template + '.py'), 2))
-            item = {'template':len(files) == 1 and regular(files[0]),'data':dataset_files(key, data, args.get('gsm'))}
+            item = {'template':len(files) == 1 and regular(files[0]), 'parts': {}}
+            item['data'] = dataset_files(key, data, args.get('gsm'), item['parts'])
             if key in TEMPLATE_DIGESTS:
                 name = 'gsm8k_gen_0_shot_cot_str_perf' if key == 'gsm8k' else template
                 item['revision'] = pinned(templates / key / (name + '.py'), TEMPLATE_DIGESTS[key], 65536, normalize=key != 'aime2026')
@@ -228,7 +240,7 @@ def inspect(args):
                 source = Path(args.get('gsm') or data / 'gsm8k/test.jsonl')
                 item['train'] = pinned(source.with_name('train.jsonl'), '7d97154b91aef28d01c3301741c81ce90039a4b1', 5*1024*1024, normalize=True)
                 if not args.get('gsm') and data != cwd / 'ais_bench/datasets':
-                    item['accuracyData'] = dataset_files(key, cwd / 'ais_bench/datasets', None)
+                    item['accuracyData'] = dataset_files(key, cwd / 'ais_bench/datasets', None, {})
             datasets[key] = item
         result['datasets'] = datasets
     else:

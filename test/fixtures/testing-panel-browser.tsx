@@ -20,7 +20,14 @@ window.fetch = async (url, init) => {
   if (route.pathname !== '/evaluations') throw Error(`Unexpected fetch: ${url}`)
   if (init?.method === 'POST') {
     const body = JSON.parse(String(init.body))
-    if(body.action==='inspect_environment')return Response.json({...body,executes:false,checkedAt:new Date().toISOString(),engines:[{engine:'aisbench',label:'AISBench',modes:['accuracy'],next:[],datasets:[{id:'gsm8k',accuracyData:'verified',train:missingTraining?'missing':'verified',template:true}]}]})
+    if(body.action==='inspect_environment')return Response.json({...body,executes:false,checkedAt:new Date().toISOString(),engines:[{engine:'aisbench',label:'AISBench',modes:['accuracy'],next:[],datasets:[
+      {id:'gsm8k',expectedSamples:1319,accuracyData:'verified',train:missingTraining?'missing':'verified',template:true},
+      {id:'textvqa',data:missingTraining?'missing':'present',template:true,parts:[{name:'train_images',state:missingTraining?'missing':'present'}]}
+    ]}]})
+    if(body.engine==='evalscope'&&body.action==='plan'){
+      assert(body.dataset==='evalscope_aime2024','wrong EvalScope dataset')
+      return Response.json({...body,executes:false,planId:'evalscope-preview',performance:body,note:'AIME 2024 题面预览'})
+    }
     posts.push(body)
     if(body.action==='record_case'){record=body.record;return Response.json({ok:true})}
     if(body.action==='case_history')return Response.json({history:record?[{...record,at:'2026-01-01T00:00:00Z'}]:[]})
@@ -43,7 +50,7 @@ window.fetch = async (url, init) => {
     const coverage={modelConfig:q.get('modelConfig'),catalogVersion:version,total:3,applicable:3,automaticSupported:2,automaticCovered:0,covered:record?1:0,passed:record?1:0,failed:0,measured:0,excluded:0,coveredIds:record?['REL-1']:[],rows:managedCases.map(c=>({id:c.id,state:record&&c.id==='REL-1'?'completed':'pending',capability:c.kind==='reliability'?'unsupported':'supported',method:record&&c.id==='REL-1'?'manual':null,verdict:record&&c.id==='REL-1'?'passed':null}))}
     return Response.json({runs,coverage,modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:true,datasets:['gsm8k'],maxConcurrency:64,maxSamples:{gsm8k:1319}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'客户清单',source:'uploaded',version,cases:managedCases},pendingCatalog:staged,plan:[managedCases[2]]})
   }
-  return Response.json({...perfPlan,runs,modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
+  return Response.json({...perfPlan,runs,engines:{evalscope:{configured:true}},modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
 }
 const wait = (ms=50)=>new Promise(resolve=>setTimeout(resolve,ms))
 function assert(condition:unknown,msg:string){if(!condition)throw Error(msg)}
@@ -72,6 +79,8 @@ async function scenario(){
   button('测试执行').click();await ready()
   assert(field('待测模型服务').value==='m1','overview selection lost')
   button('检查评测环境').click();await until(()=>button('重新检查评测环境'),'inspection unavailable');assert(!document.querySelector('#environment-fields')?.hasAttribute('hidden')&&document.querySelector('.environment-summary')?.textContent?.includes('待核对'),'environment warnings hidden')
+  const inspection=document.querySelector('.environment-list')?.textContent
+  assert(inspection?.includes('锁定测试集规模 1319 题')&&inspection.includes('缺失或不符 1 项')&&inspection.includes('train_images · 抽查 · 缺失'),'dataset details missing')
   button('批量测试 · 多选数据集').click();await wait()
   assert(document.querySelector('.accuracy-batch')?.textContent?.includes('题集摘要匹配 · 训练集缺失'),'inspection not bound to dataset')
   await change('待测模型服务','winch_glm53_chat')
@@ -105,6 +114,15 @@ async function scenario(){
   button('短长文对照').click();await wait();await change('前置精度','gsm8k')
   assert(matrix.querySelectorAll('ol li').length===5&&button('预览测试计划')&&!posts.length,'mixed template did not expand without traffic')
   button('返回单项性能测试').click();await ready()
+  const modeButton=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>('.perf-mode-card')).find(b=>b.textContent?.includes(label))!
+  modeButton('EvalScope').click();await ready()
+  await change('EvalScope 输入','evalscope_aime2024')
+  button('预览测试计划').click()
+  await until(()=>button('确认执行')&&document.body.textContent?.includes('AIME 2024 题面预览'),'real dataset plan missing')
+  assert(!posts.length,'EvalScope preview submitted a run')
+  await change('EvalScope 输入','evalscope_prompt')
+  assert(!button('确认执行'),'EvalScope approval survived input change')
+  modeButton('真实数据集').click();await ready()
   assert(Array.from((field('数据集') as HTMLSelectElement).options).map(o=>o.value).join()==='gsm8k,aime2024,textvqa','performance dataset selection')
   assert(!document.querySelector('form')!.textContent!.includes('ACC-TEST'),'accuracy plan leaked into performance')
   await change('评测端','ssh');await change('待测模型服务','winch_glm53_chat');await change('并发数','64');await change('请求样本数','1319');await ready()
@@ -137,12 +155,16 @@ async function scenario(){
   button('确认执行').click();await submittedReport('ramp-1');await until(()=>document.querySelector('article')?.parentElement?.textContent?.includes('三组均通过的最高已测档位：1'),'ramp result unavailable');const rampReport=Array.from(document.querySelectorAll('article')).find(a=>a.textContent?.includes('三组均通过的最高已测档位'))!
   assert(['最高已测档位：2','首个违约档已测完','并发 1 · 通过','并发 2 · 违约','单前缀 2','多前缀 1'].every(s=>rampReport.textContent?.includes(s)) && rampReport.querySelectorAll('table').length===2,'incomplete ramp evidence display');assert(posts.at(-1).ramp===true && posts.at(-1).concurrency===6 && posts.at(-1).slaTpotMs===12.5 && posts.at(-1).slaTtftMs===750 && posts.at(-1).numPrompts===16 && !('dataset' in posts.at(-1)),'ramp start payload invalid')
   button('测试执行').click();await wait();field('SLA 并发爬升').click();await wait();assert(!contextDraft('fixedPrefix',draftContext).includes('SLA'),'stale SLA in single-level draft');button('预览测试计划').click();await until(()=>button('确认执行'),'single-level mode lost');assert(!('slaTpotMs' in posts.at(-1))&&!('ramp' in posts.at(-1)),'single-level plan leaked SLA fields')
+  button('检查评测环境').click()
+  await until(()=>button('重新检查评测环境'),'missing planning inspection')
   management=true;const before=posts.length;button('用例管理').click();await until(()=>document.querySelector('.case-rates'),'case counters missing')
+  await until(()=>document.body.textContent?.includes('环境核对 · 工具环境未核验'),'fixed workload lost inspection')
   assert(document.querySelectorAll('.case-rates strong').length===4,'not four counters')
   const filter=async(name:string,value:string)=>{const el=document.querySelector(`[aria-label="${name}"]`)!;Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));await wait()}
   assert((document.querySelector('[aria-label=统计范围]') as HTMLSelectElement).value==='winch_glm53_chat'&&gets.at(-1)?.get('modelConfig')==='winch_glm53_chat','execution selection lost')
   await filter('统计范围','');await until(()=>gets.at(-1)?.get('modelConfig')==='__project__','project scope unavailable')
   await filter('统计范围','winch_glm53_chat');await until(()=>document.querySelector('.case-rates')&&gets.at(-1)?.get('modelConfig')==='winch_glm53_chat','explicit scope not applied')
+  assert(!document.body.textContent?.includes('环境快照 ·'),'stale plan inspection')
   await filter('搜索用例','恢复');assert(document.querySelectorAll('.case-table tbody tr').length===1,'search missing');await filter('搜索用例','');await filter('能力筛选','unsupported');assert(document.querySelectorAll('.case-table tbody tr').length===1,'filter missing');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('录入结果 / 状态').click();await wait();await change('验收结论','passed');await change('执行时间','2026-01-01T10:00');await change('经办人','陈工');await change('证据引用','报告 021');const note=document.querySelector('textarea[name=note]') as HTMLTextAreaElement;note.value='恢复正常';button('确认保存记录').click();await until(()=>document.querySelector('.case-badges')?.textContent?.includes('已完成'),'manual status missing');assert(posts.at(-1).action==='record_case'&&posts.at(-1).confirmed&&posts.at(-1).modelConfig==='winch_glm53_chat'&&record.executedAt.endsWith('Z')&&record.note==='恢复正常','manual record scope incorrect')
   button('历史与证据').click();await until(()=>document.querySelector('.case-inspector')?.textContent?.includes('报告 021'),'history evidence missing');button('返回列表').click();await wait();await filter('能力筛选','');await filter('搜索用例','PERF-2');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('配置规则').click();await wait();button('预览新规则').click();await until(()=>document.body.textContent?.includes('待启用：规则草稿'),'rule preview missing');assert(posts.at(-1).performanceRule.multiPrefixes===3&&posts.at(-1).performanceRule.scenario==='multi','rule preview lost fixed scenario');button('收起预览').click();await wait();button('带入测试参数').click();await until(()=>button('预览测试计划'),'fixed prefill unavailable');assert(field('每条输入').value==='4096'&&field('目标输出').value==='128'&&field('多前缀组').value==='3','prefill load incorrect');button('预览测试计划').click();await until(()=>document.querySelector('.prefix-load-form')?.textContent?.includes('指定负载匹配'),'fixed matches missing');button('返回原用例').click();await until(()=>document.querySelector('.case-inspector[data-case="PERF-2"]'),'original case missing after return');assert((document.querySelector('[aria-label=搜索用例]') as HTMLInputElement).value==='PERF-2','lost search');button('返回列表').click();await wait();await filter('用例模块','');await filter('搜索用例','ACC-8');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('带入测试参数').click();await ready();assert(field('数据集').value==='gsm8k','accuracy prefill missing');assert(posts.slice(before).every(p=>['plan','case_history','record_case','rule_preview'].includes(p.action)),'case management started traffic or activated draft')
   button('长稳测试').click();await wait();assert(!document.querySelector('form') && !document.querySelector('article'),'performance leaked into stability')
@@ -152,5 +174,31 @@ async function scenario(){
   button('刷新').click();await until(()=>document.querySelector('.poc-run-list button'),'recent stability task missing');document.querySelector<HTMLButtonElement>('.poc-run-list button')!.click();await until(()=>document.querySelector('article')?.textContent?.includes('HTTP 错误：1 次'),'missing stability details')
   button('测试报告').click();await until(()=>document.querySelector('[aria-label="长稳窗口报告"]')&&button('Word 报告')&&button('PDF 报告')&&button('脱敏证据包'),'delivery controls missing')
   assert(posts.length===count,'review or delivery issued a request')
+  runs.unshift({runId:'live',modelConfig:'m1',testType:'stability',status:'running',phase:'evaluating',createdAt:new Date().toISOString(),stability:{durationSeconds:60},progress:{completed:3,failed:1,elapsedMs:12500},logs:['长稳预检完成']})
+  button('任务中心').click();await wait();button('刷新').click()
+  await until(()=>document.querySelector('.tc-row .tc-actions button')&&document.querySelector('.tc-row')?.textContent?.includes('执行中'),'running task unavailable')
+  document.querySelector<HTMLButtonElement>('.tc-row .tc-actions button')!.click()
+  const drawer=()=>document.querySelector('.tc-drawer')?.textContent??''
+  await until(()=>drawer().includes('已尝试 3 次，失败 1 次')&&drawer().includes('约 48 秒')&&drawer().includes('长稳预检完成'),'progress or logs missing')
+  runs[0].status='stopping'
+  button('刷新').click()
+  await until(()=>drawer().includes('等待当前在途请求')&&!drawer().includes('约 48 秒'),'stale ETA while stopping')
+  button('关闭详情').click();await wait()
+  for(const correct of [15,18]){
+    const source='outputs/score.json'
+    runs.unshift({runId:'score-'+correct,modelId:'demo',modelVersion:'v1',quantization:'W8A8',sessionId:'mock-session',modelConfig:'m1',testType:'accuracy',status:'completed',exitCode:0,location:'local',dataset:'aime2024',createdAt:`2026-04-${correct}T00:00:00Z`,
+      evidence:{expected:30,valid:30,correct,incorrectIds:Array.from({length:30-correct},(_,i)=>i),source,splitSha256:'9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'},
+      metrics:[{metric:'accuracy',unit:'%',value:correct*100/30,dataset:'aime2024',source}]})
+  }
+  runs.push({...runs[1],runId:'reference',quantization:'BF16'})
+  button('刷新').click();await until(()=>document.querySelector('.tc-list')?.textContent?.includes('AIME2024'),'missing comparison runs')
+  button('测试报告').click()
+  await until(()=>document.querySelector('.rc-comparison')?.textContent?.includes('+10 个百分点'),'initial baseline incorrect')
+  assert(document.querySelector('.rc-comparison')?.textContent?.includes('转为答对 3'),'missing question-level comparison')
+  await change('基准轮','score-18')
+  assert(document.querySelector('.rc-comparison')?.textContent?.includes('-10 个百分点'),'baseline change ignored')
+  await change('多模型 / 配置横向对比','reference')
+  const comparison=document.querySelector('.rc-comparison')!.textContent!
+  assert(comparison.includes('BF16')&&comparison.includes('W8A8')&&comparison.includes('选中轮相对对照模型')&&comparison.includes('+10 个百分点'),'quantization comparison missing or reversed')
 }
 scenario().then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})

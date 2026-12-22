@@ -6,7 +6,7 @@ import {deriveAccuracyCases,describeCatalog} from './domain/case-suggestions.js'
 import {datasetConfigs} from './evaluation.js'
 import {verifiedSplitLabel} from './case-coverage.js'
 import {validatePerformanceRule} from './domain/performance-cases.js'
-import {parseCaseWorkbook, maxWorkbookBytes} from './infrastructure/storage/case-workbook.js'
+import {parseCaseWorkbook, resultWorkbook, maxWorkbookBytes} from './infrastructure/storage/case-workbook.js'
 
 export const legacyBuiltinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v1.xlsx', import.meta.url))
 export const builtinWorkbookPath = fileURLToPath(new URL('../resources/baselines/poc-offline-v2.xlsx', import.meta.url))
@@ -97,6 +97,21 @@ export function createCaseCatalog(rootDir) {
   }
   return {
     async version(owner,version) { return getVersion(directory(owner),version) },
+    async exportResults(owner,coverage){
+      const dir=directory(owner),active=await this.active(owner)
+      if(active.source!=='uploaded'||active.version!==coverage.catalogVersion)throw Error('请刷新当前上传的清单后再导出。')
+      let source=active
+      const seen=new Set()
+      while(source.version.startsWith('rules-')){
+        if(seen.has(source.version)||seen.size>=64||!isVersion(source.baseVersion))throw Error('无法追溯原始清单。')
+        seen.add(source.version)
+        source=await getVersion(dir,source.baseVersion)
+      }
+      if(!isVersion(source.version)||!source.version.startsWith('xlsx-'))throw Error('缺少上传的原始清单。')
+      const bytes=await readFile(join(dir,source.version+'.xlsx')).catch(()=>{throw Error('无法读取原始清单。')})
+      if('xlsx-'+hash(bytes)!==source.version)throw Error('原始清单校验失败。')
+      return resultWorkbook(bytes,active,coverage)
+    },
     async active(owner) {
       const dir = directory(owner)
       let version

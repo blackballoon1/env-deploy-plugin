@@ -1,6 +1,6 @@
 import {CaseList,moduleName,type CaseMemory} from './CaseList'
 import {DraftLaunch} from './DraftLaunch'
-import {CatalogPlan} from './CatalogPlan'
+import {CatalogPlan,type PlanInspection} from './CatalogPlan'
 import {contextDraft,type DraftContext} from './dialogue-templates'
 import {useEffect,useState,useRef,useId} from 'react'
 import {workbenchFetch} from './workbench-fetch'
@@ -19,12 +19,33 @@ export const evaluationAnchor=(id:string)=>`evaluation-${id}`
 export const shortVersion=(version:string)=>version.replace(/([a-f0-9]{10})[a-f0-9]{54}$/,'$1')
 export function CaseResults({value}:{value?:RunCases}){if(!value)return <p>此运行未绑定用例清单，不计入覆盖。</p>;return <details><summary>运行证据 · {value.name} · {shortVersion(value.catalogVersion)} · 计划 {value.planned} 条，已覆盖 {value.covered} 条</summary>{value.cases.length?<ul>{value.cases.map(c=><li key={c.id}><b>{c.id} · {states[c.status]??c.status}</b> — {c.title}。{c.reason}{typeof c.score==='number'&&` 实测 ${c.score.toFixed(2)}%。`}{c.metrics?.map(m=><small key={m.metric}> · {m.metric}：{m.value} {m.unit}</small>)}</li>)}</ul>:<p>独立评测，没有匹配用例。</p>}</details>}
 interface Props {memory?:CaseMemory;returnId?:string;onPrefill:Prefill;draftContext?:DraftContext;modelLabel:(key:string)=>string;sessionId:string;catalog?:Catalog;pendingCatalog?:Catalog;coverage?:Coverage;configs:string[];config:string;setConfig:(v:string)=>void;onChange:()=>void;onOpenRun?:(id:string)=>boolean}
-export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatalog,coverage,configs,config,draftContext,modelLabel,setConfig,onChange,onOpenRun,onPrefill,onBatch,onMatrix}:Props&{onMatrix?:(loads:import('./accuracy-queue').MixedLoad[])=>void;onBatch?:(datasets:string[])=>void}){
+export function CaseCatalogPanel({inspection,memory,returnId,sessionId,catalog,pendingCatalog,coverage,configs,config,draftContext,modelLabel,setConfig,onChange,onOpenRun,onPrefill,onBatch,onMatrix}:Props&{inspection?:PlanInspection;onMatrix?:(loads:import('./accuracy-queue').MixedLoad[])=>void;onBatch?:(datasets:string[])=>void}){
  const [changedCase,setChangedCase]=useState(returnId??''),previewRef=useRef<HTMLDivElement>(null),[section,setSection]=useState<Section>('cases')
  const [draft,setDraft]=useState<Catalog>(),[busy,setBusy]=useState(false),[msg,setMsg]=useState(''),[reset,setReset]=useState(false)
  const local=useRef<CaseMemory>(new Map())
  const analysisId=useId()
  const scope=JSON.stringify([sessionId,catalog?.version,config])
+ const exportScope=useRef(scope)
+ exportScope.current=scope
+ async function exportCopy(){
+   if(!catalog||!config||busy)return
+   setBusy(true);setMsg('正在生成原表副本…')
+   try{
+     const response=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},
+       body:JSON.stringify({action:'export_results',sessionId,catalogVersion:catalog.version,modelConfig:config})})
+     if(!response.ok)throw Error((await response.json()).error||'导出失败')
+     if(!response.headers.get('content-type')?.includes('spreadsheetml.sheet'))throw Error('未收到 Excel 文件')
+     const blob=await response.blob()
+     if(exportScope.current!==scope)throw Error('统计范围已变化，请重新导出。')
+     const url=URL.createObjectURL(blob)
+     try{
+       const a=document.createElement('a')
+       a.href=url;a.download=`POC-回填-${config.replace(/[^a-z0-9_-]/gi,'_')}-${new Date().toISOString().slice(0,10)}.xlsx`
+       a.click();setMsg('已请求下载原表副本，请核对保存结果。')
+     }finally{window.setTimeout(()=>URL.revokeObjectURL(url),30000)}
+   }catch(e){setMsg(e instanceof Error?e.message:'原表副本生成失败。')}
+   finally{setBusy(false)}
+ }
  const [review,setReview]=useState(false)
  const current=coverage?.modelConfig===(config||'__project__')&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
  useEffect(()=>{setDraft(pendingCatalog??undefined);if(!pendingCatalog)setReview(false);setReset(false)},[pendingCatalog?.version,catalog?.version])
@@ -86,8 +107,12 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
    {current&&<details><summary>统计说明</summary><p>不适用 {current.excluded??0} 条不计入覆盖分母。仅测量 {current.measured??0} 条不计入通过率。</p></details>}
    </div>
    {current&&<Rates data={current}/>}
+   {catalog.source==='uploaded'&&<details><summary>客户原表回填</summary>
+     <p>为所选模型的全部用例追加执行状态和验收结论，保留原表内容和已有结果。副本含客户原文，分享前请核对。</p>
+     <button type="button" className="secondary-button" disabled={!config||!current||busy} onClick={()=>void exportCopy()}>{config?'下载回填副本':'请先选择模型'}</button>
+   </details>}
  </section>
- {onBatch&&<CatalogPlan onMatrix={onMatrix} catalog={catalog} coverage={current} model={config} onBatch={onBatch} onPerformance={onPrefill} onCase={openCase}/>}
+ {onBatch&&<CatalogPlan inspection={inspection} onMatrix={onMatrix} catalog={catalog} coverage={current} model={config} onBatch={onBatch} onPerformance={onPrefill} onCase={openCase}/>}
  <nav className="cap-nav" aria-label="POC 用例管理">{sections.map(key=><button type="button" key={key} aria-pressed={section===key} onClick={()=>{setChangedCase('');setSection(key)}}>{({cases:'用例列表',links:'能力关联',library:'测试能力库'} as Record<Section,string>)[key]}</button>)}</nav>
  {section==='cases'?<CaseOverview memory={memory??local.current} scope={scope} focus={changedCase} key={scope} catalog={catalog} coverage={current} configs={configs} sessionId={sessionId} onOpenRun={onOpenRun} onChange={onChange} onPrefill={onPrefill} modelLabel={modelLabel} draftContext={draftContext} onDraft={(value,id)=>{setChangedCase(id);setDraft(value);setReview(true);setMsg('已生成规则预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:section==='links'?<CapabilityConnections catalog={catalog} sessionId={sessionId} focus={changedCase} draftContext={draftContext} onCase={openCase} onDraft={(value,ids)=>{setChangedCase(ids[0]??'');setDraft(value);setReview(true);setMsg('已生成精度关联预览，尚未启用。');onChange();requestAnimationFrame(()=>previewRef.current?.scrollIntoView({block:'nearest'}))}}/>:<CapabilityLibrary catalog={catalog} onCase={openCase}/>}</>:<p>正在读取当前项目的 POC 基线…</p>}
  </div></div></section>

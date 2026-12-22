@@ -23,7 +23,7 @@ export function PerformanceModePicker({fixed,ramp=false,allowFixed=true,allowRam
     </button>})}
     {onPrompt&&<button type="button" className="perf-mode-card" aria-pressed={prompt} onClick={onPrompt}>
       <span className="perf-mode-top"><span className="perf-mode-icon"><MessageSquare size={17} aria-hidden="true"/></span> EvalScope {prompt&&<span className="perf-mode-state"><Check size={12}/> 已选</span>}</span>
-      <strong>重复提示词</strong><span className="perf-mode-desc">对同一条消息做流式压测，观察首字延迟和吞吐。可能命中缓存。</span>
+      <strong>重复提示词或 AIME 2024</strong><span className="perf-mode-desc">对固定消息或真实题面做流式压测，观察首字延迟和吞吐。</span>
     </button>}
   </div>
 }

@@ -168,6 +168,7 @@ def gsm8k_evidence(root, metrics, split):
         return None
     seen = set()
     correct = 0
+    incorrect = []
     with pred.open('rb') as handle:
         for line in handle:
             row = json.loads(line, object_pairs_hook=unique_object)
@@ -195,9 +196,11 @@ def gsm8k_evidence(root, metrics, split):
                     pass
             if matches != flag:
                 return None
+            if not flag:
+                incorrect.append(i)
             correct += int(flag)
     if len(seen) == 1319 and math.isclose(100 * correct / 1319, acc[0]['value'], rel_tol=0, abs_tol=1e-6):
-        return dict(expected=1319, valid=1319, correct=correct, source=acc[0]['source'], splitBlob=GSM8K_BLOB)
+        return dict(expected=1319, valid=1319, correct=correct, incorrectIds=sorted(incorrect), source=acc[0]['source'], splitBlob=GSM8K_BLOB)
     return None
 
 
@@ -253,6 +256,7 @@ def aime2026_evidence(root,metrics,split):
         result=json.loads(path.read_bytes(),object_pairs_hook=unique_object);details=result['details']
         if not isinstance(details,dict) or set(details)!={str(i) for i in range(1,31)}:return None
         seen,correct=set(),0
+        incorrect = []
         with pred.open('rb') as handle:
             for line in handle:
                 row=json.loads(line,object_pairs_hook=unique_object);i=row['id']
@@ -261,9 +265,11 @@ def aime2026_evidence(root,metrics,split):
                 if (not isinstance(row.get('prediction'),str) or not row['prediction'].strip() or row['prediction']!=detail.get('origin_prediction') or flag is None
                     or str(row.get('gold'))!=ref or one_of(detail.get('references'),str)!=ref
                     or not prompt_contains(row.get('origin_prompt',''),split[i]['problem'])):return None
+                if not flag:
+                    incorrect.append(i)
                 correct+=int(flag)
         if len(seen)==30 and math.isclose(100*correct/30,acc[0]['value'],rel_tol=0,abs_tol=1e-6):
-            return dict(expected=30,valid=30,correct=correct,source=acc[0]['source'],splitSha256=AIME2026_SHA256,datasetConfig=AIME2026_CONFIG,configRevision=AIME2026_CONFIG_REVISION)
+            return dict(expected=30,valid=30,correct=correct,incorrectIds=sorted(incorrect),source=acc[0]['source'],splitSha256=AIME2026_SHA256,datasetConfig=AIME2026_CONFIG,configRevision=AIME2026_CONFIG_REVISION)
     except (OSError,ValueError,KeyError,TypeError):return None
     return None
 
@@ -283,6 +289,7 @@ def aime2024_evidence(root, metrics, split):
     if not isinstance(details, dict) or set(details) != {str(i) for i in split}:
         return None
     seen, correct = set(), 0
+    incorrect = []
     with pred.open('rb') as handle:
         for line in handle:
             row = json.loads(line, object_pairs_hook=unique_object)
@@ -298,9 +305,11 @@ def aime2024_evidence(root, metrics, split):
                 or row['gold'] != ref or one_of(detail['references'], str) != ref
                 or not prompt_contains(row['origin_prompt'], split[i]['origin_prompt'])):
                 return None
+            if not flag:
+                incorrect.append(i)
             correct += int(flag)
     if len(seen) == 30 and math.isclose(100 * correct / 30, acc[0]['value'], rel_tol=0, abs_tol=1e-6):
-        return dict(expected=30, valid=30, correct=correct, source=acc[0]['source'], splitSha256=AIME2024_SHA256)
+        return dict(expected=30, valid=30, correct=correct, incorrectIds=sorted(incorrect), source=acc[0]['source'], splitSha256=AIME2024_SHA256)
     return None
 
 

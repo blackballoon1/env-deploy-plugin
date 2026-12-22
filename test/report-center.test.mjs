@@ -2,6 +2,80 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {reportRows,sanitizedReport,analysisDraft,sameConditions,differences,acceptanceRates,comparisonAxis,cacheComparison,scaling,concurrencyCurve,firstPlateau,insightDraft} from '../packages/testing/src/client/report-model.ts'
 import {rampResult} from '../packages/testing/dsh/domain/fixed-prefix.js'
+import {plateauEvidence,errorChanges} from '../packages/testing/src/client/report-model.ts'
+test('accuracy changes require complete distinct question IDs and never export individual IDs',()=>{
+  const a=accuracy(),b=accuracy()
+  a.evidence.incorrectIds=Array.from({length:15},(_,i)=>i)
+  b.evidence.incorrectIds=a.evidence.incorrectIds.map(i=>i+1)
+  const before=row(a),after=row(b),changes=errorChanges(before,after)
+  assert.deepEqual(changes.新增错题,[15])
+  assert.deepEqual(changes.转为答对,[0])
+  assert.equal(changes.两轮均错.length,14)
+  assert.equal(errorChanges(before,row(accuracy())),null)
+  assert.doesNotMatch(JSON.stringify(sanitizedReport([before,after])),/incorrectIds/)
+  b.evidence.incorrectIds[14]=14
+  assert.equal(row(b).verified,false)
+})
+test('accuracy snapshots isolate versions and compare quantization without exposing labels',()=>{
+  const run={...accuracy(),modelId:'PRIVATE_MODEL',modelVersion:'PRIVATE_VERSION',quantization:'BF16'}
+  run.evidence.incorrectIds=Array.from({length:15},(_,i)=>i)
+  const base=row(run),current=row({...run,runId:'new',quantization:'W8A8',evidence:{...run.evidence,incorrectIds:run.evidence.incorrectIds.map(i=>i+1)}})
+  assert.equal(comparisonAxis(base,current),'量化方式')
+  assert.deepEqual(sameConditions([base,current],base),[base])
+  assert.equal(comparisonAxis(base,row({...run,modelVersion:'v2'})),'模型版本')
+  assert.equal(comparisonAxis(current,row({...run,modelConfig:'other'})),'配置与量化方式')
+  assert.equal(comparisonAxis(current,row({...run,modelVersion:'v2'})),null)
+  assert.equal(comparisonAxis(current,row(accuracy())),null)
+  const draft=insightDraft([base,current],current,'none',base)
+  assert.deepEqual(JSON.parse(draft.split('\n').at(-1)).横比.选中轮相对对照错题数,{新增错题:1,转为答对:1,两轮均错:14})
+  assert.doesNotMatch(draft+JSON.stringify(sanitizedReport([base,current])),/PRIVATE_|BF16|W8A8|incorrectIds/)
+})
+test('EvalScope real dataset requires pinned split and prompt counts',()=>{
+  const r=perf('evalscope')
+  r.dataset='evalscope_aime2024'
+  for(const m of r.metrics){m.dataset=r.dataset;m.source=m.source.replace('evalscope_prompt',r.dataset)}
+  assert.equal(row(r).verified,false)
+  Object.assign(r.performanceEvidence,{matchedPrompts:4,splitSha256:accuracy().evidence.splitSha256})
+  assert.equal(row(r).verified,true)
+  r.performanceEvidence.matchedPrompts=3
+  assert.equal(row(r).verified,false)
+})
+import {loadChecks} from '../packages/testing/src/client/plan-environment.ts'
+
+test('planning checks only relevant engine and split, keeping unverified inputs visible',()=>{
+  const gsm={id:'gsm8k',accuracy:true,performance:true,template:true,accuracyData:'verified',data:'mismatch',train:'missing',revision:'verified'}
+  const common={version:'1.2',model:true,cwd:true}
+  const snapshot={engines:[{...common,engine:'aisbench',cli:true,datasets:[gsm]},{...common,engine:'fixed',tokenizer:false}]}
+  const accuracy={engine:'aisbench',dataset:'gsm8k',testType:'accuracy'}
+  assert.deepEqual(loadChecks(snapshot,accuracy),[])
+  assert.deepEqual(loadChecks(snapshot,{...accuracy,testType:'performance'}),['测试集版本或大小不符','训练集缺失或不可读'])
+  assert.deepEqual(loadChecks(snapshot,{engine:'fixed'}),['tokenizer.json缺失或不符'])
+  assert.deepEqual(loadChecks({engines:[]},accuracy),['工具环境未核验'])
+})
+
+test('adjacent plateau evidence keeps real zero, excludes incompatible units and does not jump a gap',()=>{
+  const point=(concurrency,value,unit='ms')=>({concurrency,metrics:[{label:'输出吞吐',unit:'token/s',value},{label:'平均 TTFT',unit,value:concurrency}]})
+  const a=point(1,10),b=point(2,0)
+  const signal=plateauEvidence([a,b])
+  assert.equal(signal.吞吐.后档,0)
+  assert.equal(signal.时延[0].后档,2)
+  assert.deepEqual(plateauEvidence([a,point(2,0,'s')]).时延,[])
+  assert.equal(plateauEvidence([a,point(2,null),point(4,0)]),null)
+  assert.equal(plateauEvidence([a,point(2,11)]),null)
+})
+
+test('draft cites the chosen same-condition reference even outside the last six observations',()=>{
+  const group=Array.from({length:9},(_,i)=>({...row(accuracy()),id:'SENSITIVE'+i,time:i}))
+  const draft=insightDraft([...group].reverse(),group[8],'none',undefined,group[1])
+  const data=JSON.parse(draft.split('\n').at(-1))
+  assert.equal(data.基准编号,'R2')
+  assert.equal(data.选中编号,'R9')
+  assert.deepEqual(data.基准指标,[['准确率','%',50]])
+  assert.deepEqual(data.轮次编号,['R4','R5','R6','R7','R8','R9'])
+  assert.doesNotMatch(draft,/SENSITIVE|outputs\//)
+  const wrong=row(perf())
+  assert.throws(()=>insightDraft([...group,wrong],group[8],'none',undefined,wrong),/基准轮/)
+})
 
 const secret='SENSITIVE'
 const base={runId:secret,sessionId:'current',status:'completed',exitCode:0,createdAt:'2026-01-10T01:00:00Z',modelConfig:secret,location:'ssh',target:secret,logs:[secret],error:secret}
@@ -97,6 +171,9 @@ test('ramp charts never use stored peaks or unobserved levels; SLA and cache evi
   assert.deepEqual(a.samples.filter(s=>s.exceeded.length).map(s=>[s.concurrency,s.scenario,s.exceeded]),[[2,'single',['ttftMeanMs']]])
   assert.equal(cacheComparison(a,a.samples[4]).平均TTFT变化百分比,200)
   assert.deepEqual(firstPlateau(points),[1,2])
+  const comparison=JSON.parse(insightDraft([a],a,'single').split('\n').at(-1)).曲线.相邻档证据
+  assert.deepEqual(comparison.并发,[1,2])
+  assert.equal(comparison.时延.find(p=>p.指标==='平均 TTFT').后档,3)
   assert.equal(a.metrics[0].value,1)
   assert.doesNotMatch(insightDraft([a],a,'single'),/SENSITIVE|outputs\/|current|requests.jsonl/)
 })

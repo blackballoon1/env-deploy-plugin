@@ -18,7 +18,7 @@ test('AIME 2024 verifies a historical run from original outputs without inferenc
   const evidence={source,expected:30,valid:30,correct:27,splitSha256:'9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'}
   assert.equal(verifiedScore('aime2024',metrics,{...evidence,valid:29}),null)
   assert.equal(verifiedScore('aime2024',metrics,{...evidence,splitSha256:'wrong'}),null)
-  await writeFile(join(rootDir,'allowed-model-configs.json'),'["chat"]')
+  await writeFile(join(rootDir,'allowed-model-configs.json'),'[{"name":"chat","modelId":"demo","modelVersion":"v1.2","quantization":"W8A8","endpoint":"https://private.example"}]')
   let resolve, verification=0, execution=0, output={metrics}
   const finished=new Promise(r=>resolve=r)
   const service=createEvaluationService({rootDir,platform:'linux',executeRun:async(run,progress)=>{
@@ -26,6 +26,12 @@ test('AIME 2024 verifies a historical run from original outputs without inferenc
     execution++;progress('collecting');return {metrics}
   },onUpdate:(_,run)=>{if(run.finishedAt)resolve(run)}})
   const old=await service.start('owner',{dataset:'aime2024',modelConfig:'chat',location:'local',confirmed:true},{catalog:legacy,projectKey})
+  assert.equal(old.modelId,'demo')
+  assert.equal(old.modelVersion,'v1.2')
+  assert.equal(old.quantization,'W8A8')
+  assert.equal(old.endpoint,undefined)
+  await writeFile(join(rootDir,'allowed-model-configs.json'),'["chat"]')
+  assert.equal((await finished).quantization,'W8A8')
   assert.equal(coverageSummary(catalog,[await finished],'chat').covered,0)
   await assert.rejects(service.verifyExisting('owner',old.runId,{catalog,projectKey:'another'}),/当前项目/)
   await assert.rejects(service.verifyExisting('owner',old.runId,{catalog,projectKey}),/产物不足/)

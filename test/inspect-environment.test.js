@@ -46,7 +46,7 @@ test('environment check shares the registered workbench and chat endpoint, redac
     assert.equal(options.kind,'inspect_'+p.engine)
   }
   assert.equal(chat.executes,false);assert.equal(chat.engines[1].unverified,true)
-  assert.deepEqual(chat.engines[1].modes,['prompt'])
+  assert.deepEqual(chat.engines[1].modes,['prompt','dataset'])
   assert.match(chat.engines[1].recommendation,/不计用例覆盖/)
   assert.equal(chat.engines[0].datasets.find(row=>row.id==='gsm8k').data,'unknown')
   assert.doesNotMatch(JSON.stringify(chat),/sensitive output/)
@@ -58,7 +58,7 @@ test('recommendations use registered modes and dependency names, never evaluator
       recommendation:'SECRET',modes:['SECRET'],dependencies:{SECRET:'1.2.3',torch:'SECRET',mmengine:'0.10.2'}})
   }})
   assert.doesNotMatch(JSON.stringify(engines),/SECRET/)
-  assert.deepEqual(engines.map(row=>row.modes),[['accuracy','dataset'],['prompt'],['fixed_prefix','ramp']])
+  assert.deepEqual(engines.map(row=>row.modes),[['accuracy','dataset'],['prompt','dataset'],['fixed_prefix','ramp']])
   assert.equal(engines[0].dependencies.find(item=>item.name==='mmengine').version,'0.10.2')
   assert.match(engines[0].next.join(' '),/CPU 版 PyTorch/)
   assert.match(engines[1].next.join(' '),/Python ≥3.11.*aiohttp/)
@@ -91,6 +91,7 @@ test('environment worker observes only file metadata, validated mappings and pin
   }})
   assert.ok(result.engines.every(row=>row.cwd&&row.model))
   assert.equal(result.engines[2].tokenizer,true)
+  assert.equal(result.engines[1].datasets[0].data,'missing')
   const gsm=result.engines[0].datasets.find(row=>row.id==='gsm8k')
   assert.equal(gsm.data,'mismatch');assert.equal(gsm.template,true);assert.equal(gsm.perfTemplate,false)
   assert.equal(gsm.train,'missing');assert.equal(gsm.revision,'missing')
@@ -127,4 +128,25 @@ test('probe checks only pinned inputs and static package headers without running
   assert.equal(byId('aime2024').data,'missing');assert.equal(byId('textvqa').data,'missing')
   assert.equal(byId('gsm8k').data,'mismatch');assert.equal(byId('gsm8k').accuracyData,'missing')
   assert.equal(byId('gsm8k').revision,'mismatch');assert.equal(byId('gsm8k').train,'mismatch')
+  assert.equal(byId('gsm8k').expectedSamples,1319)
+  assert.equal(byId('aime2024').expectedSamples,30)
+  assert.equal(byId('textvqa').expectedSamples,undefined)
+  assert.deepEqual(byId('textvqa').parts.map(p=>p.state),['present','present','missing'])
+  assert.equal(byId('livecodebench').parts.length,7)
+  assert.ok(byId('livecodebench').parts.every(p=>p.state==='missing'))
+})
+
+test('only known components and host counts survive probe output',async()=>{
+  const result=await inspectEnvironment(input,opts,{sessionId,sshStream(_t,_s,p){
+    return reply({engine:p.engine,python:'3.11.2',datasets:{
+      textvqa:{data:'verified',expectedSamples:99,parts:{SECRET:'present',train_images:'verified','textvqa_val.jsonl':'SECRET'}},
+      livecodebench:{parts:{'test2.jsonl':'mismatch','test3.jsonl':'present'}}
+    }})
+  }})
+  assert.doesNotMatch(JSON.stringify(result),/SECRET/)
+  const byId=id=>result.engines[0].datasets.find(item=>item.id===id)
+  assert.equal(byId('textvqa').data,'unknown')
+  assert.equal(byId('textvqa').expectedSamples,undefined)
+  assert.equal(byId('livecodebench').data,'mismatch')
+  assert.equal(byId('livecodebench').parts.find(p=>p.name==='test3.jsonl').state,'present')
 })

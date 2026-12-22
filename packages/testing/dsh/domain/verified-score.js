@@ -10,6 +10,11 @@ export function verifiedScore(dataset, metrics, ev) {
   const split = verifiedSplits.get(dataset)
   if (!split || ev?.expected !== split.count || ev.valid !== split.count || !Number.isInteger(ev.correct)
     || ev.correct < 0 || ev.correct > split.count || ev[split.key] !== split.digest) return null
+  if(ev.incorrectIds!==undefined){
+    const ids=ev.incorrectIds,start=dataset==='aime2026'?1:0
+    if(!Array.isArray(ids)||ids.length!==split.count-ev.correct||
+      ids.some((id,i)=>!Number.isInteger(id)||id<start||id>=start+split.count||(i>0&&id<=ids[i-1])))return null
+  }
   const accuracy = (metrics ?? []).filter(m => m.metric === 'accuracy')
   if (accuracy.length !== 1) return null
   const [m] = accuracy

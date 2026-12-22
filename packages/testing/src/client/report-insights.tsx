@@ -1,5 +1,5 @@
 import {useState} from 'react'
-import {acceptanceRates,cacheComparison,comparisonAxis,concurrencyCurve,firstPlateau,fixedNames,groupNames,scaling,type CurvePoint,type ReportRow,type Scenario} from './report-model'
+import {reportModelLabel,acceptanceRates,cacheComparison,comparisonAxis,concurrencyCurve,plateauEvidence,fixedNames,groupNames,scaling,type CurvePoint,type ReportRow,type Scenario} from './report-model'
 
 const n=(v:number|null|undefined)=>v==null?'未采集':v.toLocaleString('zh-CN',{maximumSignificantDigits:6})
 const pct=(v:number|null)=>v==null?'不可算':`${n(v)}%`
@@ -21,7 +21,8 @@ function Curve({points,anchor}:{points:CurvePoint[];anchor:ReportRow}){
   const max=Math.max(...present,limit??0),last=points.at(-1)!.concurrency,first=points[0].concurrency
   const x=(i:number)=>first===last?250:24+452*(points[i].concurrency-first)/(last-first)
   const y=(v:number)=>114-92*v/(max||1)
-  const knee=firstPlateau(points)
+  const knee=plateauEvidence(points)
+  const rising=knee?.时延.filter(p=>p.后档>p.前档).map(p=>p.指标)??[]
   return <>
     <label>并发曲线指标<select value={metric} onChange={e=>choose(e.target.value)}>{[...options].map(([k,u])=><option key={k} value={k}>{k}（{u}）</option>)}</select></label>
     <figure className="rc-plot"><figcaption>{metric} · {unit}　纵轴 0 至 {n(max)}{limit!=null&&<span className="rc-failed">　虚线：SLA ≤ {n(limit)} {unit}</span>}</figcaption>
@@ -39,7 +40,11 @@ function Curve({points,anchor}:{points:CurvePoint[];anchor:ReportRow}){
     </figure>
     <div className="rc-scroll"><table><thead><tr><th>并发上限</th>{points.map(p=><th key={p.concurrency}>{p.concurrency}</th>)}</tr></thead>
       <tbody><tr><th>{metric} ({unit})</th>{points.map((p,i)=><td key={p.concurrency} className={p.selected?'rc-active':''}>{n(values[i])}</td>)}</tr></tbody></table></div>
-    <p>吞吐拐点提示：{knee?`并发 ${knee[0]} → ${knee[1]} 首次出现输出吞吐持平或下降，建议复测该区间。`:points.length<2?'档位不足。':'已测相邻档内未发现输出吞吐持平或下降。'}不据此认定容量上限。</p>
+    {knee?<section className="prefix-insight" aria-label="吞吐与时延联查">
+      <strong>并发 {knee.并发.join(' → ')} · 首次出现输出吞吐持平或下降</strong>
+      {[knee.吞吐,...knee.时延].map(p=><div key={p.指标}>{p.指标} · {n(p.前档)} → {n(p.后档)} {p.单位}</div>)}
+      <p>{rising.length?`${rising.join('、')} 同时上升。建议复测这两档，并采集同一时段的排队时长和设备利用率。`:knee.时延.length?'所列时延未升高。建议重复测量两档，检查吞吐波动。':'缺少同口径时延，请补采两档时延。'}仅凭这两档无法确定硬件瓶颈或容量上限。</p>
+    </section>:<p>{points.length<2?'档位不足。':'已测相邻档内未发现可确认的输出吞吐持平或下降。'}</p>}
   </>
 }
 
@@ -65,19 +70,19 @@ function Samples({row,peer}:{row:ReportRow;peer?:ReportRow}){
 export function Insights({rows,anchor,scenario,onScenario,peer,onPeer}:{rows:ReportRow[];anchor:ReportRow;scenario:Scenario;onScenario:(s:Scenario)=>void;peer?:ReportRow;onPeer:(id:string)=>void}){
   const points=concurrencyCurve(rows,anchor,scenario)
   const matches=rows.filter(r=>comparisonAxis(anchor,r))
-  const label=(r:ReportRow)=>`${r.model} · ${r.evaluator} · ${r.load} · ${new Date(r.time).toLocaleString('zh-CN')}`
+  const label=(r:ReportRow)=>`${reportModelLabel(r)} · ${r.evaluator} · ${r.load} · ${new Date(r.time).toLocaleString('zh-CN')}`
   return <>
     <Rates row={anchor}/>
     <details><summary>测试环境及版本快照</summary><dl>
-      {['模型配置','工具与模式','评测端','清单版本','样本版本','模板修订','最大上下文','配置摘要','物理卡数'].map(k=><div key={k}><dt>{k}</dt><dd>{k==='评测端'?anchor.evaluator:String(anchor.criteria[k]??'未记录')}</dd></div>)}
+      {['模型配置','模型标识','模型版本','量化方式','工具与模式','评测端','清单版本','样本版本','模板修订','最大上下文','配置摘要','物理卡数'].map(k=><div key={k}><dt>{k}</dt><dd>{k==='评测端'?anchor.evaluator:String(anchor.criteria[k]??'未记录')}</dd></div>)}
     </dl><small>仅含运行时保存的字段。未记录的硬件、部署和工具版本不以当前环境补填。</small></details>
     {anchor.thresholds?.map(t=><p key={t}>精度门槛 ≥ {n(t)}% · 实测较门槛 {delta(anchor.metrics[0].value-t)} 个百分点</p>)}
     <label>多模型 / 配置横向对比<select value={peer?.id??''} onChange={e=>onPeer(e.target.value)}><option value="">{matches.length?'选择一轮对照':'暂无单变量可比记录'}</option>{matches.map(r=><option value={r.id} key={r.id}>{comparisonAxis(anchor,r)} · {label(r)}</option>)}</select></label>
-    <small>仅列筛选内模型配置、评测端、配置摘要或物理卡数单独变化的记录。评测端不同不代表模型部署不同。</small>
+    <small>模型标识、版本和量化方式取自提交时的管理员登记。配置同时变化时，不能将差异单独归因于量化。</small>
     {peer&&<><p>对照：{label(peer)} · {comparisonAxis(anchor,peer)}不同。{comparisonAxis(anchor,peer)==='配置摘要'&&String(peer.criteria.配置摘要)}</p>
-      <div className="rc-scroll"><table><thead><tr><th>指标</th><th>选中</th><th>对照</th><th>对照 − 选中</th></tr></thead><tbody>
+      <div className="rc-scroll"><table><thead><tr><th>指标</th><th>选中</th><th>对照</th><th>选中 − 对照</th></tr></thead><tbody>
         {anchor.metrics.map(m=>{const v=peer.metrics.find(o=>o.label===m.label&&o.unit===m.unit)?.value
-          return <tr key={m.label}><th>{m.label} ({m.unit})</th><td>{n(m.value)}</td><td>{n(v)}</td><td>{v==null?'不可比':`${delta(v-m.value)} ${m.unit==='%'?'个百分点':m.unit}`}</td></tr>})}
+          return <tr key={m.label}><th>{m.label} ({m.unit})</th><td>{n(m.value)}</td><td>{n(v)}</td><td>{v==null?'不可比':`${delta(m.value-v)} ${m.unit==='%'?'个百分点':m.unit}`}</td></tr>})}
       </tbody></table></div></>}
     {points.length>0&&<><strong>并发与性能 · 实测档位</strong>
       <small>{anchor.limits?'仅选中轮次，平均 TTFT / TPOT 曲线显示各自门槛。':'仅并发不同的记录，同档优先选中轮，否则取该档最近一轮。'}连线只示趋势，未测档不作估算。</small>

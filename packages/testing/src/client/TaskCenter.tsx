@@ -7,7 +7,7 @@ import './task-center.css'
 const states:Record<string,string>={running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
 const types:Record<string,string>={accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
 const phases:Record<string,string>={submitted:'已提交',preflight:'环境预检',evaluating:'正在评测',collecting:'结果核验'}
-const datasets:Record<string,string>={fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
+const datasets:Record<string,string>={fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
 const cards=[['','全部任务',ListChecks],['running','执行中',Activity],['completed','已完成',CircleCheck],['attention','需关注',TriangleAlert]] as const
 interface Summary {
   runId:string; status:string; testType:string; modelConfig?:string; dataset?:string; engine?:string
@@ -89,6 +89,20 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
     {current&&<TaskDrawer row={current} model={model(current)} run={local.get(selected)} session={session} at={at} close={()=>setSelected('')} open={open}/>}
   </>
 }
+export function StabilityProgress({run}:{run:Run}){
+  const {progress,stability,status,phase}=run
+  const remaining=progress&&stability?Math.ceil(stability.durationSeconds-progress.elapsedMs/1000):undefined
+  return <div role="status">
+    {progress&&stability&&<>
+      <progress max={stability.durationSeconds*1000} value={progress.elapsedMs} aria-label="长稳已运行时长"/>
+      <p>最近上报 · 已尝试 {progress.completed} 次，失败 {progress.failed} 次 · 已运行 {Math.floor(progress.elapsedMs/1000)} 秒</p>
+    </>}
+    {status==='stopping'?<p>正在等待当前在途请求结束，再核验已完成样本。</p>
+      :phase==='collecting'?<p>已停止发起请求，正在核验结果。</p>
+      :remaining===undefined?<p>等待首次进度上报，剩余时间未知。</p>
+      :remaining>0?<p>上报时距计划停止发起新请求约 {remaining} 秒</p>:<p>已到计划时长，等待最终结果。</p>}
+  </div>
+}
 function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:string;run?:Run;session?:Props;at?:string;close:()=>void;open:Props['open']}){
   const dialog=useRef<HTMLDialogElement>(null)
   const [missing,setMissing]=useState(false)
@@ -100,7 +114,10 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
     <header className="tc-head"><h2>任务详情</h2><button aria-label="关闭详情" onClick={close}><X size={19}/></button></header>
     <div className="tc-body"><h3>{model}</h3><Badge status={row.status}/>
     {active&&row.phase&&<p>{phases[row.phase]}</p>}
-    {run?.progress&&<p>已完成 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
+    {run&&active&&(run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
+    {run&&!active&&run.progress&&<p>已尝试 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
+    {run?.evidence?.valid!=null&&<p>有效样本 {run.evidence.valid} 题{run.evidence.expected!=null&&` · 预期 ${run.evidence.expected} 题`}</p>}
+    {run?.performanceEvidence?.successful!=null&&<p>成功请求 {run.performanceEvidence.successful} 次{run.performanceEvidence.failed!=null&&` · 失败 ${run.performanceEvidence.failed} 次`}</p>}
     <dl><dt>测试类型</dt><dd>{types[row.testType]}</dd><dt>测试内容</dt><dd>{dataset(row,run)||'—'}</dd>
       <dt>评测引擎</dt><dd>{row.engine??'—'}</dd>
       {run&&session?<><dt>评测端</dt><dd>{run.location==='local'?'DSH Host 本地':session.machineLabel(run.target??'',run.port)}</dd></>:<><dt>所属会话</dt><dd>{row.currentSession?'本会话':'其他会话'}</dd><dt>清单</dt><dd>{row.currentCatalog?'当前清单':'历史或未绑定清单'}</dd></>}
@@ -109,6 +126,7 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
       <dt>运行 ID</dt><dd><code>{row.runId}</code></dd>
     </dl>
     {run?.error&&<p className="eval-error">{run.error}</p>}
+    {!!run?.logs?.length&&<details><summary>最近执行日志</summary><ol>{run.logs.slice(-5).map((line,i)=><li key={i}>{line}</li>)}</ol></details>}
     {missing&&<p role="alert">该任务不在本会话最近记录中，请按运行 ID 查询。</p>}
     </div>
     {run||row.currentSession?<footer className="tc-actions">

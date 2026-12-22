@@ -2,6 +2,7 @@ import {useMemo,useRef,useState} from 'react'
 import {ChartNoAxesCombined,Download,MessageSquareText} from 'lucide-react'
 import {acceptanceText,comparisonAxis,insightDraft,differences,reportRows,sameConditions,sanitizedReport,type ReportRow,type Scenario} from './report-model'
 import {Insights,Rates} from './report-insights'
+import {errorChanges,reportModelLabel} from './report-model'
 import './report-center.css'
 import {DeliveryPanel} from './DeliveryPanel'
 import type {StabilityResult} from './stability-plan'
@@ -9,10 +10,10 @@ import type {StabilityResult} from './stability-plan'
 type Props={runs:readonly unknown[];sessionId:string;appendDraft:(sessionId:string,text:string)=>Promise<void>;onOpenRun?:(id:string)=>void}
 const number=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:4})
 const date=(n:number)=>Number.isFinite(n)?new Date(n).toLocaleString('zh-CN',{hour12:false}):'未知时间'
-const valueAt=(row:ReportRow,label:string)=>row.metrics.find(m=>m.label===label)?.value
+const valueAt=(row:ReportRow,label:string,unit:string)=>row.metrics.find(m=>m.label===label&&m.unit===unit)?.value
 
 function Trend({rows,label,unit}:{rows:ReportRow[];label:string;unit:string}){
-  const points=rows.map(row=>valueAt(row,label)),valid=points.filter((v):v is number=>v!==undefined)
+  const points=rows.map(row=>valueAt(row,label,unit)),valid=points.filter((v):v is number=>v!==undefined)
   if(valid.length<2)return <p>至少需要两轮同条件的有效指标才能绘制趋势。未采集的值不按零处理。</p>
   const min=Math.min(...valid),max=Math.max(...valid),x=(i:number)=>16+468*i/(rows.length-1)
   const y=(v:number)=>max===min?58:99-(v-min)/(max-min)*82
@@ -31,18 +32,28 @@ function Trend({rows,label,unit}:{rows:ReportRow[];label:string;unit:string}){
   </figure>
 }
 
+function SampleChanges({base,anchor,label}:{base:ReportRow;anchor:ReportRow;label:string}){
+  const changes=errorChanges(base,anchor)
+  if(!changes)return null
+  return <details className="prefix-insight"><summary>选中轮相对{label} · 新增错题 {changes.新增错题.length} · 转为答对 {changes.转为答对.length} · 两轮均错 {changes.两轮均错.length}</summary>
+    {Object.entries(changes).map(([name,ids])=><p key={name}>{name} · {ids.join('、')||'无'}</p>)}
+    <small>按原题集编号对齐。编号变化只能定位受影响的题目，具体原因仍需核对评测端证据。</small>
+  </details>
+}
 function Compare({rows,visible,anchor,sessionId,appendDraft}:Pick<Props,'sessionId'|'appendDraft'>&{rows:ReportRow[];visible:ReportRow[];anchor:ReportRow}){
   const [label,setLabel]=useState(''),[feedback,setFeedback]=useState(''),[busy,setBusy]=useState(false)
   const [scenario,setScenario]=useState<Scenario>('none'),[other,setOther]=useState('')
   const peer=visible.find(r=>r.id===other&&comparisonAxis(anchor,r))
   const pending=useRef(false)
   const metric=anchor.metrics.find(m=>m.label===label)??anchor.metrics[0]
-  const first=metric&&valueAt(rows[0],metric.label)
+  const [baseId,setBaseId]=useState('')
+  const baseline=rows.find(r=>r.id===baseId)??rows[0]
+  const first=metric&&valueAt(baseline,metric.label,metric.unit)
   async function analyze(){
     if(pending.current)return
     pending.current=true;setBusy(true);setFeedback('')
     try{
-      await appendDraft(sessionId,insightDraft(visible,anchor,scenario,peer))
+      await appendDraft(sessionId,insightDraft(visible,anchor,scenario,peer,baseline))
       setFeedback('已插入当前对话草稿，未发送。请核对后自行发送。')
     }catch{setFeedback('未确认写入。请先检查当前对话草稿，未自动重试或发送。')}
     finally{pending.current=false;setBusy(false)}
@@ -51,21 +62,28 @@ function Compare({rows,visible,anchor,sessionId,appendDraft}:Pick<Props,'session
     <div className="rc-bar"><strong>同条件对比 · {rows.length} 轮</strong>
       <button type="button" className="secondary-button" disabled={busy} onClick={()=>void analyze()}><MessageSquareText size={15}/>{busy?'写入中…':'AI 分析 · 填入草稿'}</button>
     </div>
-    <p>{anchor.mode} · {anchor.dataset} · {anchor.model} · {anchor.load}</p>
-    <small>草稿含选中轮、同条件最近六轮、所选横比与并发曲线的脱敏证据，供分析瓶颈、验收差距和调优建议，不自动发送。</small>
+    <p>{anchor.mode} · {anchor.dataset} · {reportModelLabel(anchor)} · {anchor.load}</p>
+    <small>草稿包含选中轮、基准轮指标和所选横比的脱敏证据。容量允许时附同条件最近六轮与并发曲线。仅填入草稿，不自动发送。</small>
     {feedback&&<p role="status">{feedback}</p>}
     <Insights rows={visible} anchor={anchor} scenario={scenario} onScenario={v=>{setScenario(v);setFeedback('')}} peer={peer} onPeer={v=>{setOther(v);setFeedback('')}}/>
     <strong>同条件多轮趋势</strong>
+    {anchor.incorrectIds&&<details><summary>选中轮错题编号 · {anchor.incorrectIds.length} 题</summary><p>{anchor.incorrectIds.join('、')||'全部答对'}</p></details>}
+    <SampleChanges base={baseline} anchor={anchor} label="基准轮"/>
+    {peer&&<SampleChanges base={peer} anchor={anchor} label="对照模型"/>}
+    {rows.length>1&&<label>基准轮<select value={baseline.id} onChange={e=>{setBaseId(e.target.value);setFeedback('')}}>
+      {rows.map((r,i)=><option key={r.id} value={r.id}>R{i+1} · {date(r.time)}</option>)}
+    </select></label>}
+    <small>R 编号按当前筛选内的同条件轮次从早到晚排列。变更筛选后编号可能变化。</small>
     {metric&&<><label>对比指标<select value={metric.label} onChange={e=>{setLabel(e.target.value);setFeedback('')}}>
       {anchor.metrics.map(m=><option key={m.label} value={m.label}>{m.label}（{m.unit}）</option>)}</select></label>
       <Trend rows={rows} label={metric.label} unit={metric.unit}/></>}
-    <div className="rc-scroll"><table><thead><tr><th>轮次 / 开始时间</th><th>{metric?`${metric.label} (${metric.unit})`:'实测结论'}</th><th>较首轮</th><th>本次验收</th></tr></thead>
+    <div className="rc-scroll"><table><thead><tr><th>轮次 / 开始时间</th><th>{metric?`${metric.label} (${metric.unit})`:'实测结论'}</th><th>较基准轮</th><th>本次验收</th></tr></thead>
       <tbody>{rows.map((row,i)=>{
-        const v=metric&&valueAt(row,metric.label),delta=v===undefined||first===undefined?null:v-first
+        const v=metric&&valueAt(row,metric.label,metric.unit),delta=v===undefined||first===undefined?null:v-first
         return <tr key={row.id} className={anchor.id===row.id?'rc-active':''}>
-          <th scope="row">{i+1} · {date(row.time)}</th>
+          <th scope="row">R{i+1} · {date(row.time)}</th>
           <td>{!metric?row.summary:v===undefined?'未采集':number(v)}</td>
-          <td>{i===0?'基准':delta===null?'不可比':`${delta>0?'+':''}${number(delta)} ${metric.unit==='%'?'个百分点':metric.unit}`}</td>
+          <td>{row===baseline?'基准':delta===null?'不可比':`${delta>0?'+':''}${number(delta)} ${metric.unit==='%'?'个百分点':metric.unit}`}</td>
           <td>{acceptanceText(row.acceptance)}</td></tr>
       })}</tbody></table></div>
   </section>
@@ -120,7 +138,7 @@ export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
         {rows.map(row=>{
           const diff=anchor?differences(anchor,row):[]
           return <article className={`rc-item ${anchor===row?'rc-active':''}`} key={row.id}>
-            <div className="rc-bar"><strong>{row.mode} · {row.dataset} · {row.model}</strong><small>{date(row.time)}</small></div>
+            <div className="rc-bar"><strong>{row.mode} · {row.dataset} · {reportModelLabel(row)}</strong><small>{date(row.time)}</small></div>
             <div>{row.load} {row.summary}</div>
             <div className={row.acceptance.failed?'rc-failed':''}>{acceptanceText(row.acceptance)}</div>
             <Rates row={row}/>

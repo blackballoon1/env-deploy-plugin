@@ -1,6 +1,7 @@
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
 import { SaxesParser } from 'saxes'
+import {storeZip} from '../../shared/delivery-zip.js'
 
 export const maxWorkbookBytes = 10 * 1024 * 1024
 const maxExpanded = 40 * 1024 * 1024
@@ -26,18 +27,22 @@ function parseXml(xml, onOpen, onText, onClose) {
     if (/^(?:f|formula|.*formula.*|definedName|externalReference|hyperlink|oleObject)$/i.test(t.local)) fail('不接受含公式、超链接或外部引用的清单')
     const a = Object.fromEntries(Object.values(t.attributes).map(x=>[x.name,x.value]))
     if (a.TargetMode && a.TargetMode !== 'Internal') fail('不接受外部关系')
-    onOpen?.(t, a, depth)
+    onOpen?.(t, a, depth, p.position)
   })
   p.on('text', str => onText?.(str)); p.on('cdata', str => onText?.(str))
-  p.on('closetag', t => {onClose?.(t); depth--})
+  p.on('closetag', t => {onClose?.(t,p.position); depth--})
   p.write(xml).close()
 }
 
-function table(xml, shared, percentStyles, {idOffset=0,moduleFallback}={}) {
+function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}) {
   const rows = []; let cells, cell, capture = false, lastRow = 0
-  parseXml(xml,(t,a,depth)=>{
+  parseXml(xml,(t,a,depth,end)=>{
     if (depth === 1 && (t.local !== 'worksheet' || t.uri !== sheetNS)) fail('工作表格式不正确')
     if (t.uri !== sheetNS) return
+    if(layout&&t.local==='dimension'){
+      if(!t.isSelfClosing)fail('无法更新工作表范围')
+      layout.dimension=[xml.lastIndexOf('<',end-1),end]
+    }
     if (t.local === 'row') {
       const rn = Number(a.r)
       if (cells || !Number.isSafeInteger(rn) || rn <= lastRow || rn > 5001) fail('行号非法或超过 5000 条用例')
@@ -47,11 +52,12 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback}={}) {
       const ref = /^([A-Z])([1-9]\d*)$/.exec(a.r || '')
       if (!cells || cell || !ref || Number(ref[2]) !== lastRow || ref[1] > 'P') fail('单元格超出清单范围')
       const index = ref[1].charCodeAt(0)-65
+      if(layout)layout.width=Math.max(layout.width,index+1)
       if (index in cells || !['n','s','inlineStr',undefined].includes(a.t)) fail('单元格重复或类型不支持')
       cell = {index, type:a.t, style:Number(a.s || 0), value:''}
     }
     if (cell && (t.local === 'v' || t.local === 't')) capture = true
-  },s=>{if (capture && cell) {cell.value += s; if (cell.value.length > 8192) fail('单元格超过 8192 字符')}}, t=>{
+  },s=>{if (capture && cell) {cell.value += s; if (cell.value.length > 8192) fail('单元格超过 8192 字符')}}, (t,end)=>{
     if (t.uri !== sheetNS) return
     if (t.local === 'v' || t.local === 't') capture = false
     if (t.local === 'c' && cell) {
@@ -64,7 +70,13 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback}={}) {
       }
       cells[cell.index] = value; cell = undefined
     }
-    if (t.local === 'row') {if (cells.some(Boolean)) rows.push(cells); cells = undefined}
+    if (t.local === 'row') {
+      if(cells.some(Boolean)){
+        rows.push(cells)
+        if(layout)layout.rows.push({number:lastRow,offset:xml.lastIndexOf('</',end-1)})
+      }
+      cells = undefined
+    }
   })
   if (rows.length < 2) fail('缺少表头或用例')
   const labels = Array.from(rows.shift(), s=>(s || '').trim())
@@ -95,7 +107,7 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback}={}) {
   })
 }
 
-export async function parseCaseWorkbook(bytes) {
+async function readWorkbook(bytes,layout) {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > maxWorkbookBytes) fail('需要不超过 10 MiB 的 XLSX 文件')
   let zip
   try {
@@ -161,7 +173,45 @@ export async function parseCaseWorkbook(bytes) {
     const selected=sheetRel?.replace(/^xl\//,'')
     if (!workbookOK || !rootRelOK || !sheetId || !selected || !worksheetParts.includes('xl/'+selected)) fail('工作簿与清单工作表的关系不正确')
     const percentStyles = new Set(styles.flatMap((id,i)=>[9,10].includes(id) || /%/.test((formats.get(id)||'').replace(/"[^"]*"|\\./g,'')) ? [i] : []))
-    return {name:sheet,cases:table(parts.get('xl/'+selected),shared,percentStyles)}
+    const path='xl/'+selected
+    if(layout)Object.assign(layout,{parts,path})
+    return {name:sheet,cases:table(parts.get(path),shared,percentStyles,{layout})}
   } catch (error) { if (String(error.message).startsWith('用例 Excel：')) throw error; fail('不是有效的无宏 XLSX 清单') }
   finally {zip?.close()}
+}
+
+export const parseCaseWorkbook=bytes=>readWorkbook(bytes)
+
+// Append only fixed labels. Existing cells (including customer results), styles,
+// shared strings and blank rows are kept in the original worksheet.
+export async function resultWorkbook(bytes,catalog,coverage){
+  const layout={width:0,rows:[]}
+  const original=await readWorkbook(bytes,layout)
+  const {parts,path,width,rows}=layout,xml=parts.get(path)
+  const states=new Map(Object.entries({pending:'待执行',running:'执行中',completed:'已完成',error:'执行异常',unverified:'待核验',blocked:'阻塞',excluded:'不适用'}))
+  const verdicts=new Map([['passed','通过'],['failed','未通过'],['measured','仅测量'],[null,'无结论']])
+  const results=new Map(coverage.rows.map(r=>[r.id,r]))
+  if(coverage.catalogVersion!==catalog.version||results.size!==catalog.cases.length||results.size!==coverage.rows.length||original.cases.length!==results.size)fail('当前清单和结果不一致')
+  const edits=[]
+  // Dimension is optional. Omit the old range so readers discover the new columns.
+  if(layout.dimension)edits.push([...layout.dimension,''])
+  for(const [index,{number,offset}] of rows.entries()){
+    let values=['POC 执行状态','POC 验收结论']
+    if(index){
+      const id=original.cases[index-1].id,row=results.get(id)
+      if(catalog.cases[index-1].id!==id||!row||!states.has(row.state)||!verdicts.has(row.verdict))fail('用例编号或结果不一致')
+      values=[states.get(row.state),verdicts.get(row.verdict)]
+    }
+    const cells=values.map((value,i)=>`<c xmlns="${sheetNS}" r="${String.fromCharCode(65+width+i)}${number}" t="inlineStr"><is><t>${value}</t></is></c>`).join('')
+    edits.push([offset,offset,cells])
+  }
+  const chunks=[]
+  let cursor=0
+  for(const [start,end,replacement] of edits){
+    if(start<cursor)fail('无法确定回填位置')
+    chunks.push(xml.slice(cursor,start),replacement)
+    cursor=end
+  }
+  parts.set(path,chunks.join('')+xml.slice(cursor))
+  return storeZip(Object.fromEntries(parts))
 }

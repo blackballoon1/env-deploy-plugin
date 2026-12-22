@@ -27,6 +27,11 @@ test('EvalScope: shared HTTP and skill plan, bounded execution, no fallback or c
   for(const invalid of [{engine:'acsbench'},{engine:undefined},{dataset:'gsm8k'},{testType:'accuracy'},{concurrency:5},{numPrompts:257},{url:'http://example.com'},{performanceMode:'fixed_prefix'}]){
     await assert.rejects(call({...input,...invalid,action:'plan'}))
   }
+  const real={...input,dataset:'evalscope_aime2024'}
+  await assert.rejects(call({...real,action:'plan',numPrompts:31}),/30/)
+  const preview=await call({...real,action:'plan'})
+  assert.match(preview.note,/AIME 2024 前 4/)
+  await assert.rejects(call({...input,action:'start',confirmed:true,planId:preview.planId}),/预览/)
   const plan=await (await http({...input,action:'plan'})).json()
   assert.equal(plan.executes,false);assert.deepEqual(plan.cases,[])
   const start={...input,action:'start',confirmed:true,planId:plan.planId}

@@ -5,7 +5,7 @@ import { evaluationLoad, performanceResult } from '../../dsh/domain/performance-
 
 // All text sent to a draft or exported comes from this vocabulary, not logs,
 // source paths, errors, original case wording, model names or machine labels.
-const datasets = new Map(Object.entries({gsm8k:'GSM8K',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',livecodebench:'LiveCodeBench',gpqa:'GPQA',math500:'MATH-500',textvqa:'TextVQA',evalscope_prompt:'重复提示词'}))
+const datasets = new Map(Object.entries({gsm8k:'GSM8K',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',livecodebench:'LiveCodeBench',gpqa:'GPQA',math500:'MATH-500',textvqa:'TextVQA',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面'}))
 const naturalNames = new Map(Object.entries({output_throughput:'输出吞吐',request_throughput:'请求吞吐',ttft_p50:'首 token 延迟 P50',ttft_p95:'首 token 延迟 P95',e2e_p50:'端到端延迟 P50',e2e_p95:'端到端延迟 P95'}))
 export const groupNames = {none:'无共享',single:'单前缀',multi:'多前缀'}
 export const fixedNames = {outputTokensPerSecond:'输出吞吐',ttftMeanMs:'平均 TTFT',ttftP95Ms:'TTFT P95',tpotMeanMs:'平均 TPOT',tpotP95Ms:'TPOT P95',requestsPerSecond:'请求吞吐',logicalTokensPerSecond:'逻辑吞吐',outputTokensPerSecondPerCard:'单卡输出吞吐',cacheHitRate:'缓存命中率'}
@@ -18,6 +18,7 @@ type Acceptance = {passed:number;failed:number;measured:number;unverified:number
 export interface ReportRow {
   id:string;model:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
   criteria:Record<string,unknown>;verified:boolean;metrics:Metric[];acceptance:Acceptance
+  incorrectIds?:number[]
   samples?:Sample[];cards?:number;limits?:Partial<Record<FixedMetric,number>>;thresholds?:number[];evaluator:string
 }
 // Runtime records include evidence fields beyond the compact TestingPanel UI type.
@@ -105,13 +106,17 @@ function normalize(r:Raw):ReportRow {
       if(p||(r.engine!==undefined&&r.engine!=='aisbench'))return base
       score=verifiedScore(r.dataset,r.metrics,r.evidence)
       if(score==null)return base
+      base.incorrectIds=r.evidence.incorrectIds
+      for(const [field,label] of [['modelId','模型标识'],['modelVersion','模型版本'],['quantization','量化方式']]){
+        if(typeof r[field]==='string'&&r[field])criteria[label]=r[field]
+      }
       metrics.push({label:'准确率',value:score,unit:'%'})
       load=`全量 ${r.evidence.valid} 题`;summary=`答对 ${r.evidence.correct} / ${r.evidence.valid}`
       Object.assign(criteria,{样本版本:r.dataset==='gsm8k'?r.evidence.splitBlob:r.evidence.splitSha256,模板修订:r.evidence.configRevision,模板:r.evidence.datasetConfig})
     }else{
       if(!p||Object.keys(p).some(k=>!['concurrency','numPrompts'].includes(k)))return base
       if(prompt){
-        if(r.dataset!=='evalscope_prompt'||![p.concurrency,p.numPrompts].every(v=>positive(v)&&Number.isSafeInteger(v))||p.concurrency>64||p.numPrompts>256||p.concurrency>p.numPrompts)return base
+        if(!['evalscope_prompt','evalscope_aime2024'].includes(r.dataset)||![p.concurrency,p.numPrompts].every(v=>positive(v)&&Number.isSafeInteger(v))||p.concurrency>64||p.numPrompts>256||p.concurrency>p.numPrompts)return base
       }else{
         if(r.engine!==undefined&&r.engine!=='aisbench')return base
         evaluationLoad({testType:'performance',dataset:r.dataset,...p})
@@ -157,6 +162,16 @@ export function differences(a:ReportRow,b:ReportRow){
 export function sameConditions(rows:ReportRow[],anchor:ReportRow){
   return rows.filter(r=>!differences(anchor,r).length).sort((a,b)=>a.time-b.time)
 }
+export function reportModelLabel(r:ReportRow){
+  return [r.model,r.criteria.模型标识,r.criteria.模型版本,r.criteria.量化方式].filter(Boolean).join(' · ')
+}
+export function errorChanges(base:ReportRow,current:ReportRow){
+  if(base===current||!base.incorrectIds||!current.incorrectIds)return null
+  if(differences(base,current).length&&!['模型配置','模型版本','量化方式','配置与量化方式'].includes(comparisonAxis(base,current)??''))return null
+  const before=new Set(base.incorrectIds),after=new Set(current.incorrectIds)
+  return {新增错题:current.incorrectIds.filter(id=>!before.has(id)),转为答对:base.incorrectIds.filter(id=>!after.has(id)),
+    两轮均错:current.incorrectIds.filter(id=>before.has(id))}
+}
 export function acceptanceRates(a:Acceptance){
   const judged=a.passed+a.failed, covered=judged+a.measured,total=covered+a.unverified
   return {judged,covered,total,passed:judged?a.passed*100/judged:null,coverage:total?covered*100/total:null}
@@ -165,6 +180,11 @@ export function acceptanceRates(a:Acceptance){
 // evaluator address as a proxy for a deployment or physical card count.
 export function comparisonAxis(anchor:ReportRow,row:ReportRow){
   const delta=differences(anchor,row)
+  const a=anchor.criteria,b=row.criteria
+  if(delta.includes('量化方式')&&delta.every(k=>k==='模型配置'||k==='量化方式')&&
+    a.模型标识&&a.模型版本&&a.量化方式&&b.量化方式)return delta.length===1?'量化方式':'配置与量化方式'
+  if(delta.length===1&&delta[0]==='模型版本'&&a.模型标识&&a.模型版本&&b.模型版本&&a.量化方式)return '模型版本'
+  if(delta.includes('模型配置')&&delta.every(k=>['模型配置','模型标识','模型版本','量化方式'].includes(k)))return '模型配置'
   if(delta.length!==1)return null
   if(delta[0]==='物理卡数')return anchor.cards&&row.cards?delta[0]:null
   return ['模型配置','评测端','配置摘要'].includes(delta[0])?delta[0]:null
@@ -208,10 +228,24 @@ export function concurrencyCurve(rows:ReportRow[],anchor:ReportRow,scenario:Scen
   }
   return [...points.values()].sort((a,b)=>a.concurrency-b.concurrency)
 }
+export function plateauEvidence(points:CurvePoint[]){
+  for(let i=1;i<points.length;i++){
+    const left=points[i-1],right=points[i]
+    if(left.concurrency>=right.concurrency)continue
+    const pairs=left.metrics.flatMap(m=>{
+      const next=right.metrics.find(v=>v.label===m.label&&v.unit===m.unit)
+      return next&&Number.isFinite(m.value)&&Number.isFinite(next.value)
+        ?[{指标:m.label,单位:m.unit,前档:m.value,后档:next.value}]:[]
+    })
+    const output=pairs.find(p=>p.指标==='输出吞吐')
+    if(!output||output.后档>output.前档)continue
+    const latency=pairs.filter(p=>['平均 TTFT','平均 TPOT','首 token 延迟 P95','端到端延迟 P95'].includes(p.指标))
+    return {并发:[left.concurrency,right.concurrency],吞吐:output,时延:latency}
+  }
+  return null
+}
 export function firstPlateau(points:CurvePoint[]){
-  const outputs=points.map(p=>p.metrics.find(m=>m.label==='输出吞吐')?.value)
-  const i=outputs.findIndex((v,i)=>v!==undefined&&outputs[i-1]!==undefined&&v<=outputs[i-1]!)
-  return i<1?null:[points[i-1].concurrency,points[i].concurrency]
+  return plateauEvidence(points)?.并发??null
 }
 export function acceptanceText({passed,failed,measured,unverified}:Acceptance){
   return [passed&&`通过 ${passed}`,failed&&`未通过 ${failed}`,measured&&`仅测量 ${measured}`,unverified&&`待核验 ${unverified}`].filter(Boolean).join(' · ')||'独立测量，未关联用例'
@@ -224,26 +258,40 @@ export function sanitizedReport(rows:ReportRow[]){
     return {序号:i+1,可比组:r.verified?index+1:null,场景:r.mode,数据集:r.dataset,状态:r.state,条件:r.load,摘要:r.summary,本次验收:acceptanceText(r.acceptance),已核对指标:r.metrics,实测档位:r.verified?r.samples:undefined,精度门槛:r.thresholds}
   })
 }
-export function insightDraft(rows:ReportRow[],anchor:ReportRow,scenario:Scenario,peer?:ReportRow){
+export function insightDraft(rows:ReportRow[],anchor:ReportRow,scenario:Scenario,peer?:ReportRow,baseline?:ReportRow){
   if(!anchor.verified||!rows.includes(anchor)||peer&&(!rows.includes(peer)||!comparisonAxis(anchor,peer)))throw Error('不支持的对比条件')
   const curve=concurrencyCurve(rows,anchor,scenario)
+  const plateau=plateauEvidence(curve)
   // The bridge accepts 8192 characters. Keep whole observations, never cut JSON.
   const describe=(r:ReportRow)=>({条件:r.load,摘要:r.summary,验收:acceptanceText(r.acceptance),精度门槛:r.thresholds,
     指标:r.samples?undefined:r.metrics,档位:r.samples?.map(s=>[s.concurrency,groupNames[s.scenario],s.values.outputTokensPerSecond,s.values.ttftMeanMs,s.values.tpotMeanMs,s.values.cacheHitRate,s.values.outputTokensPerSecondPerCard,s.exceeded.map(k=>fixedNames[k])])})
-  const history=sameConditions(rows,anchor).slice(-6)
+  const group=sameConditions(rows,anchor)
+  if(baseline&&!group.includes(baseline))throw Error('基准轮不在同条件组内')
+  const reference=baseline??group[0]
+  function errorCounts(base:ReportRow){
+    const errors=errorChanges(base,anchor)
+    return errors?Object.fromEntries(Object.entries(errors).map(([k,v])=>[k,v.length])):undefined
+  }
+  const code=(r:ReportRow)=>'R'+(group.indexOf(r)+1)
+  const history=group.slice(-6)
   const trend=anchor.metrics.map(m=>`${m.label} (${m.unit})`)
   const columns=[...new Set(curve.flatMap(p=>p.metrics.map(m=>`${m.label} (${m.unit})`)))]
   const levels=curve.map(p=>[p.concurrency,...columns.map(k=>p.metrics.find(m=>`${m.label} (${m.unit})`===k)?.value??null)])
-  const data={模式:anchor.mode,数据集:anchor.dataset,选中轮:describe(anchor),
+  const data={模式:anchor.mode,数据集:anchor.dataset,选中编号:code(anchor),选中轮:describe(anchor),
+    选中轮相对基准错题数:errorCounts(reference),
+    基准编号:code(reference),基准指标:reference.metrics.map(m=>[m.label,m.unit,m.value]),
     档位列:anchor.samples?'并发,场景,输出token/s,平均TTFT(ms),平均TPOT(ms/token),缓存命中率%,单卡token/s,超限项':undefined,
-    横比:peer?{唯一变化:comparisonAxis(anchor,peer),对照轮:describe(peer)}:undefined,
-    曲线:curve.length?{场景:anchor.samples?groupNames[scenario]:anchor.mode,首次吞吐不增区间:firstPlateau(curve),
+    横比:peer?{对比维度:comparisonAxis(anchor,peer),对照轮:describe(peer),选中轮相对对照错题数:errorCounts(peer)}:undefined,
+    曲线:curve.length?{场景:anchor.samples?groupNames[scenario]:anchor.mode,首次吞吐不增区间:plateau?.并发??null,相邻档证据:plateau,
       列:anchor.limits?undefined:['并发',...columns],按并发档:anchor.limits?undefined:levels}:undefined,
-    同条件趋势列:trend,由早到晚:history.map(r=>anchor.metrics.map(m=>r.metrics.find(o=>o.label===m.label)?.value??null))}
+    同条件趋势列:trend,轮次编号:history.map(code),由早到晚:history.map(r=>anchor.metrics.map(m=>r.metrics.find(o=>o.label===m.label&&o.unit===m.unit)?.value??null))}
   const prompt='仅分析下列脱敏实测证据，不调用工具、不执行测试。给出验收结论、差距和可复验的调优建议。精度差距用百分点。按实测档分析吞吐、时延、SLA 和潜在瓶颈，前缀收益对比同档无共享；扩展效率仅在只改变卡数时按同档同场景吞吐倍数除以卡数倍数。分开讨论不同配置和场景；缺测不是零，不外推、不把相关性当因果，标明还需哪些证据。\n'
-  const draft=prompt+JSON.stringify(data)
+  const instruction=prompt+'每条结论和建议请引用轮次编号、横比对照轮或场景与并发档，并列出实测数值。按基准编号计算变化。横比用选中轮减对照轮，管理员标签不能证明量化导致精度变化。\n'
+  const draft=instruction+JSON.stringify(data)
   if(draft.length<=8192)return draft
-  return prompt+'仅保留选中轮及对照轮的主要实测指标，未附完整曲线与历史。\n'+JSON.stringify({...data,曲线:undefined,同条件趋势列:undefined,由早到晚:undefined})
+  const compact=instruction+'未附完整曲线与历史。\n'+JSON.stringify({...data,曲线:undefined,同条件趋势列:undefined,轮次编号:undefined,由早到晚:undefined})
+  if(compact.length>8192)throw Error('证据超过草稿容量')
+  return compact
 }
 export function analysisDraft(rows:ReportRow[],label:string){
   const anchor=rows.at(-1)

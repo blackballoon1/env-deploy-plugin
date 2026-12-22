@@ -3,9 +3,24 @@ import {readFile} from 'node:fs/promises'
 import {datasetConfigs,performanceDatasetConfigs,readEvaluationWorker} from './evaluation.js'
 import {engines,interpreterFor,workerFiles} from './domain/evaluation-engines.js'
 import {validateTarget,validateSshPort} from './domain/ssh-target.js'
+import {verifiedSplitCount} from './domain/verified-score.js'
 
 const checking = new Set()
 const templates = {...datasetConfigs,...performanceDatasetConfigs}
+const componentNames={
+  textvqa:['textvqa_val.jsonl','textvqa_val_annotations.json','train_images'],
+  livecodebench:['code_generation_lite.py','test.jsonl','test2.jsonl','test3.jsonl','test4.jsonl','test5.jsonl','test6.jsonl']
+}
+function components(id,item){
+  const names=componentNames[id]
+  if(!names)return {}
+  const parts=names.map(name=>{
+    const state=dataState(item?.parts?.[name])
+    return {name,state:state==='verified'&&name!=='code_generation_lite.py'?'unknown':state}
+  })
+  const gap=['missing','mismatch','unknown'].find(state=>parts.some(part=>part.state===state))
+  return {parts,data:gap??'present'}
+}
 const version = value=>typeof value==='string' && value.length<=40 && /^\d+(?:\.\d+){1,3}(?:(?:a|b|rc|\.post|\.dev)\d+)?(?:\+cpu)?$/u.test(value)?value:null
 const flag = value=>typeof value==='boolean'?value:null
 const dataState = value=>['verified','mismatch','present','missing'].includes(value)?value:'unknown'
@@ -33,6 +48,7 @@ function summarize(engine,result,opts,modelConfig) {
     row.datasets=Object.keys(templates).map(id=>{
       const item=result.datasets?.[id]
       return {id,accuracy:Object.hasOwn(datasetConfigs,id)&&opts.datasets?.includes(id)===true,performance:Object.hasOwn(performanceDatasetConfigs,id),template:flag(item?.template),data:dataState(item?.data),
+        ...components(id,item),...(verifiedSplitCount(id)&&{expectedSamples:verifiedSplitCount(id)}),
         ...((Object.hasOwn(performanceDatasetConfigs,id)||id==='aime2026')&&{revision:dataState(item?.revision)}),
         ...(id==='gsm8k'&&{train:dataState(item?.train),perfTemplate:flag(item?.perfTemplate),accuracyData:dataState(item?.accuracyData??item?.data)})}
     })
@@ -40,6 +56,9 @@ function summarize(engine,result,opts,modelConfig) {
     if(gaps.length) next.push(`核对 ${gaps.map(item=>item.id).join('、')} 的模板、数据根目录和锁定版本。GSM8K 性能另需训练集。`)
     if(row.datasets.some(item=>item.id==='livecodebench'&&!item.accuracy)) next.push('LiveCodeBench 未启用：需管理员锁定断网评分镜像，不能在宿主机执行生成代码。')
   } else if(engine==='evalscope') {
+    row.datasets=[{id:'aime2024',accuracy:false,performance:true,template:null,
+      data:dataState(result.aime2024),expectedSamples:verifiedSplitCount('aime2024')}]
+    if(result.aime2024!=='verified')next.push('仅真实题面模式需核对工作目录中的 aime2024.jsonl，重复提示词模式不依赖该文件。')
     const [major,minor]=row.python.split('.').map(Number)
     if(major<3||major===3&&minor<11||row.version!==engines.evalscope.requiredVersion||missing.length) next.push(`核对 DSH_EVALSCOPE_PYTHON：需要 Python ≥3.11 与 evalscope[perf] ${engines.evalscope.requiredVersion}。${missing.length?`未确认 ${missing.join('、')}，请按该版本的性能依赖清单复核。`:''}`)
   } else {

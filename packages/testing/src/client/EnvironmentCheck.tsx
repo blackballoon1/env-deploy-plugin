@@ -6,13 +6,13 @@ type Props={sessionId:string;location:'local'|'ssh';target?:string;modelConfig?:
 const dataLabels={verified:'摘要匹配',mismatch:'摘要或大小不符',present:'仅结构检查',missing:'缺失、链接或不可读',unknown:'未核验'}
 const modeLabels={accuracy:'精度',dataset:'自然长度性能',prompt:'提示词性能',fixed_prefix:'定长前缀',ramp:'SLA 摸高'}
 type State=keyof typeof dataLabels
-type Dataset={id:string;accuracy:boolean;performance:boolean;template:boolean|null;data:State;revision?:State;train?:State;accuracyData?:State}
+type Dataset={id:string;accuracy:boolean;performance:boolean;template:boolean|null;data:State;revision?:State;train?:State;accuracyData?:State;expectedSamples?:number;parts?:{name:string;state:State}[]}
 type Row={engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
 export type EnvironmentSnapshot={checkedAt:string;engines:Row[];note:string}
 export function inspectionWarnings(snapshot:EnvironmentSnapshot){
   return snapshot.engines.filter(row=>row.next.length||row.unverified||
     [row.cwd,row.model,row.cli,row.tokenizer].includes(false)||
-    row.datasets?.some(item=>item.template===false||
+    row.datasets?.some(item=>item.template===false||item.parts?.some(part=>part.state==='unknown')||
       [item.data,item.accuracyData,item.train,item.revision].some(state=>state==='missing'||state==='mismatch'))
   ).length
 }
@@ -34,10 +34,14 @@ function Report({row}:{row:Row}) {
     {row.datasets&&<details><summary>查看 {row.datasets.length} 项数据集与模板</summary>
       <div className="environment-list">{row.datasets.map(item=><div key={item.id}>
         <strong>{item.id}</strong> · {[item.accuracy&&'精度',item.performance&&'性能'].filter(Boolean).join(' / ')||'未启用'}
-        <div>{item.id==='gsm8k'?<>精度模板 {flag(item.template)} · 测试集 {dataLabels[item.accuracyData??'unknown']}<br/>性能测试集 {dataLabels[item.data]} · 训练集 {dataLabels[item.train??'unknown']}</>:<>模板 {flag(item.template)} · 题集 {dataLabels[item.data]}</>}</div>
+        <div>{item.expectedSamples?`锁定测试集规模 ${item.expectedSamples} 题`:'题量未核验'}</div>
+        {item.parts&&<details><summary>分项检查 · 缺失或不符 {item.parts.filter(p=>p.state==='missing'||p.state==='mismatch').length} 项 · 未核验 {item.parts.filter(p=>p.state==='unknown').length} 项</summary>
+          <ul>{item.parts.map(({name,state})=><li key={name}><code>{name}</code> · {name==='train_images'?'抽查 · ':''}{dataLabels[state]}</li>)}</ul>
+        </details>}
+        <div>{row.engine==='evalscope'?`aime2024.jsonl · ${dataLabels[item.data]}`:item.id==='gsm8k'?<>精度模板 {flag(item.template)} · 测试集 {dataLabels[item.accuracyData??'unknown']}<br/>性能测试集 {dataLabels[item.data]} · 训练集 {dataLabels[item.train??'unknown']}</>:<>模板 {flag(item.template)} · 题集 {dataLabels[item.data]}</>}</div>
         {item.revision&&<div>{item.performance?'性能模板':'覆盖要求的模板'} {dataLabels[item.revision]}</div>}
       </div>)}</div>
-      <p>只比对有锁定摘要的文件。TextVQA 抽查图片目录，LiveCodeBench 检查脚本摘要与分片大小，两者均未逐条核验。无固定路径的题集需按实际配置另查。</p>
+      {row.engine==='aisbench'&&<p>只比对有锁定摘要的文件。TextVQA 抽查图片目录，LiveCodeBench 检查脚本摘要与分片大小，两者均未逐条核验。无固定路径的题集需按实际配置另查。</p>}
     </details>}
     {!!row.next.length&&<ul>{row.next.map(text=><li key={text}>{text}</li>)}</ul>}
   </div>

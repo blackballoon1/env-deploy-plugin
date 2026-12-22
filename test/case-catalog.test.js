@@ -5,6 +5,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
+import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
+import {SaxesParser} from 'saxes'
 import {legacyBuiltinWorkbookPath,templateWorkbookPath,builtinExecutionRow,createCaseCatalog,maxWorkbookBytes} from '../packages/testing/dsh/case-catalog.js'
 
 // Create stored (uncompressed) XML test variants of the genuine editable baseline.
@@ -27,6 +29,41 @@ async function variant(change, path=legacyBuiltinWorkbookPath) {
   return Buffer.concat([...pieces,cd,end])
 }
 const ws='xl/worksheets/sheet1.xml'
+async function worksheet(bytes){
+  const zip=await yauzl.fromBufferPromise(Buffer.from(bytes))
+  try{
+    for await(const e of zip.eachEntry())if(e.fileName===ws){
+      const data=[]
+      for await(const chunk of await zip.openReadStreamPromise(e))data.push(chunk)
+      const xml=Buffer.concat(data).toString()
+      new SaxesParser({xmlns:true}).write(xml).close()
+      return xml
+    }
+  }finally{zip.close()}
+}
+test('result copy binds active upload and model, preserves customer fields and rejects stale or supplied results',async t=>{
+  const [catalogs,dir]=await store(t)
+  const original=await variant(m=>m.set(ws,m.get(ws).replace('</sheetData>','<row r="12"/></sheetData>')),templateWorkbookPath)
+  const upload=await catalogs.preview('p',original,'customer.xlsx')
+  await catalogs.activate('p',upload.version)
+  const api=evaluationBindings({configs:()=>['demo'],list:async()=>[]},new Map(),{catalogs,
+    projects:{resolve:async()=>({key:'p'}),members:async()=>['one']},
+    records:{list:async()=>[{caseId:upload.cases[0].id,method:'manual',state:'completed',verdict:'failed',at:'2026-01-01',note:'PRIVATE'}]}})
+  const request=patch=>api.resource(new Request('http://localhost/evaluations',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},
+    body:JSON.stringify({action:'export_results',sessionId:'one',modelConfig:'demo',catalogVersion:upload.version,...patch})}))
+  for(const patch of [{modelConfig:'other'},{catalogVersion:'stale'},{rows:[]}])assert.equal((await request(patch)).status,400)
+  const response=await request({})
+  assert.equal(response.status,200)
+  const xml=await worksheet(await response.arrayBuffer())
+  assert.match(xml,/r="I2"[^>]*><is><t>未通过/)
+  assert.match(xml,/r="H3"[^>]*><is><t>待执行/)
+  assert.doesNotMatch(xml,/PRIVATE|r="H12"/)
+  const [owner]=await readdir(join(dir,'case-catalogs'))
+  const file=join(dir,'case-catalogs',owner,upload.version+'.xlsx')
+  assert.deepEqual(await readFile(file),original)
+  await writeFile(file,'damaged')
+  assert.equal((await request({})).status,400)
+})
 async function store(t) {const dir=await mkdtemp(join(tmpdir(),'catalog-'));t.after(()=>rm(dir,{recursive:true,force:true}));return [createCaseCatalog(dir),dir]}
 
 test('baseline, isolated preview, explicit activation, immutable original, restart and restore',async t=>{
@@ -55,6 +92,8 @@ test('confirmed performance rules create immutable project-scoped versions, neve
   assert.deepEqual(row(proposal).performanceRule,rule)
   await assert.rejects(catalog.activate('other',proposal.version))
   await catalog.activate(owner,proposal.version)
+  const copy=await catalog.exportResults(owner,{catalogVersion:proposal.version,rows:proposal.cases.map(({id})=>({id,state:'completed',verdict:'passed'})).reverse()})
+  assert.match(await worksheet(copy),/r="G4"[^>]*><is><t>通过/)
   assert.deepEqual(row(await createCaseCatalog(dir).active(owner)).performanceRule,rule)
   await assert.rejects(catalog.activate(owner,alternative.version),/旧清单/)
   assert.equal(row(await catalog.activate(owner,original.version)).performanceRule,undefined)

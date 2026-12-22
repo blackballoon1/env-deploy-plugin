@@ -1,6 +1,7 @@
-"""One isolated, fixed-prompt EvalScope 1.16.0 perf invocation (python -I -c)."""
+"""One isolated EvalScope 1.16.0 perf invocation (python -I -c)."""
 import base64
 import csv
+import hashlib
 import json
 import math
 import os
@@ -15,6 +16,8 @@ from uuid import UUID
 
 
 DATASET = 'evalscope_prompt'
+AIME = 'evalscope_aime2024'
+AIME_SHA256 = '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'
 PROMPT = 'Explain how a rainbow forms in three short sentences.'
 MAX_TOKENS = 128
 
@@ -30,14 +33,28 @@ def unique(pairs):
     return obj
 
 
+def questions(payload):
+    path = Path(payload['cwd']) / 'aime2024.jsonl'
+    require(path.resolve() == path and path.is_file() and 0 < path.stat().st_size <= 12963)
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == AIME_SHA256)
+    rows = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+    require(len(rows) == 30 and {r['index'] for r in rows} == set(range(30)))
+    prompts = [' '.join(r['origin_prompt'].splitlines()).strip() for r in rows]
+    require(len(set(prompts)) == 30 and all(prompts))
+    return prompts[:payload['performance']['numPrompts']]
+
+
 def configuration(payload):
-    require(set(payload) == {'runId', 'modelConfig', 'cwd', 'performance'})
+    require(set(payload) - {'dataset'} == {'runId', 'modelConfig', 'cwd', 'performance'})
+    dataset = payload.get('dataset', DATASET)
+    require(dataset in (DATASET, AIME))
     require(str(UUID(payload['runId'])) == payload['runId'])
     load = payload['performance']
     require(set(load) == {'concurrency', 'numPrompts'})
     parallel, number = load['concurrency'], load['numPrompts']
     require(type(parallel) is int and type(number) is int)
-    require(1 <= parallel <= 64 and parallel <= number <= 256)
+    require(1 <= parallel <= 64 and parallel <= number <= (30 if dataset == AIME else 256))
     cwd = Path(payload['cwd'])
     require(cwd.is_absolute() and cwd.is_dir())
     path = cwd / 'evalscope-models.json'
@@ -53,7 +70,8 @@ def configuration(payload):
     require(re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?/v1/chat/completions', url))
     parsed = urlsplit(url)
     require(parsed.hostname and parsed.port != 0)
-    return dict(model=config['model'], url=url, api='openai', prompt=PROMPT,
+    return dict(model=config['model'], url=url, api='openai',
+                **({'prompt': PROMPT} if dataset == DATASET else {'dataset': 'custom'}),
                 parallel=[parallel], number=[number], max_tokens=MAX_TOKENS,
                 stream=True, apply_chat_template=True, temperature=0.0,
                 warmup_num=0, no_test_connection=True, open_loop=False,
@@ -66,7 +84,9 @@ def positive(value):
     return value
 
 
-def collect(root, payload, results):
+def collect(root, payload, results, prompts=None):
+    dataset = payload.get('dataset', DATASET)
+    require(dataset in (DATASET, AIME))
     load = payload['performance']
     c, n = load['concurrency'], load['numPrompts']
     key = f'parallel_{c}_number_{n}'
@@ -85,6 +105,15 @@ def collect(root, payload, results):
     with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as conn:
         samples = conn.execute('SELECT success,is_stream,prompt_tokens,completion_tokens,'
                                'first_chunk_latency,latency FROM result LIMIT 257').fetchall()
+        if dataset == AIME:
+            require(prompts and len(prompts) == n)
+            observed = []
+            for request, in conn.execute('SELECT request FROM result LIMIT 31'):
+                body = json.loads(request, object_pairs_hook=unique)
+                message, = body['messages']
+                require(message['role'] == 'user')
+                observed.append(message['content'])
+            require(sorted(observed) == sorted(prompts))
     require(len(samples) == n)
     ttfts, latencies = [], []
     for ok, stream, inputs, outputs, ttft, latency in samples:
@@ -112,15 +141,17 @@ def collect(root, payload, results):
     uid = payload['runId'].replace('-', '')
     folder = Path('outputs') / uid / 'performances' / ('dsh_perf_' + uid)
     (root / folder).mkdir(parents=True)
-    stem = folder / DATASET
+    stem = folder / dataset
     evidence = dict(load, successful=success, failed=failed)
+    if dataset == AIME:
+        evidence.update(splitSha256=AIME_SHA256, matchedPrompts=n)
     with (root / stem.with_suffix('.json')).open('x', encoding='utf-8') as out:
         json.dump(dict(evidence, **rates), out, allow_nan=False)
     with (root / stem.with_suffix('.csv')).open('x', encoding='utf-8', newline='') as out:
         writer = csv.writer(out)
         writer.writerow(['metric', 'milliseconds'])
         writer.writerows(delays.items())
-    metrics = [dict(dataset=DATASET, metric=name, value=value,
+    metrics = [dict(dataset=dataset, metric=name, value=value,
                     unit={'request_throughput': 'req/s', 'output_throughput': 'token/s'}.get(name, 'ms'),
                     source=stem.with_suffix('.json' if name in rates else '.csv').as_posix())
                for name, value in {**rates, **delays}.items()]
@@ -148,6 +179,12 @@ def main():
         root = Path('/tmp') / ('dsh-evalscope-' + payload['runId'])
         os.umask(0o077)
         root.mkdir(mode=0o700)
+        prompts = None
+        if payload.get('dataset') == AIME:
+            prompts = questions(payload)
+            source = root / 'questions.txt'
+            source.write_text('\n'.join(prompts) + '\n', encoding='utf-8')
+            args['dataset_path'] = str(source)
         os.chdir(root)
         for key in list(os.environ):
             if key.lower().endswith(('_proxy', '_api_key', '_token')):
@@ -158,7 +195,7 @@ def main():
         emit(phase='evaluating')
         results = run_perf_benchmark(dict(args, outputs_dir=str(root)))
         emit(phase='collecting')
-        emit(result=collect(root, payload, results))
+        emit(result=collect(root, payload, results, prompts))
     except (Exception, SystemExit):
         emit(result={'failure': failure})
 

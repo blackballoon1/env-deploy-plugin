@@ -63,6 +63,26 @@ class EvalScopeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 worker['configuration'](dict(self.payload, performance=dict(concurrency=c, numPrompts=n)))
 
+    def test_aime_requires_exact_questions_and_no_prompt_fallback(self):
+        self.payload['dataset'] = 'evalscope_aime2024'
+        args = worker['configuration'](self.payload)
+        self.assertEqual(args['dataset'], 'custom')
+        self.assertNotIn('prompt', args)
+        (self.root / 'aime2024.jsonl').write_text('wrong')
+        with self.assertRaises(ValueError):
+            worker['questions'](self.payload)
+        with closing(sqlite3.connect(self.db)) as con:
+            con.execute('ALTER TABLE result ADD COLUMN request TEXT')
+            for i, text in enumerate(['B', 'A'], 1):
+                con.execute('UPDATE result SET request=? WHERE rowid=?',
+                            (json.dumps(dict(messages=[dict(role='user', content=text)])), i))
+            con.commit()
+        with self.assertRaises(ValueError):
+            worker['collect'](self.root, self.payload, self.result, ['A', 'A'])
+        result = worker['collect'](self.root, self.payload, self.result, ['A', 'B'])
+        self.assertEqual(result['performanceEvidence']['matchedPrompts'], 2)
+        self.assertEqual(result['metrics'][0]['dataset'], self.payload['dataset'])
+
     def test_evidence(self):
         result = self.collect()
         self.assertEqual(result['performanceEvidence']['successful'], 2)
