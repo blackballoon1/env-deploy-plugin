@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import {BookOpenCheck, ClipboardList, Link2} from 'lucide-react'
 import type {Catalog,CaseRow} from './CaseCatalogPanel'
 import {Definition} from './CaseOverview'
@@ -79,7 +80,7 @@ export function CapabilityConnections({catalog,sessionId,onDraft,onCase,focus,dr
     })
     setBusy(true);setError('')
     try {
-      const response=await fetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'accuracy_rules_preview',sessionId,catalogVersion:catalog.version,accuracyRules})})
+      const response=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'accuracy_rules_preview',sessionId,catalogVersion:catalog.version,accuracyRules})})
       const data=await response.json()
       if(!response.ok)throw Error(data?.error||'精度关联预览失败。')
       if(!data?.version||!Array.isArray(data.cases)||!accuracyRules.every(r=>data.cases.some((c:CaseRow)=>c.id===r.caseId&&c.kind==='accuracy'&&c.dataset===r.dataset&&c.scope===r.scope&&c.threshold===r.threshold)))throw Error('预览未完整返回所选关联，请刷新后核对。')

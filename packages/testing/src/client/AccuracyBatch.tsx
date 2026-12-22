@@ -6,7 +6,7 @@ import {accuracyBoard} from './accuracy-board'
 import type {Catalog,Coverage} from './CaseCatalogPanel'
 export {isBatchActive,reusableLoads,type BatchRecord,type MixedLoad,type ReuseMode} from './accuracy-queue'
 
-type Shared={labels:Record<string,string>;request:BatchRequest;refresh:()=>void}
+type Shared={labels:Record<string,string>;request:BatchRequest;onSubmitted?:(id:string)=>void;refresh:()=>void}
 interface Props extends Shared {
   environment?:EnvironmentSnapshot
   catalog:Catalog;coverage?:Coverage;runs:readonly unknown[];port?:number
@@ -27,7 +27,7 @@ function VerificationHint(){
 }
 
 // Leaving the view may cancel a request, but never cancels an accepted batch.
-function useApproval({request,refresh,labels}:Shared,lock?:Props['lock']) {
+function useApproval({request,refresh,labels,onSubmitted}:Shared,lock?:Props['lock']) {
   const [approval,setApproval]=useState<Approval>()
   const [busy,setBusy]=useState(false),[message,setMessage]=useState('')
   const dialog=useRef<HTMLDialogElement>(null),pending=useRef<AbortController|null>(null)
@@ -60,6 +60,7 @@ function useApproval({request,refresh,labels}:Shared,lock?:Props['lock']) {
     void perform(approval.kind,async signal=>{
       if(approval.kind==='start'){
         const batch=await startAccuracy(request,approval.plan,signal)
+        onSubmitted?.(batch.batchId)
         setMessage(`已提交至服务端 · ${batch.batchId}。可离开页面，在任务中心查看进度。`)
       }else{
         const batch=await stopAccuracy(request,sessionId,approval.batch.batchId,signal)
@@ -72,7 +73,7 @@ function useApproval({request,refresh,labels}:Shared,lock?:Props['lock']) {
       {(busy||message)&&<p role="status">{busy?'正在处理…':message}</p>}
       <dialog ref={dialog} className="surface approval-dialog" aria-label={approval?.kind==='stop'?'停止后续项目':'核对精度批次'} onClose={()=>setApproval(undefined)}>
         {approval?.kind==='start'&&<>
-          <h2>确认串行运行 {approval.plan.items.length} 项精度测试？</h2>
+          <h2>测试计划 · 串行运行 {approval.plan.items.length} 项精度测试</h2>
           <p>{approval.summary} · 配置 {approval.plan.scope.modelConfig} · 用例版本 {approval.plan.scope.catalogVersion}</p>
           {approval.plan.items.some(i=>!autoVerified.has(i.dataset))&&<VerificationHint/>}
           <ol>{approval.plan.items.map(item=><li key={item.dataset}>{labels[item.dataset]??item.dataset} · {item.cases.length?item.cases.map(c=>`${c.id}（${c.threshold==null?'仅记录':`≥ ${c.threshold}%`}）`).join('、'):'独立评测，不计入覆盖'}</li>)}</ol>
@@ -82,7 +83,7 @@ function useApproval({request,refresh,labels}:Shared,lock?:Props['lock']) {
         {approval?.kind==='stop'&&<><h2>停止后续项目？</h2><p>批次 {approval.batch.batchId} · {approval.batch.modelConfig}</p><p>已提交的任务仍会继续运行；停止生效后不再启动等待中的项目。</p></>}
         {!canConfirm&&<p role="alert">当前条件已变化，请取消并重新核对。</p>}
         <footer><button type="button" autoFocus className="secondary-button" onClick={()=>dialog.current?.close()}>取消</button>
-          <button type="button" className="primary-button" disabled={!canConfirm||busy} onClick={()=>confirm(sessionId)}>{approval?.kind==='stop'?'确认停止后续':'确认并运行'}</button></footer>
+          <button type="button" className="primary-button" disabled={!canConfirm||busy} onClick={()=>confirm(sessionId)}>{approval?.kind==='stop'?'确认停止后续':'确认执行'}</button></footer>
       </dialog>
     </>
   }
@@ -128,7 +129,7 @@ function BatchSelection(props:Props&{selected:string[];setSelected:(ids:string[]
         </span><span>{!enabled.includes(id)?'未启用':checked?`第 ${selected.indexOf(id)+1} 项`:''}</span>
       </label>
     })}</section>)}
-    <button type="button" className="primary-button" disabled={!canPreview||busy} onClick={()=>review(scope,selected,summary)}>预览 {selected.length} 项精度测试（不运行）</button>
+    <button type="button" className="primary-button" disabled={!canPreview||busy} onClick={()=>review(scope,selected,summary)}>预览测试计划</button>
     {controls(scope.sessionId,canPreview)}
   </div>
 }
@@ -175,8 +176,9 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
         return datasets.length>0&&<button type="button" className="secondary-button" disabled={busy||!ready||outdated} onClick={()=>review({...batch,sessionId},datasets,summary,batch)}>{label}（{datasets.length}）</button>
       }
       return <details className="batch-record" key={batch.batchId} open={isBatchActive(batch)}>
-        <summary><strong>{mixed?'混合':'精度'} · {statusLabels[status]} · 已完成 {done}/{items.length} · 等待 {waiting}</strong> {current&&labelFor(current)}
-          <span>{summary} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
+        <summary><strong>{modelLabel(batch.modelConfig)}</strong>　<b className="tc-badge" data-state={status}>{statusLabels[status]}</b>
+          <span>{mixed?'混合':'精度'}批次 · 已完成 {done}/{items.length} · 等待 {waiting} {current&&` · ${labelFor(current)}`}</span>
+          <span>{batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
           <progress value={done} max={items.length||1} aria-label={mixed?'已完成混合项目':'已完成精度项目'}/>
         </summary>
         <div className="batch-body">
@@ -201,6 +203,6 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
     <header className="card-header"><h2>{title} · {records.length} 批</h2><button className="secondary-button" type="button" onClick={refresh}>刷新批次</button></header>
     {controls(sessionId,!!canConfirm)}
     {records.filter(isBatchActive).map(renderBatch)}
-    {history&&recent.length>0&&<details className="batch-record"><summary>历史批次（{recent.length}）</summary>{recent.map(renderBatch)}</details>}
+    {history&&recent.map(renderBatch)}
   </section>
 }

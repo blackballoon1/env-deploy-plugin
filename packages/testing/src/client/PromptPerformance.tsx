@@ -1,8 +1,9 @@
 import {useRef,useState} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 
-type Props={sessionId:string;config:string;location:'ssh'|'local';target:string;machine:string;catalogVersion?:string;ready:boolean;configured:boolean;refresh:()=>void}
+type Props={sessionId:string;config:string;location:'ssh'|'local';target:string;machine:string;catalogVersion?:string;ready:boolean;configured:boolean;onSubmitted?:(id:string)=>void;refresh:()=>void}
 
-export function PromptPerformance({sessionId,config,location,target,machine,catalogVersion,ready,configured,refresh}:Props){
+export function PromptPerformance({sessionId,config,location,target,machine,catalogVersion,ready,configured,onSubmitted,refresh}:Props){
   const [concurrency,setConcurrency]=useState(1),[numPrompts,setCount]=useState(8)
   const [plan,setPlan]=useState<{id:string;key:string;note:string}>()
   const [error,setError]=useState(''),[busy,setBusy]=useState(false)
@@ -15,10 +16,10 @@ export function PromptPerformance({sessionId,config,location,target,machine,cata
     if(disabled||pending.current||(start&&!reviewed))return
     pending.current=true;setBusy(true);setError('');setPlan(undefined)
     try{
-      const response=await fetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,...(start?{action:'start',confirmed:true,planId:reviewed!.id}:{action:'plan'})})})
+      const response=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,...(start?{action:'start',confirmed:true,planId:reviewed!.id}:{action:'plan'})})})
       const data=await response.json()
       if(!response.ok)throw Error(data.error||'请求未成功')
-      if(start){if(!data.run?.runId)throw Error('未收到运行 ID，请先检查记录。')}
+      if(start){if(!data.run?.runId)throw Error('未收到运行 ID，请先检查记录。');onSubmitted?.(data.run.runId)}
       else {
         if(!data.planId||data.executes!==false||data.engine!=='evalscope'||data.catalogVersion!==catalogVersion||data.performance?.concurrency!==concurrency||data.performance?.numPrompts!==numPrompts)throw Error('预览与当前负载不符。')
         setPlan({id:data.planId,key,note:data.note})
@@ -33,9 +34,10 @@ export function PromptPerformance({sessionId,config,location,target,machine,cata
       <label>并发数<input type="number" min={1} max={64} required disabled={busy} value={concurrency||''} onChange={e=>{setPlan(undefined);setConcurrency(Number(e.target.value))}}/></label>
       <label>请求数<input type="number" min={Math.max(1,concurrency)} max={256} required disabled={busy} value={numPrompts||''} onChange={e=>{setPlan(undefined);setCount(Number(e.target.value))}}/></label>
     </div>
-    <button className="secondary-button" disabled={disabled}>生成零流量预览</button>
+    <button className="secondary-button" disabled={disabled}>预览测试计划</button>
     {reviewed&&<div role="status"><strong>{machine} · {config} · 并发 {concurrency} · 共 {numPrompts} 次真实请求</strong><p>{reviewed.note}</p>
-      <button type="button" className="primary-button" disabled={disabled} onClick={()=>void submit(true)}>确认并运行 EvalScope</button></div>}
+      <button type="button" className="secondary-button" onClick={()=>setPlan(undefined)}>取消</button>
+      <button type="button" className="primary-button" disabled={disabled} onClick={()=>void submit(true)}>确认执行</button></div>}
     {error&&<p role="alert" className="eval-error">{error}</p>}
   </form>
 }

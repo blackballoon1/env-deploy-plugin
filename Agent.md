@@ -53,3 +53,9 @@
 - 优先写针对行为的测试。SSH、存储和 DSH 注册测试优先注入替身；新增或修改 I/O 时覆盖适用的失败、取消和资源释放场景。默认不连接真实机器或使用真实凭据。
 - 在根目录运行 `npm run build` 构建双包，以 `npm run verify:packages` 为主验证，覆盖制品、单装、组合安装与生命周期。已有构建产物时可用 `npm run test:split` 快速回归。业务回归使用 `npm run test:regression`，不要在根目录执行 `npm pack`。
 - 若 Windows 沙箱限制 Node 测试子进程，可按工作区 `test:split` 的文件列表用 `node --test --test-isolation=none` 单进程检查；明确说明未完成的验证。通过源码测试不等于已验证制品、重载 DSH 或完成人工交互验收。
+
+## 发布到 GitHub
+
+- 用户明确要求推送 GitHub `master` 时，使用本仓库专用的 GitHub SSH Deploy Key，目标为 `git@github.com:blackballoon1/env-deploy-plugin.git` 的 `refs/heads/master`，不要推到 CodeHub 的 `origin`。
+- 优先使用本机已配置的密钥；若需显式指定，使用 `$HOME/.ssh/github_env_deploy_plugin`，启用 `IdentitiesOnly=yes`、`BatchMode=yes` 和 `StrictHostKeyChecking=yes`，可使用已有的 `$HOME/.ssh/known_hosts_github_env_deploy_plugin`。只引用本地路径，不读取或记录私钥内容，不关闭主机身份校验。
+- 推送前核对远端基线、测试结果与提交范围；工作区有其他改动时使用独立工作区，仅提交用户要求的内容。不要强制推送。推送后核对远端分支的提交哈希。

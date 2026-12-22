@@ -1,10 +1,11 @@
 import {useState, type FormEvent} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import {methods, states, verdicts, fixedUnits, naturalUnits, rampUnits, scenarios, type HistoryItem, type PerformanceRule, type Threshold} from './case-types'
 import type {CaseRow,Catalog} from './CaseCatalogPanel'
 
 type Identity={sessionId:string;catalogVersion:string;modelConfig:string;caseId:string}
 async function post(payload:unknown) {
-  const response=await fetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
+  const response=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
   const data=await response.json()
   if(!response.ok)throw Error(data?.error||'请求失败，请刷新查看记录。')
   return data

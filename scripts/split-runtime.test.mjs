@@ -46,7 +46,7 @@ for(const kind of ['testing','deployment']) {
     if(kind==='deployment'){
       assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'));assert.equal(skills.map.size,2);return
     }
-    assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','remove_poc_test_evaluator','run_ascend_evaluation'])
+    assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','poc_ssh_exec','poc_ssh_scp','remove_poc_test_evaluator','run_ascend_evaluation','run_poc_script'])
     const server=createServer((req,res)=>{
       const endpoint=webServer.map.get(new URL(req.url,'http://localhost').pathname)
       return endpoint.handler(req,res,req.headers['x-test-guest']?{principal:{kind:'guest'}}:peer)
@@ -65,6 +65,7 @@ for(const kind of ['testing','deployment']) {
     const post=(input,source=origin)=>({method:'POST',headers:{origin:source,'content-type':'application/json'},body:JSON.stringify(input)})
     assert.equal((await fetch(machines,{headers:{'x-test-guest':'1'}})).status,403)
     assert.deepEqual(await (await fetch(machines)).json(),{machines:[]})
+    assert.equal((await fetch(machines,post({sessionId:session.id,action:'maintenance',enabled:true}))).status,403)
     assert.equal((await fetch(machines,post({sessionId:'other'}))).status,403)
     assert.equal((await fetch(machines,post({sessionId:session.id},'https://other.invalid'))).status,403)
     const browserPost=(source,site)=>{

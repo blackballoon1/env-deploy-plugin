@@ -9,7 +9,7 @@ async function click(name:string){const el=[...document.querySelectorAll('button
 async function set(label:string,value:string){const el=get(`[aria-label="${label}"]`);Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));await wait()}
 async function run(){
  let requests=0
- window.fetch=async url=>{requests++;check(String(url).includes('action=preview'),'not a preview');return Response.json({...catalog,name:'new.xlsx',version:'v2'})}
+ window.fetch=async url=>{if(String(url)==='./write-token')return Response.json({writeToken:'mock'});requests++;check(String(url).includes('action=preview'),'not a preview');return Response.json({...catalog,name:'new.xlsx',version:'v2'})}
  const host=get('#root');host.style.width='1150px';const root=createRoot(host)
  root.render(<CaseCatalogPanel catalog={catalog} coverage={coverage as any} sessionId="s" configs={[]} config="" setConfig={()=>{}} modelLabel={x=>x} onChange={()=>{}} onPrefill={()=>{}}/>);await wait()
  const count=()=>document.querySelectorAll('.case-active tbody tr').length

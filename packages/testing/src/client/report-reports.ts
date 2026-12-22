@@ -33,7 +33,7 @@ export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],n
   let acc=0,perf=0
   for(const r of rows){
     if(!r.verified)continue
-    if(r.mode.includes('精度'))sections.push(accuracySection(r,++acc))
+    if(r.mode.includes('精度'))sections.push(accuracySection(r,acc++))
     else{
       const samples=r.samples??[]
       const metricRows=r.metrics.map(m=>[m.label,display(m.value),m.unit])

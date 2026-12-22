@@ -17,7 +17,11 @@ dsh plugin --profile desktop add ./dsh-plugin-ascend-test.tgz --offline
 4. 真实评测使用 Linux Host 本地环境或在「评测机」独立登记 Linux SSH 目标。评测端准备 Python、AISBench、服务配置及数据；Host 通过 `DSH_AISBENCH_MODEL_CONFIGS` 或允许清单授权配置短名，必要时用 `DSH_AISBENCH_CWD` 指定评测端工作目录。
 5. 先要求「只预览 GSM8K 性能，并发 1、请求 2，不启动」。核对目标、配置、数据和清单后另行确认运行。按运行 ID 检查成功与失败数、指标及产物，不能把预览当作通过。
 
-双装时可另外安装同版本 `dsh-plugin-ascend-deploy`。测试端仅允许内置 Worker，不提供通用 SSH 或 SFTP。SSH 授权按会话绑定，凭据只存内存，不继承部署授权，插件重载或 Host 重启后需重新登记。
+## 在 SSH 评测机上准备 AISBench 和数据集
+
+登记评测机后可直接要求「只检查评测环境，列出 GSM8K 缺项」。内置检查和正式评测不需要开启运维，也不需要部署插件。SSH 授权按会话绑定，凭据只存内存，不继承部署授权，插件重载或 Host 重启后需重新登记。
+
+需要 AI 在远端安装依赖或准备数据时，在「POC 测试 → 评测机」为目标机器点 **开启运维**（默认关闭）。这会允许当前会话以该 SSH 账号执行命令、传输文件和运行脚本，不会自动安装。先核对来源、版本、目标目录和脚本，再确认执行。按[环境准备指引](skills/vllm-ascend-test-execution/accuracy.md#ssh-评测机运维)核验完成后点 **关闭运维**。撤销授权会中断跟踪，不保证远端进程停止。
 
 ## 从清单到报告
 

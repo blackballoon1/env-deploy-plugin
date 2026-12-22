@@ -3,6 +3,8 @@ export interface TargetMachine {
   hostname: string
   username: string
   port: number
+  bindingId?: string
+  maintenance?: boolean
 }
 
 export async function machineResponse(response: Response, action: 'list'|'bind'|'remove') {

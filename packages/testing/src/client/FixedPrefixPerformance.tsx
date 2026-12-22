@@ -1,6 +1,7 @@
 import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
 import {defaultPrefixLoad, type PrefixDraft, type PrefixLoad} from './dialogue-templates'
 import {useEffect, useRef, useState} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 
 type Load = PrefixLoad & {cardCount?:number;cardCountSource?:string}
 export type RampResult = {levels:{concurrency:number;groups:Group[];passed:boolean}[]; stopReason:string; highestPassingConcurrency:number|null; highestPassingByScenario?:Record<Group['scenario'],number|null>}
@@ -62,7 +63,7 @@ function validBudget(data:Preview,load:PrefixLoad){
   return Array.isArray(levels) && levels.length>0 && (!load.ramp||levels[0]===1) && levels.every((v,i)=>Number.isSafeInteger(v)&&v>0&&(!i||v>levels[i-1])) && levels[levels.length-1]===load.concurrency
     && data.formalRequests===levels.length*3*load.numPrompts && data.warmupRequests===levels.length*(1+load.multiPrefixes)
 }
-export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,location,target,ready,refresh,initialLoad,onLoadChange,allowRamp}:{catalogVersion?:string;requestedCards?:number;allowRamp:boolean;initialLoad?:PrefixDraft;onLoadChange?:(load:PrefixDraft)=>void;sessionId:string;config:string;location:'local'|'ssh';target:string;ready:boolean;refresh:()=>void}){
+export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,location,target,ready,onSubmitted,refresh,initialLoad,onLoadChange,allowRamp}:{catalogVersion?:string;requestedCards?:number;allowRamp:boolean;initialLoad?:PrefixDraft;onLoadChange?:(load:PrefixDraft)=>void;sessionId:string;config:string;location:'local'|'ssh';target:string;ready:boolean;onSubmitted?:(id:string)=>void;refresh:()=>void}){
   const [load,setLoad]=useState<PrefixLoad>(()=>{const {inputTokens,outputTokens,multiPrefixes,concurrency,numPrompts,ramp,slaTtftMs,slaTpotMs}=initialLoad??defaultPrefixLoad;return {inputTokens,outputTokens,multiPrefixes,concurrency,numPrompts,...(allowRamp&&ramp?{ramp,slaTtftMs,slaTpotMs}:{})}})
   const [cards,setCards]=useState(String(initialLoad?.confirmedCards??requestedCards??'')),[checked,setChecked]=useState(!!initialLoad?.confirmedCards),[busy,setBusy]=useState(false),[error,setError]=useState('')
   useEffect(()=>{onLoadChange?.({...load,...(checked && cards ? {confirmedCards:Number(cards)} : {})})},[load,checked,cards,onLoadChange])
@@ -72,8 +73,8 @@ export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,
   async function submit(start:boolean){
     if(lock.current||!ready||(start&&!reviewed))return
     lock.current=true;setBusy(true);setError('');setPreview(undefined)
-    try {const res=await fetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,action:start?'start':'plan',...(start?{planId:reviewed!.planId,catalogVersion:reviewed!.catalogVersion,confirmed:true}:{})})});const data=await res.json();if(!res.ok)throw Error(data.error??`HTTP ${res.status}`)
-      if(start){if(!data.run?.runId)throw Error('未收到运行编号。请查看运行记录，不要直接重试。')}
+    try {const res=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,action:start?'start':'plan',...(start?{planId:reviewed!.planId,catalogVersion:reviewed!.catalogVersion,confirmed:true}:{})})});const data=await res.json();if(!res.ok)throw Error(data.error??`HTTP ${res.status}`)
+      if(start){if(!data.run?.runId)throw Error('未收到运行编号。请查看运行记录，不要直接重试。');onSubmitted?.(data.run.runId)}
       else {if(data.executes!==false||!data.planId||!data.catalogVersion||!validBudget(data,load))throw Error('未收到可核对的零流量计划与全程请求预算。');setPreview({key,performancePlan:readPerformancePlan(data.performancePlan),planId:data.planId,catalogVersion:data.catalogVersion,note:data.note,levels:data.levels,formalRequests:data.formalRequests,warmupRequests:data.warmupRequests})}
     }catch(e){setError(e instanceof Error?e.message:'请求失败')}finally{lock.current=false;setBusy(false);if(start)refresh()}
   }
@@ -93,10 +94,11 @@ export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,
     <div className="preparation-fields">{fields.map(([id,label,min,max])=><label key={id}>{load.ramp && id==='concurrency'?'爬升并发上限':load.ramp && id==='numPrompts'?'每档每组正式请求数':label}<input type="number" required min={id==='outputTokens'&&load.ramp?2:id==='numPrompts'?Math.max(load.concurrency,2*load.multiPrefixes):min} max={max} step={1} value={load[id]||''} onChange={e=>setLoad({...load,[id]:Number(e.target.value)})}/></label>)}
     {load.ramp && ([['slaTtftMs','平均 TTFT 上限（ms）'],['slaTpotMs','平均 TPOT 上限（ms/token）']] as const).map(([id,label])=><label key={id}>{label}<input type="number" required min={0} step="any" value={load[id]??''} onChange={e=>setLoad({...load,[id]:e.target.value===''?undefined:Number(e.target.value)})}/></label>)}
     <label>已核实的物理卡数（选填）<input type="number" min={1} max={512} step={1} value={cards} onChange={e=>{setCards(e.target.value);setChecked(false)}}/></label>{cards && <label><input required type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我已核实这是本次推理服务使用的物理卡数</label>}</div></fieldset>
-    <button className="secondary-button" disabled={!ready||busy||!validSla} type="submit">生成零流量预览</button>
+    <button className="secondary-button" disabled={!ready||busy||!validSla} type="submit">预览测试计划</button>
     {reviewed&&<div role="status"><strong>确认本次真实负载</strong><p>{config} · {location==='ssh'?target:'DSH Host 本地'}。每条输入 {load.inputTokens}、目标输出 {load.outputTokens} token。无共享、单前缀 90%、{load.multiPrefixes} 前缀 90% 三组。</p>
       {load.ramp && <p>计划并发档位：{reviewed.levels!.join(' → ')}。每档每组 {load.numPrompts} 条正式请求。<SlaCriteria load={load}/></p>}
       <p>{load.ramp?'全程预算上限（走完所有档位）':'本次预算'}：{reviewed.formalRequests} 条正式请求，另有 {reviewed.warmupRequests} 条前缀预热请求（每条目标输出 1 token，不计入指标）；并发上限 {load.concurrency}。目标长度与实测值分别记录。</p>{reviewed.note && <p>{reviewed.note}</p>}
       <PerformanceMapping plan={reviewed.performancePlan}/>
-      <button type="button" className="primary-button" disabled={!ready||busy||!validSla} onClick={()=>void submit(true)}>{load.ramp?'确认并运行 SLA 并发爬升':'确认并运行三组对照'}</button></div>}{error&&<p className="eval-error" role="alert">{error}</p>}</form>
+      <button type="button" className="secondary-button" onClick={()=>setPreview(undefined)}>取消</button>
+      <button type="button" className="primary-button" disabled={!ready||busy||!validSla} onClick={()=>void submit(true)}>确认执行</button></div>}{error&&<p className="eval-error" role="alert">{error}</p>}</form>
 }

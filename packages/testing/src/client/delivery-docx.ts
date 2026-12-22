@@ -1,4 +1,5 @@
 import {storeZip} from '../../dsh/shared/delivery-zip.js'
+import {pageTables} from './delivery-grid.js'
 import type {Delivery} from './delivery-model'
 
 const xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -40,7 +41,6 @@ function paragraph(value:string,id:Format='Normal'){
 }
 
 function table({headers,rows}:Delivery['sections'][number]['tables'][number]){
-  if(!headers.length||headers.length>5||rows.some(row=>row.length!==headers.length))throw Error('Word 报告表格列数不匹配或超出范围。')
   // Fixed grid prevents a long model name from pushing other cells off-page.
   const weights=headers.map((label,index)=>{
     let longest=label.length
@@ -70,12 +70,12 @@ function relationships(entries:Record<string,string>){
 }
 
 export function makeDocx(report:Delivery):Uint8Array{
-  const body=[paragraph(report.title,'Title'),paragraph(report.subtitle,'Subtitle'),paragraph(`生成时间：${report.generated}`,'Meta')]
+  const body=[paragraph(report.title,'Title'),paragraph(report.subtitle,'Subtitle'),paragraph(report.generated.startsWith('生成时间')?report.generated:`生成时间：${report.generated}`,'Meta')]
   if(report.summary.length)body.push(paragraph('测试摘要','Heading1'),...report.summary.map(s=>paragraph(s,'Summary')))
   for(const section of report.sections){
     body.push(paragraph(section.heading,'Heading1'))
     for(const note of section.notes)body.push(paragraph(note))
-    for(const data of section.tables)body.push(table(data))
+    for(const data of section.tables)for(const grid of pageTables(data))body.push(table(grid))
   }
   if(report.footnotes.length)body.push(paragraph('报告说明','Heading1'),...report.footnotes.map(s=>paragraph(s,'Note')))
   const contentTypes={document:'document.main',styles:'styles',header:'header',footer:'footer'}

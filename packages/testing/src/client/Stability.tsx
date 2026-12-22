@@ -4,7 +4,7 @@ import {estimateStability,keys,limits,reviewStability,type StabilityLoad,type St
 import './stability.css'
 export type {StabilityResult} from './stability-plan'
 
-type Props={scope:QueueScope;ready:boolean;request:BatchRequest;refresh:()=>void;summary:string;lock:(v:boolean)=>void}
+type Props={scope:QueueScope;ready:boolean;request:BatchRequest;onSubmitted?:(id:string)=>void;refresh:()=>void;summary:string;lock:(v:boolean)=>void}
 type Approval=Awaited<ReturnType<typeof reviewStability>>
 const defaults={durationSeconds:'600',intervalSeconds:'10',windowSeconds:'60',maxConsecutiveErrors:'3'}
 function parse(fields:typeof defaults){
@@ -14,7 +14,7 @@ function parse(fields:typeof defaults){
 export function StabilityForm(props:Props){
   return <Editor key={JSON.stringify([props.scope,props.summary])} {...props}/>
 }
-function Editor({scope,ready,request,refresh,summary,lock}:Props){
+function Editor({scope,ready,request,refresh,summary,onSubmitted,lock}:Props){
   const [fields,setFields]=useState(defaults),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[approval,setApproval]=useState<Approval>()
   const dialog=useRef<HTMLDialogElement>(null),pending=useRef<AbortController|null>(null)
   const current=parse(fields)
@@ -32,6 +32,7 @@ function Editor({scope,ready,request,refresh,summary,lock}:Props){
     try{
       if(confirm){
         const id=await confirm.start(controller.signal)
+        if(!controller.signal.aborted)onSubmitted?.(id)
         if(!controller.signal.aborted)setNotice(`已提交长稳任务 ${id}，请在运行记录查看进度。`)
       }else{
         const plan=await reviewStability(request,scope,current.load,controller.signal)
@@ -52,15 +53,15 @@ function Editor({scope,ready,request,refresh,summary,lock}:Props){
         return <label key={key}>{label}<input type="number" step={1} min={min} max={max} value={fields[key]} onChange={event=>{setFields({...fields,[key]:event.target.value});setNotice('')}}/></label>
       })}</div>
       {current.load?<p role="status">最多 {current.maxRequests} 次请求 · {current.windows} 个统计窗口 · 连续失败 {current.load.maxConsecutiveErrors} 次即停止</p>:<p className="eval-error" role="alert">{current.error}</p>}
-      <button type="button" className="secondary-button" disabled={!ready||!current.load} onClick={()=>void send()}>{busy?'处理中…':'预览长稳负载（不运行）'}</button>
+      <button type="button" className="secondary-button" disabled={!ready||!current.load} onClick={()=>void send()}>{busy?'处理中…':'预览测试计划'}</button>
     </fieldset>
     {notice&&<p role="status">{notice}</p>}
     {approval&&<dialog ref={dialog} className="surface approval-dialog" aria-label="确认长稳负载" onClose={()=>setApproval(undefined)}>
-      <h2>确认运行长稳测试？</h2>
+      <h2>测试计划 · 长稳测试</h2>
       <p>{summary} · 模型配置 {scope.modelConfig}{approval.port!=null&&` · SSH 端口 ${approval.port}`} · 清单 {scope.catalogVersion}</p>
       <p>时长 {approval.stability.durationSeconds} 秒 · 间隔 {approval.stability.intervalSeconds} 秒 · 每 {approval.stability.windowSeconds} 秒统计一次 · 连续失败 {approval.stability.maxConsecutiveErrors} 次提前停止。</p>
       <p>最多 {approval.maxRequests} 次真实请求，固定提示词、单并发、非流式、每次最多输出 32 token。关闭页面不会停止已提交任务。</p>
-      <footer><button type="button" className="secondary-button" autoFocus onClick={()=>dialog.current?.close()}>取消</button><button type="button" className="primary-button" disabled={busy||!ready} onClick={()=>void send(approval)}>确认并运行长稳测试</button></footer>
+      <footer><button type="button" className="secondary-button" autoFocus onClick={()=>dialog.current?.close()}>取消</button><button type="button" className="primary-button" disabled={busy||!ready} onClick={()=>void send(approval)}>确认执行</button></footer>
     </dialog>}
   </section>
 }

@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import './environment-check.css'
 
 type Props={sessionId:string;location:'local'|'ssh';target?:string;modelConfig?:string;disabled?:boolean;result?:EnvironmentSnapshot;onResult:(result?:EnvironmentSnapshot)=>void}
@@ -8,6 +9,13 @@ type State=keyof typeof dataLabels
 type Dataset={id:string;accuracy:boolean;performance:boolean;template:boolean|null;data:State;revision?:State;train?:State;accuracyData?:State}
 type Row={engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
 export type EnvironmentSnapshot={checkedAt:string;engines:Row[];note:string}
+export function inspectionWarnings(snapshot:EnvironmentSnapshot){
+  return snapshot.engines.filter(row=>row.next.length||row.unverified||
+    [row.cwd,row.model,row.cli,row.tokenizer].includes(false)||
+    row.datasets?.some(item=>item.template===false||
+      [item.data,item.accuracyData,item.train,item.revision].some(state=>state==='missing'||state==='mismatch'))
+  ).length
+}
 export function accuracyEnvironment(snapshot:EnvironmentSnapshot|undefined,id:string){
   const item=snapshot?.engines.find(row=>row.engine==='aisbench')?.datasets?.find(ds=>ds.id===id)
   if(!item)return '环境待核对'
@@ -50,7 +58,7 @@ function Probe({sessionId,location,target,modelConfig,disabled,result,onResult}:
     const controller=new AbortController();ref.current=controller
     setBusy(true);setError('');onResult(undefined)
     try{
-      const response=await fetch('./evaluations',{method:'POST',signal:controller.signal,headers:{'content-type':'application/json'},body:JSON.stringify({action:'inspect_environment',sessionId,location,...(location==='ssh'&&{target}),...(modelConfig&&{modelConfig})})})
+      const response=await workbenchFetch('./evaluations',{method:'POST',signal:controller.signal,headers:{'content-type':'application/json'},body:JSON.stringify({action:'inspect_environment',sessionId,location,...(location==='ssh'&&{target}),...(modelConfig&&{modelConfig})})})
       const data=await response.json()
       if(!response.ok)throw Error(data.error||'检查未完成。')
       if(data.executes!==false||data.location!==location||data.target!==(location==='ssh'?target:undefined)||data.modelConfig!==(modelConfig||undefined)||!Array.isArray(data.engines)||!data.engines.every((row:Row)=>Array.isArray(row?.next)&&Array.isArray(row.modes)))throw Error('检查响应与所选评测环境不符。')

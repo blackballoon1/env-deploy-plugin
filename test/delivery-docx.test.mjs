@@ -5,6 +5,7 @@ import {promisify} from 'node:util'
 import yauzl from 'yauzl'
 import {SaxesParser} from 'saxes'
 import {makeDocx} from '../packages/testing/src/client/delivery-docx.ts'
+import {build} from 'esbuild'
 
 const fixture={title:'昇腾大模型 POC 测试报告',subtitle:'交付版',generated:'2026-12-18 02:00:00 UTC',
   summary:['绑定用例按运行计次。'],sections:[{heading:'性能观测',notes:['第一行\r\n第二行\t🧪\x00'],
@@ -45,6 +46,30 @@ test('native Word package preserves Chinese text, inert values, repeating table 
   assert.match(entries['word/header.xml'],/昇腾大模型/)
   assert.match(entries['word/footer.xml'],/w:instr="PAGE".*w:instr="NUMPAGES"/)
   assert.match(entries['word/_rels/document.xml.rels'],/Target="footer.xml"/)
+})
+
+test('two filtered accuracy runs export the real seven-column overview and both scores',async()=>{
+  const built=await build({entryPoints:['packages/testing/src/client/report-reports.ts'],bundle:true,format:'esm',write:false})
+  const {reportDocument}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'))
+  const rows=[85,92].map(value=>({mode:'精度测试',dataset:'GSM8K',model:'PRIVATE_MODEL',state:'已完成',summary:`${value}%`,verified:true,
+    acceptance:{passed:1,failed:0,measured:0,unverified:0},metrics:[{label:'准确率',value,unit:'%'}]}))
+  const doc=(await parts(makeDocx(reportDocument(rows))))['word/document.xml']
+  assert.equal(doc.split('</w:tbl>')[0].match(/<w:gridCol /g).length,7)
+  assert.match(doc,/绑定用例[\s\S]*85%[\s\S]*92%[\s\S]*精度验收 1[\s\S]*精度验收 2/)
+  assert.doesNotMatch(doc,/PRIVATE_MODEL/)
+})
+
+test('wide grids preserve every field and repeat the row key within A4 width',async()=>{
+  const report=structuredClone(fixture)
+  const headers=Array.from({length:70},(_,i)=>`字段${i}`)
+  report.sections[0].tables=[{headers,rows:[headers.map((_,i)=>`值${i}`)]}]
+  const doc=(await parts(makeDocx(report)))['word/document.xml']
+  const tables=doc.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g)
+  for(const table of tables){
+    assert.match(table,/>值0</)
+    assert.equal([...table.matchAll(/<w:gridCol w:w="(\d+)"/g)].reduce((n,m)=>n+Number(m[1]),0),9638)
+  }
+  assert.deepEqual([...doc.matchAll(/>值([1-9]\d*)</g)].map(m=>Number(m[1])),headers.slice(1).map((_,i)=>i+1))
 })
 
 test('invalid grids fail before producing a misleading report',()=>{

@@ -50,6 +50,11 @@ export async function apply(ctx){
      if(!sameOriginWrite(request,url,writeToken))return Response.json({error:'评测机请求来源校验失败，请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。'},{status:403})
      if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'评测机登记需要 JSON 请求。'},{status:415})
     const input=await readBoundedJson(request);if(input.sessionId!==session.id)return Response.json({error:'请求会话与当前会话不匹配。'},{status:403})
+    if(input.action==='maintenance'){
+      if(request.headers.get('x-poc-write-token')!==writeToken)return Response.json({error:'请在当前工作台操作运维权限。'},{status:403})
+      const machine=evaluator.setMaintenance(session.id,input.target,input.bindingId,input.enabled)
+      return Response.json({machine},{headers:{'cache-control':'no-store'}})
+    }
     if(input.action==='remove'){evaluator.remove(session.id,input.target);return Response.json({removed:true},{headers:{'cache-control':'no-store'}})}
     const{sessionId:_sid,action:_action,...data}=input;return Response.json({machine:await evaluator.register(data,session.id,{signal:request.signal})},{status:201,headers:{'cache-control':'no-store'}})
   }))}))

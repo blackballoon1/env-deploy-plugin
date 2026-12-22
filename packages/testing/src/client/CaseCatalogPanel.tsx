@@ -3,6 +3,7 @@ import {DraftLaunch} from './DraftLaunch'
 import {CatalogPlan} from './CatalogPlan'
 import {contextDraft,type DraftContext} from './dialogue-templates'
 import {useEffect,useState,useRef,useId} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import {CaseOverview,Definition,Rates} from './CaseOverview'
 import {CapabilityConnections,CapabilityLibrary,type Section,type TestCapability,type Recommendation} from './CapabilityConnections'
 import type {CaseStatus,Totals,PerformanceRule,Prefill} from './case-types'
@@ -27,7 +28,7 @@ export function CaseCatalogPanel({memory,returnId,sessionId,catalog,pendingCatal
  const [review,setReview]=useState(false)
  const current=coverage?.modelConfig===(config||'__project__')&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
  useEffect(()=>{setDraft(pendingCatalog??undefined);if(!pendingCatalog)setReview(false);setReset(false)},[pendingCatalog?.version,catalog?.version])
- async function call(url:string,init:RequestInit){const r=await fetch(url,init),text=await r.text();let data:any;try{data=JSON.parse(text)}catch{const type=r.headers.get('content-type')||'未声明';throw Error(`清单接口未返回有效 JSON（HTTP ${r.status}，Content-Type: ${type}）。若有同源提示，请从当前登录的 DSH 工作台上传；检查反向代理是否传递了浏览器 Origin 和 Forwarded Host。`)}if(!r.ok)throw Error(data?.error||`清单操作失败（HTTP ${r.status}）`);return data}
+ async function call(url:string,init:RequestInit){const r=await workbenchFetch(url,init),text=await r.text();let data:any;try{data=JSON.parse(text)}catch{throw Error(`清单接口未返回有效 JSON（HTTP ${r.status}）。`)}if(!r.ok)throw Error(data?.error||`清单操作失败（HTTP ${r.status}）`);return data}
  async function preview(file:File){setMsg('');setChangedCase('');setReview(false);setReset(false);setBusy(true);try{if(!file.name.toLowerCase().endsWith('.xlsx')||file.size>10*1024*1024)throw Error('请选择不超过 10 MiB 的 .xlsx 文件。');setDraft(await call(`./evaluations?${new URLSearchParams({action:'preview',sessionId,filename:file.name})}`,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file}));setReview(true);setMsg('已解析用例预览；尚未替换当前启用基线。请核对原文。')}catch(e){setMsg(e instanceof Error?e.message:'无法读取清单预览，请检查网络响应。')}finally{setBusy(false)}}
  async function activate(version:string){setBusy(true);try{const c=await call('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,action:'activate',catalogVersion:version,confirmed:true})});setDraft(undefined);setReview(false);setReset(false);setChangedCase('');setSection('cases');setMsg(`已启用 ${c.name}；后续测试会以此基线关联证据。`);onChange()}catch(e){setMsg((e as Error).message)}finally{setBusy(false)}}
  function openCase(id:string){

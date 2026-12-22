@@ -4,7 +4,7 @@ import type {BatchRequest,QueueScope} from './accuracy-queue'
 import './load-matrix.css'
 export type {Load} from './load-matrix'
 
-type Props={scope:QueueScope;enabled:string[];ready:boolean;request:BatchRequest;refresh:()=>void;summary:string;lock:(v:boolean)=>void;initialLoads?:Load[]}
+type Props={scope:QueueScope;enabled:string[];ready:boolean;request:BatchRequest;onSubmitted?:(id:string)=>void;refresh:()=>void;summary:string;lock:(v:boolean)=>void;initialLoads?:Load[]}
 type Approval={plan:Review;submit:ReturnType<typeof singleSubmission>}
 function Budget({value}:{value:Review['budget']}){
   const {accuracySamples,formalRequests,warmupRequests,targetTokens}=value
@@ -27,7 +27,7 @@ export function LoadMatrix(props:Props){
   // Reset a pending review when the catalog, machine (including display port) or model changes.
   return <Editor key={JSON.stringify([props.scope,props.summary,props.enabled,props.initialLoads])} {...props}/>
 }
-function Editor({scope,enabled,ready,request,refresh,summary,lock,initialLoads}:Props){
+function Editor({scope,enabled,ready,request,refresh,summary,onSubmitted,lock,initialLoads}:Props){
   const [fields,setFields]=useState(preset),[custom,setCustom]=useState(initialLoads)
   const [templates,setTemplates]=useState<Load[][]>([])
   const [approval,setApproval]=useState<Approval>(),[busy,setBusy]=useState(false),[notice,setNotice]=useState('')
@@ -56,6 +56,7 @@ function Editor({scope,enabled,ready,request,refresh,summary,lock,initialLoads}:
     try{
       if(confirm){
         const id=await confirm.submit(request,controller.signal)
+        if(!controller.signal.aborted)onSubmitted?.(id)
         if(!controller.signal.aborted)setNotice(`批次 ${id} 已提交，可在任务中心查看。`)
       }else{
         const plan=await previewMatrix(request,scope,loads,controller.signal)
@@ -97,18 +98,18 @@ function Editor({scope,enabled,ready,request,refresh,summary,lock,initialLoads}:
         <div className="matrix-actions">
           <button type="button" className="secondary-button" disabled={templates.length>=4||templates.some(t=>JSON.stringify(t)===JSON.stringify(loads))} onClick={()=>setTemplates([...templates,loads])}>暂存为模板</button>
           {!!templates.length&&<button type="button" className="secondary-button" onClick={()=>setTemplates([])}>清空模板</button>}
-          <button type="button" disabled={!ready} className="primary-button" onClick={()=>void perform()}>{busy?'处理中…':`预览 ${loads.length} 项负载（不运行）`}</button>
+          <button type="button" disabled={!ready} className="primary-button" onClick={()=>void perform()}>{busy?'处理中…':'预览测试计划'}</button>
         </div>
       </>}
     </fieldset>
     {notice&&<p role="status">{notice}</p>}
     {approval&&<dialog ref={dialog} className="surface approval-dialog" aria-label="确认批量负载" onClose={()=>setApproval(undefined)}>
-      <h2>确认运行 {approval.plan.loads.length} 项负载？</h2>
+      <h2>测试计划 · {approval.plan.loads.length} 项负载</h2>
       <p>{summary} · 模型配置 {scope.modelConfig}{approval.plan.port!=null&&` · SSH 端口 ${approval.plan.port}`} · 清单 {scope.catalogVersion}</p>
       <Budget value={approval.plan.budget}/>
       <ol>{approval.plan.loads.map((load,i)=><li key={i}>{describeLoad(load)}<div>{approval.plan.cases[i].map(c=>c.id+(c.threshold==null?'':` ≥ ${c.threshold}%`)).join('、')||'独立测量，不计用例覆盖'}</div></li>)}</ol>
       <p>消耗真实推理资源。精度与自然长度请求的 token 数未计入定长预算。关闭页面不会停止已提交批次。执行失败或证据不完整将阻止后续提交。</p>
-      <footer><button type="button" autoFocus className="secondary-button" onClick={()=>dialog.current?.close()}>取消</button><button type="button" className="primary-button" disabled={busy||!ready} onClick={()=>void perform(approval)}>确认并运行整批</button></footer>
+      <footer><button type="button" autoFocus className="secondary-button" onClick={()=>dialog.current?.close()}>取消</button><button type="button" className="primary-button" disabled={busy||!ready} onClick={()=>void perform(approval)}>确认执行</button></footer>
     </dialog>}
   </section>
 }

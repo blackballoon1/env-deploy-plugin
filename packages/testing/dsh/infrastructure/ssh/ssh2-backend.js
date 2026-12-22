@@ -1,5 +1,5 @@
-/** Restricted SSH transport for the POC AISBench worker; no deployment SSH tools are exported. */
-import {execStream,execFileNoShell} from './ssh2-exec-channel.js'
+/** POC workers and separately granted maintenance share the evaluator connection pool. */
+import {execStream} from './ssh2-exec-channel.js'
 import {createConnectionPool} from './ssh-connection-pool.js'
 import {createSsh2ConnectionConfig} from './ssh2-connection-config.js'
 import {waitFor} from './ssh2-operation.js'
@@ -34,5 +34,5 @@ export function createSsh2Backend({quota={},createClient=async()=>new(await load
   }finally{lease.release()}
   return {accepted:true}
  }
- return {enroll,runWorker,requestStabilityStop,revoke(target){pool.close(sshConnectionKey(target),new Error('test target revoked'))},dispose(){pool.dispose()},stats:pool.stats}
+ return {enroll,runWorker,requestStabilityStop,maintenanceChannel:target=>channelFor(target,'normal'),revoke(target){pool.close(sshConnectionKey(target),new Error('test target revoked'))},dispose(){pool.dispose()},stats:pool.stats}
 }

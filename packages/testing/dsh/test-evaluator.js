@@ -5,6 +5,7 @@ import {createSsh2Backend} from './infrastructure/ssh/ssh2-backend.js'
 import {workbenchTargetId} from './infrastructure/ssh/ssh-workbench-store.js'
 
 import {workerFiles as workers, interpreterFor} from './domain/evaluation-engines.js'
+import {createMaintenance} from './poc-maintenance.js'
 
 // The public ID matches historical runs. Each authentication gets its own pool
 // generation. Neither credentials nor session grants survive a Host restart.
@@ -13,7 +14,7 @@ export function createTestEvaluator({createClient} = {}) {
   const sessions = new Map(), pending = new Set()
   let disposed = false
   const targets = {get(sessionId) {
-    return Array.from(sessions.get(sessionId)?.values() ?? [], ({record}) => ({...record}))
+    return Array.from(sessions.get(sessionId)?.values() ?? [], ({record,maintenance}) => ({...record,maintenance:!!maintenance}))
   }}
 
   async function register(request, sessionId, {signal} = {}) {
@@ -28,7 +29,7 @@ export function createTestEvaluator({createClient} = {}) {
       return await ssh.enroll(connection,credential,{signal,commit() {
         if (disposed) throw Error('测试插件已停用。')
         const rows = sessions.get(sessionId) ?? new Map()
-        const record = {target,...endpoint}
+        const record = {target,...endpoint,bindingId:randomUUID()}
         rows.set(target,{record,connection})
         sessions.set(sessionId,rows)
         return {record:{...record,status:'ready'},connection}
@@ -43,9 +44,25 @@ export function createTestEvaluator({createClient} = {}) {
     return ssh.requestStabilityStop(binding.connection,{runId,sessionId,port,signal})
   }
 
+  function setMaintenance(sessionId,target,bindingId,enabled) {
+    const binding=sessions.get(sessionId)?.get(target)
+    if(!binding || binding.record.bindingId!==bindingId || typeof enabled!=='boolean') throw Error('评测机绑定已变更。')
+    if(enabled) binding.maintenance ??= createMaintenance(ssh,binding.connection)
+    else {binding.maintenance?.close(); delete binding.maintenance}
+    return {...binding.record,maintenance:enabled}
+  }
+
+  function maintenance(sessionId,target) {
+    const binding=sessions.get(sessionId)?.get(target)
+    if(!binding) throw Error('请先在当前会话登记该 POC 评测机。')
+    if(!binding.maintenance) throw Error('请由用户在「POC 测试 → 评测机」为该机器开启运维，无需接入部署工作台。')
+    return binding.maintenance
+  }
+
   function remove(sessionId,target) {
     const rows = sessions.get(sessionId), binding = rows?.get(target)
     if (!binding) throw Error('评测机不属于当前会话。')
+    binding.maintenance?.close()
     rows.delete(target)
     if (!rows.size) sessions.delete(sessionId)
     ssh.revoke(binding.connection)
@@ -59,5 +76,9 @@ export function createTestEvaluator({createClient} = {}) {
     if (sessions.get(sessionId)?.get(target)!==binding) throw Error('评测机授权已变更。')
     return ssh.runWorker(binding.connection,{script,payload,interpreter,inspectOnly:kind.startsWith('inspect_')},{signal})
   }
-  return {targets,register,remove,run,requestStabilityStop,dispose(){disposed=true; sessions.clear(); ssh.dispose()}}
+  return {targets,register,remove,run,requestStabilityStop,setMaintenance,maintenance,dispose(){
+    disposed=true
+    for(const rows of sessions.values()) for(const binding of rows.values()) binding.maintenance?.close()
+    sessions.clear(); ssh.dispose()
+  }}
 }

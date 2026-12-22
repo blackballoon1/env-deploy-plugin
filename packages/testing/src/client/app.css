@@ -14,7 +14,7 @@
 .test-machines {flex-basis:100%;min-width:0;padding:12px;border-radius:8px;background:var(--canvas);font-size:12px;overflow-wrap:anywhere}
 .test-machines,.test-machines form,.test-machines form>label {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .test-machines form>div:not(.preparation-fields) {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
-.test-machines div>button {margin-left:auto}
+.test-machines div>button:first-of-type {margin-left:auto}
 .test-machines p {margin:0;color:var(--muted);line-height:1.6}
 .test-machines p[role=status] {color:var(--text)}
 .test-machines form>label :is(input,textarea) {min-width:0;background:var(--surface);border:1px solid var(--border-strong);border-radius:6px;padding:7px}
@@ -123,6 +123,17 @@
 .eval-panel[data-view=execution]>.log-mode-switch {gap:6px;border:0;flex-wrap:wrap}
 .eval-panel[data-view=execution]>.log-mode-switch button {flex:1 1 6em;padding:8px 4px;border:0;border-radius:8px;background:var(--canvas)}
 .eval-panel[data-view=execution]>.log-mode-switch button[aria-pressed=true] {background:var(--blue-subtle);color:var(--blue);font-weight:600;box-shadow:inset 0 0 0 1px var(--blue-line)}
+.environment-summary {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px;
+  width:100%; padding:12px; text-align:left; color:inherit;
+  border:1px solid var(--line); border-radius:10px; background:var(--raised);
+}
+.environment-summary strong {overflow-wrap:anywhere; flex:1 1 180px}
+.environment-summary span {font-size:12px}
+.environment-summary b {font-size:13px; color:var(--blue)}
+.environment-summary:disabled {opacity:1; cursor:default}
+.environment-summary:not(:disabled):hover {border-color:var(--blue)}
+#report-detail .card-header {flex-wrap:wrap}
 .execution-target {padding-top:15px}
 .execution-target h3,.execution-load {margin:0;font-size:15px;font-weight:600;display:flex;align-items:center;gap:8px}
 .execution-target h3:before,.execution-load:before {content:'';width:3px;height:15px;border-radius:3px;background:var(--blue)}

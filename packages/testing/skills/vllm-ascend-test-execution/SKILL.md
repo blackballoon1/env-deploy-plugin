@@ -1,6 +1,6 @@
 ---
 name: vllm-ascend-test-execution
-description: 用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBench 跑精度/准确率/accuracy（例如「对 qwen3.8 利用 aisbench 在 gsm8k 数据集上做精度测试」），或要求部署完成后继续测用例、查询评测状态/成绩时使用，无需点名 Skill。也处理 POC 用例管理、Excel 清单、规则关联、覆盖率和通过率、人工结果、外部报告引用、阻塞与不适用、历史证据查询。支持 EvalScope 重复提示词性能测试、ACSBench 等外部报告登记（不执行 ACSBench）。也可预览、启动和查询带并发上限的 AISBench 性能测试（吞吐、TTFT、端到端延迟），以及定长上下文（如 128K 输入/目标输出 1K）、无共享/单前缀/多前缀缓存对照、缓存命中率、TPOT、单卡吞吐及带 TTFT/TPOT 门槛的定长并发爬升摸高；支持限时定频长稳、分窗错误和延迟劣化分析。也处理「更新测试插件」「更新昇腾插件」及插件版本检查。
+description: 用户要求在评测机上安装 AISBench、准备依赖、下载或校验评测数据集、排查 POC 评测环境时使用，无需同时要求跑测试。用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBench 跑精度/准确率/accuracy（例如「对 qwen3.8 利用 aisbench 在 gsm8k 数据集上做精度测试」），或要求部署完成后继续测用例、查询评测状态/成绩时使用，无需点名 Skill。也处理 POC 用例管理、Excel 清单、规则关联、覆盖率和通过率、人工结果、外部报告引用、阻塞与不适用、历史证据查询。支持 EvalScope 重复提示词性能测试、ACSBench 等外部报告登记（不执行 ACSBench）。也可预览、启动和查询带并发上限的 AISBench 性能测试（吞吐、TTFT、端到端延迟），以及定长上下文（如 128K 输入/目标输出 1K）、无共享/单前缀/多前缀缓存对照、缓存命中率、TPOT、单卡吞吐及带 TTFT/TPOT 门槛的定长并发爬升摸高；支持限时定频长稳、分窗错误和延迟劣化分析。也处理「更新测试插件」「更新昇腾插件」及插件版本检查。
 ---
 
 ## 聊天回执（精度、性能、长稳、批量通用）
@@ -19,6 +19,8 @@ description: 用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBe
 4. 用 `plugin_manager` 的 `install_bundle` 逐个安装已验证本地包，按 `application` 和 `nextStep` 报告是否生效，复查版本、启用和加载状态；异常时停止并说明已完成项。不要自行重启、删除数据或降级。
 
 ## 统一入口：按测试目标选择手册
+
+- **安装 AISBench、准备数据集或排查评测环境**：先读[SSH 评测机运维](accuracy.md#ssh-评测机运维)，优先用 `inspect_environment` 只读检查。远程操作复用 POC 评测机，不要求接入部署工作台。仅当 `list_poc_test_evaluators` 中目标为 `maintenance:true` 时才可用 `poc_ssh_exec`、`poc_ssh_scp`、`run_poc_script`。需要运维时提示用户在「POC 测试 → 评测机」开启，不改走部署工具。开启运维不等于同意具体变更；只要求准备时不发起推理。正式评测仍只用 `run_ascend_evaluation`。
 
 - **跨类型编排、多长度、多并发或批量性能**：先读[混合批次与性能矩阵](mixed-queue.md)，用 `batch_plan(loads)` 一次预览有序负载与含预热总预算。与 `datasets` 互斥。核验证据完整不是业务达标；达标才可继续的任务分批核对。
 
