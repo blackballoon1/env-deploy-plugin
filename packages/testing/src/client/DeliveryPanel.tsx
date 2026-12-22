@@ -24,15 +24,17 @@ export function DeliveryPanel({rows,stability}:{rows:ReportRow[];stability:Stabi
   async function save(format:Format){
     if(lock.current)return
     lock.current=true;setBusy(true);setMessage('正在本地生成文件…')
+    let downloading=false
     try{
       const report=reportDocument(rows,include?stability:[])
       const bytes=format==='docx'?makeDocx(report):format==='pdf'?await makePdf(report):await archive(report)
+      downloading=true
       const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:mime[format]}))
       try{
         const a=document.createElement('a');a.href=url;a.download=`POC-${new Date().toISOString().slice(0,10)}.${format}`;a.click()
         setMessage(`已请求下载${formats[format]}。请在浏览器中核实保存结果。`)
       }finally{window.setTimeout(()=>URL.revokeObjectURL(url),30000)}
-    }catch{setMessage('无法生成文件。请缩小筛选范围，检查浏览器下载权限及安全上下文后重试。')}
+    }catch(error){setMessage(downloading?'文件已生成，但无法发起下载。请检查浏览器下载权限。':`${formats[format]}生成失败：${error instanceof Error?error.message:'请核对报告数据后重试。'}`)}
     finally{lock.current=false;setBusy(false)}
   }
   return <details className="prefix-insight"><summary>客户交付 · Word、PDF 与脱敏证据包</summary>

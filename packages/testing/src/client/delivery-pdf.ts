@@ -1,4 +1,5 @@
 import type {Delivery} from './delivery-model'
+import {pageTables} from './delivery-grid.js'
 
 // A4 dimensions in points. Rasterizing with the local font stack avoids sending
 // report text to a conversion service or relying on viewer-specific CJK fonts.
@@ -108,14 +109,13 @@ export async function makePdf(report:Delivery):Promise<Uint8Array>{
     y+=5
   }
   async function table(headers:string[],rows:string[][]){
-    if(!headers.length||headers.length>5||rows.length>2500)throw Error('PDF 表格需包含 1–5 列，单表不超过 2500 行。')
+    if(rows.length>2500)throw Error('PDF 单表不超过 2500 行。')
     const pad=6,step=15,base=content/headers.length
     // Reserve a minimum width for short numeric cells and give the rest to text.
     font(9.5)
     const weights=headers.map((label,i)=>Math.max(45,...[label,...rows.slice(0,24).map(row=>row[i]??'')].map(v=>Math.min(210,c.measureText(v.slice(0,64)).width+pad*2))))
     const sum=weights.reduce((a,b)=>a+b,0),widths=weights.map(w=>base*.45+content*.55*w/sum)
     function wrap(row:string[],bold:boolean){
-      if(row.length!==headers.length)throw Error('PDF 表格的列数与表头不符。')
       font(9.5,bold)
       return row.map((cell,i)=>lines(cell,widths[i]-pad*2))
     }
@@ -162,7 +162,7 @@ export async function makePdf(report:Delivery):Promise<Uint8Array>{
       y+=6
       await paragraph(section.heading,14,teal,true,65)
       for(const note of section.notes)await paragraph(note,10,ink)
-      for(const {headers,rows} of section.tables)await table(headers,rows)
+      for(const data of section.tables)for(const {headers,rows} of pageTables(data))await table(headers,rows)
     }
     if(report.footnotes.length)await paragraph('说明',12,teal,true,24)
     for(const note of report.footnotes)await paragraph(note,9,muted)
