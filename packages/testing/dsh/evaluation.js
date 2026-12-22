@@ -337,8 +337,10 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const performancePlan=planPerformanceCases(opts?.catalog,input)
     const frozen=bindPerformanceCases(opts?.catalog,input)
     const planId=grantPreview(sessionId,request,frozen)
-    const {performance:p}=request
-    return {executes:false,planId,testType:'performance',performanceMode:p.mode,...request,prefixTokens:Math.floor(p.inputTokens*9/10),...fixedBudget(p),
+    const {engine,performance:p,location,target,port,modelConfig,catalogVersion}=request
+    return {executes:false,planId,testType:'performance',performanceMode:p.mode,engine,performance:p,location,modelConfig,
+      ...(location==='ssh'&&{target}),...(port!==undefined&&{port}),...(catalogVersion!==undefined&&{catalogVersion}),
+      prefixTokens:Math.floor(p.inputTokens*9/10),...fixedBudget(p),
       scenarios:['none','single','multi'],performancePlan,cases:performancePlan.matched,
       note:(p.ramp?'预算按全部潜在档含预热计算；每档依次测三场景，平均 TTFT 和 TPOT 任一超过阈值则不启动下一档。缺证据中止，不推断容量上界。':'三组依次测试，不自动提高并发。共享前缀组每个前缀预热一次（输出 1 token），预热不计正式指标。')+(frozen?`拟验证 ${frozen.planned} 条用例，以分组实测证据为准。`:'独立测量，不计清单覆盖。')}
   }

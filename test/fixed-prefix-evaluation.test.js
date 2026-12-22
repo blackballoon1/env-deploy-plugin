@@ -76,6 +76,23 @@ async function fixture(t,overrides={}) {
   return {service,rootDir,machines,done,chat,post,tool}
 }
 
+test('fixed previews survive a lossless JSON round trip with and without SSH or catalog context',async t=>{
+  const {chat,service}=await fixture(t)
+  const local=await chat({...input,action:'plan'})
+  const ssh=await chat({...ramp,location:'ssh',target:'test-eval',action:'plan'})
+  const standalone=service.planFixed('B',input,{})
+  for(const plan of [local,ssh,standalone]){
+    assert.deepEqual(JSON.parse(JSON.stringify(plan)),plan)
+    assert.equal(plan.performanceMode,'fixed_prefix')
+    assert.equal(plan.performance.mode,plan.performanceMode)
+    assert.ok(!('dataset' in plan || 'projectKey' in plan))
+  }
+  assert.equal(local.catalogVersion,'v1')
+  assert.ok(!('target' in local || 'port' in local || 'catalogVersion' in standalone))
+  assert.equal(ssh.target,'test-eval')
+  assert.equal(ssh.port,2222)
+})
+
 test('zero-traffic HTTP plan binds local workload and one-use confirmation; persists actuals independent of coverage',async t=>{
   let calls=0
   const {rootDir,done,chat,post,tool}=await fixture(t,{executeRun:async run=>{calls++;return result(run)}})
