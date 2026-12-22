@@ -1,0 +1,117 @@
+import {useEffect,useRef,useState,type ReactNode} from 'react'
+import {Activity, CircleCheck, ListChecks, Plus, RefreshCw, Search, TriangleAlert, X} from 'lucide-react'
+import type {Run} from './TestingPanel'
+import {isBatchActive,type BatchRecord} from './accuracy-queue'
+import './task-center.css'
+
+const states:Record<string,string>={running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
+const types:Record<string,string>={accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
+const phases:Record<string,string>={submitted:'已提交',preflight:'环境预检',evaluating:'正在评测',collecting:'结果核验'}
+const datasets:Record<string,string>={fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
+const cards=[['','全部任务',ListChecks],['running','执行中',Activity],['completed','已完成',CircleCheck],['attention','需关注',TriangleAlert]] as const
+interface Summary {
+  runId:string; status:string; testType:string; modelConfig?:string; dataset?:string; engine?:string
+  createdAt:string; finishedAt?:string; phase?:string; currentSession?:boolean; currentCatalog?:boolean
+}
+interface Props {
+  runs?:Run[]; batches:BatchRecord[]; batchView:ReactNode; projectView:ReactNode
+  modelLabel:(key:string)=>string; machineLabel:(key:string,port?:number)=>string
+  refresh:()=>void; create:()=>void; open:(id:string)=>boolean; stop?:(run:Run)=>void
+}
+export function TaskCenter(props:Props){
+  const [tab,setTab]=useState(0)
+  const active=props.batches.filter(isBatchActive).length
+  return <section className="tc" aria-label="任务中心">
+    <header className="tc-head"><h2>任务中心</h2>
+      {tab===0&&<button className="secondary-button" onClick={props.refresh}><RefreshCw size={14}/>刷新</button>}
+      <button className="primary-button" onClick={props.create}><Plus size={16}/>新建测试</button>
+    </header>
+    <div className="tc-tabs" role="group" aria-label="任务范围">
+      {['本会话任务','批次任务','项目任务'].map((name,index)=><button key={name} aria-pressed={tab===index} onClick={()=>setTab(index)}>{name}
+        {index===1&&active>0&&<small>{active} 执行中</small>}</button>)}
+    </div>
+    {tab===0?<><p className="tc-note">本会话运行记录 · 仅统计最近加载的任务</p>
+      {props.runs&&<TaskList rows={props.runs} open={props.open} session={props}/>}</>:
+      tab===1?props.batches.length?props.batchView:<p className="tc-empty">本会话暂无批次任务</p>:props.projectView}
+  </section>
+}
+function matches(status:string,filter:string){
+  return !filter||(filter==='attention'?status==='failed'||status==='incomplete':status===filter)
+}
+function dataset(row:Summary,run?:Run){
+  const key=run?.performance?.mode==='fixed_prefix'?(run.performance.ramp?'ramp':'fixed_prefix'):row.dataset
+  return key?datasets[key]??key.toUpperCase():''
+}
+function Badge({status}:{status:string}){
+  return <span className="tc-badge" data-state={status}>{states[status]??status}</span>
+}
+function shortDate(value:string){
+  const date=new Date(value)
+  return date.toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit',...(date.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})})+' '+date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})
+}
+export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open'];session?:Props;at?:string}){
+  const [query,setQuery]=useState(''),[type,setType]=useState(''),[status,setStatus]=useState(''),[order,setOrder]=useState('new')
+  const [selected,setSelected]=useState('')
+  const local=new Map(session?.runs?.map(run=>[run.runId,run]))
+  const model=(r:Summary)=>r.modelConfig?(session?.modelLabel(r.modelConfig)??r.modelConfig):'未知模型'
+  const scoped=rows.filter(r=>(!type||r.testType===type)&&
+    [model(r),r.modelConfig,r.runId,dataset(r,local.get(r.runId)),r.dataset,r.engine].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const visible=scoped.filter(r=>matches(r.status,status))
+    .sort((a,b)=>(Date.parse(b.createdAt)-Date.parse(a.createdAt))*(order==='new'?1:-1))
+  const current=rows.find(r=>r.runId===selected)
+  return <>
+    <div className="tc-counts">{cards.map(([key,label,Icon])=><button key={key} aria-pressed={key===status} data-state={key} onClick={()=>setStatus(status===key?'':key)}>
+      <Icon size={17}/><span>{label}</span><strong>{scoped.filter(r=>matches(r.status,key)).length}</strong>
+    </button>)}</div>
+    <div className="tc-list">
+      <div className="tc-tools">
+        <label><Search size={16}/><input type="search" aria-label="搜索任务" placeholder="搜索模型、数据集或运行 ID" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+        <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="任务状态" value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option>{Object.entries({...states,attention:'需关注'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="时间排序" value={order} onChange={e=>setOrder(e.target.value)}><option value="new">最新优先</option><option value="old">最早优先</option></select>
+      </div>
+      <div className="tc-grid tc-labels"><span>模型 / 任务</span><span>测试类型</span><span>状态</span><span>创建时间</span><span>操作</span></div>
+      {visible.map(r=>{
+        const run=local.get(r.runId)
+        const info=[dataset(r,run),r.engine,run?.performance&&`${run.performance.concurrency} 并发`,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
+        return <div key={r.runId} className="tc-grid tc-row">
+          <button className="tc-name" onClick={()=>setSelected(r.runId)}><strong title={model(r)}>{model(r)}</strong><small title={info}>{info}</small></button>
+          <span>{types[r.testType]??r.testType}</span>
+          <div><Badge status={r.status}/>{r.status==='running'&&r.phase&&<small>{phases[r.phase]}</small>}</div>
+          <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{shortDate(r.createdAt)}</time>
+          <div className="tc-actions"><button onClick={()=>setSelected(r.runId)}>详情</button>{run&&r.status==='completed'&&<button onClick={()=>open(r.runId)}>报告</button>}</div>
+        </div>
+      })}
+      {!visible.length?<div className="tc-empty">{rows.length?<>没有匹配的任务　<button onClick={()=>{setQuery('');setType('');setStatus('')}}>清除筛选</button></>:'暂无运行记录'}</div>:<p className="tc-note">显示 {visible.length} / {rows.length} 条</p>}
+    </div>
+    {current&&<TaskDrawer row={current} model={model(current)} run={local.get(selected)} session={session} at={at} close={()=>setSelected('')} open={open}/>}
+  </>
+}
+function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:string;run?:Run;session?:Props;at?:string;close:()=>void;open:Props['open']}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  const [missing,setMissing]=useState(false)
+  useEffect(()=>{const node=dialog.current!;node.showModal();return ()=>node.close()},[])
+  const active=row.status==='running'||row.status==='stopping'
+  const end=row.finishedAt??(active?at??new Date().toISOString():'')
+  const seconds=Math.floor((Date.parse(end)-Date.parse(row.createdAt))/1000)
+  return <dialog ref={dialog} className="tc-drawer" aria-label="任务详情" onCancel={close}>
+    <header className="tc-head"><h2>任务详情</h2><button aria-label="关闭详情" onClick={close}><X size={19}/></button></header>
+    <div className="tc-body"><h3>{model}</h3><Badge status={row.status}/>
+    {active&&row.phase&&<p>{phases[row.phase]}</p>}
+    {run?.progress&&<p>已完成 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
+    <dl><dt>测试类型</dt><dd>{types[row.testType]}</dd><dt>测试内容</dt><dd>{dataset(row,run)||'—'}</dd>
+      <dt>评测引擎</dt><dd>{row.engine??'—'}</dd>
+      {run&&session?<><dt>评测端</dt><dd>{run.location==='local'?'DSH Host 本地':session.machineLabel(run.target??'',run.port)}</dd></>:<><dt>所属会话</dt><dd>{row.currentSession?'本会话':'其他会话'}</dd><dt>清单</dt><dd>{row.currentCatalog?'当前清单':'历史或未绑定清单'}</dd></>}
+      <dt>创建时间</dt><dd>{new Date(row.createdAt).toLocaleString()}</dd>
+      <dt>耗时</dt><dd>{seconds>=0?`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`:'—'}</dd>
+      <dt>运行 ID</dt><dd><code>{row.runId}</code></dd>
+    </dl>
+    {run?.error&&<p className="eval-error">{run.error}</p>}
+    {missing&&<p role="alert">该任务不在本会话最近记录中，请按运行 ID 查询。</p>}
+    </div>
+    {run||row.currentSession?<footer className="tc-actions">
+      {run?.testType==='stability'&&run.status==='running'&&<button disabled={!session?.stop} onClick={()=>{close();session?.stop?.(run)}}>停止长稳</button>}
+      {(run||row.currentSession)&&<button className="primary-button" onClick={()=>{if(!open(row.runId))setMissing(true)}}>{row.status==='completed'?'查看报告':'打开运行记录'}</button>}
+    </footer>:<p className="tc-note">其他会话的任务仅供查看，请前往原会话操作。</p>}
+  </dialog>
+}

@@ -175,8 +175,9 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
         return datasets.length>0&&<button type="button" className="secondary-button" disabled={busy||!ready||outdated} onClick={()=>review({...batch,sessionId},datasets,summary,batch)}>{label}（{datasets.length}）</button>
       }
       return <details className="batch-record" key={batch.batchId} open={isBatchActive(batch)}>
-        <summary><strong>{mixed?'混合':'精度'} · {statusLabels[status]} · 已完成 {done}/{items.length} · 等待 {waiting}</strong> {current&&labelFor(current)}
-          <span>{summary} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
+        <summary><strong>{modelLabel(batch.modelConfig)}</strong>　<b className="tc-badge" data-state={status}>{statusLabels[status]}</b>
+          <span>{mixed?'混合':'精度'}批次 · 已完成 {done}/{items.length} · 等待 {waiting} {current&&` · ${labelFor(current)}`}</span>
+          <span>{batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
           <progress value={done} max={items.length||1} aria-label={mixed?'已完成混合项目':'已完成精度项目'}/>
         </summary>
         <div className="batch-body">
@@ -201,6 +202,6 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
     <header className="card-header"><h2>{title} · {records.length} 批</h2><button className="secondary-button" type="button" onClick={refresh}>刷新批次</button></header>
     {controls(sessionId,!!canConfirm)}
     {records.filter(isBatchActive).map(renderBatch)}
-    {history&&recent.length>0&&<details className="batch-record"><summary>历史批次（{recent.length}）</summary>{recent.map(renderBatch)}</details>}
+    {history&&recent.map(renderBatch)}
   </section>
 }

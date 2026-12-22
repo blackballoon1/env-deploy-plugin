@@ -2,6 +2,7 @@ import {StabilityForm,StabilityReport,type StabilityResult} from './Stability'
 import {LoadMatrix} from './LoadMatrix'
 import {reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
 import {ProjectTasks} from './ProjectTasks'
+import {TaskCenter} from './TaskCenter'
 import {Rates} from './CaseOverview'
 import './workbench.css'
 import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
@@ -27,7 +28,7 @@ const statuses = { running: '执行中',stopping:'停止中',completed: '已完�
 const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: '正在执行评测', collecting: '提取指标与核对样本' }
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
-interface Run { caseCoverage?:RunCases;engine?:string
+export interface Run { caseCoverage?:RunCases;engine?:string
   runId: string; testType: TestType; status: keyof typeof statuses|'stopping'; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
@@ -333,6 +334,8 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   </>
   const current=coverage?.modelConfig===requestModel&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
   const sections=[['home','测试总览',LayoutDashboard],['overview','用例管理',ListChecks],[lastTest,'测试执行',Play],['tasks','任务中心',ListTodo],['reports','测试报告',FileChartColumnIncreasing]] as const
+  const batchProps={onReuseMixed:reuseMixed,sessionId,onOpenRun:openReport,batches,request,labels:accuracyDatasets,catalogVersion:catalog?.version,
+    refresh:()=>setRefresh(i=>i+1),machineLabel,modelLabel,blocked:!!loadError||!!activeRun}
   function runList(items:Run[]){
     return <div className="poc-run-list">{items.map(row=><button type="button" key={row.runId} disabled={batchBusy} onClick={()=>openReport(row.runId)}>
       <strong>{types[row.testType??'accuracy']} · {datasets[row.dataset as keyof typeof datasets]??row.dataset}</strong>
@@ -347,7 +350,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     {executing&&<nav className="log-mode-switch" aria-label="测试类型">{(Object.keys(types) as TestType[]).map(k=><button type="button" disabled={batchBusy} key={k} aria-pressed={kind===k} className={kind===k?'primary-button':'secondary-button'} onClick={()=>changeKind(k)}>{types[k]}</button>)}</nav>}
     {(kind==='home'||kind==='tasks')&&(!sessionId?<p className="slot-empty">请在 DSH 会话内打开测试工作台。</p>:loadError?<p role="alert" className="eval-error">无法刷新，以下可能为上次记录：{loadError}</p>:!runs?<p role="status">正在读取评测记录…</p>:null)}
     {reuseError&&<p role="alert" className="eval-error">{reuseError}</p>}
-    {(kind==='tasks'||executing)&&<BatchCenter onReuseMixed={reuseMixed} sessionId={sessionId} history={kind==='tasks'} onOpenRun={openReport} batches={batches} request={request} labels={accuracyDatasets} catalogVersion={catalog?.version} refresh={()=>setRefresh(i=>i+1)} machineLabel={machineLabel} modelLabel={modelLabel} blocked={!!loadError||!!activeRun}/>}
+    {executing&&<BatchCenter {...batchProps} history={false}/>}
     {kind==='home'?sessionId&&<>
       <section className="surface overview-hero"><header className="overview-title"><div><span className="overview-kicker">POC · QUALITY OVERVIEW</span><h2>测试总览</h2><p>查看测试覆盖、验收结果与当前待办</p></div><select aria-label="统计范围" value={statsModel} onChange={e=>setScope(e.target.value)}><option value="">项目范围（不汇总模型）</option>{configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}</select></header>
         <div className="overview-catalog"><span className="overview-catalog-mark"><ClipboardCheck size={17}/></span><span><strong>{catalog?.name??'正在读取测试清单'}</strong><small>{catalog?`当前基线 · ${shortVersion(catalog.version)}`:'测试覆盖与结果统计'}</small></span><button className="secondary-button" onClick={()=>changeKind('overview')}>查看用例 <span aria-hidden="true">→</span></button></div>
@@ -357,9 +360,10 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         {activeRun?runList([activeRun]):running?'批次进行中':runs?'当前没有运行中的任务。':null}
       </section>
       {(()=>{const failed=runs?.filter(r=>r.status==='failed'||r.status==='incomplete').length??0;const items=[pendingCatalog&&'有待确认的清单版本，请在用例管理中核对。',runs&&!configs.length&&'尚未配置受信模型服务。',runs&&!localAvailable&&!targets.length&&'本地评测不可用，请先登记远程评测机。',failed>0&&`最近记录中有 ${failed} 次运行失败或证据不完整。`].filter(Boolean) as string[];return items.length>0&&<section className="surface overview-card overview-pending"><header className="card-header"><div className="card-title"><span className="overview-alert-dot"/><h2>待处理事项</h2><small>{items.length}</small></div></header><ul>{items.map(item=><li key={item}>{item}</li>)}</ul></section>})()}
-    </>:kind==='tasks'?sessionId&&<><ProjectTasks key={sessionId} sessionId={sessionId} configs={configs} request={request} open={openReport}/><section className="surface"><header className="card-header"><h2>本会话运行记录</h2><button className="secondary-button" onClick={()=>setRefresh(i=>i+1)}>刷新</button></header>
-      {runs?.length?runList(runs):runs&&<p>暂无运行记录。可在测试执行中预览负载。</p>}
-    </section></>:kind==='reports'?<>
+    </>:kind==='tasks'?sessionId&&<TaskCenter key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
+      modelLabel={modelLabel} machineLabel={machineLabel} refresh={batchProps.refresh} create={()=>changeKind(lastTest)} open={openReport}
+      stop={loadError||batchBusy||stopBusy?undefined:setStopRun} batchView={<BatchCenter {...batchProps} history/>}
+      projectView={<ProjectTasks sessionId={sessionId} configs={configs} request={request} open={openReport}/>}/>:kind==='reports'?<>
       {loadError&&<p role="alert" className="eval-error">无法刷新，以下可能为上次记录：{loadError}</p>}
       {sessionId&&runs?.some(row=>row.stabilityResult)&&<section className="surface"><h2>长稳报告 · 本会话</h2>
         {runs.filter(row=>row.testType==='stability'&&row.stabilityResult).map(row=><details className="batch-record" key={row.runId}>
@@ -368,13 +372,6 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         </details>)}
       </section>}
       {sessionId&&<ReportCenter key={sessionId} runs={runs??[]} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
-    {stopRun&&<dialog open className="surface approval-dialog" aria-label="确认停止长稳">
-      <h2>停止继续发起长稳请求？</h2>
-      <p>运行 {stopRun.runId} · {modelLabel(stopRun.modelConfig)} · 仅设置当前运行的停止标记。</p>
-      <p>停止标记不会取消服务端已收到的请求；Worker 会等待在途请求返回后核验已经完成的样本。SSH 通道无法确认时不会报告已停止，请查询运行状态。</p>
-      <footer><button type="button" className="secondary-button" disabled={stopBusy} onClick={()=>setStopRun(undefined)}>继续运行</button>
-        <button type="button" className="primary-button" disabled={stopBusy} onClick={()=>void stopStability()}>{stopBusy?'发送停止信号…':'确认写入停止标记'}</button></footer>
-    </dialog>}
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setScope} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {!sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>
@@ -433,5 +430,12 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     </section>}
     <dialog ref={dialog} onClose={()=>{if(!dialog.current?.open)setReviewed('')}} className="surface approval-dialog" aria-labelledby="eval-confirm"><h2 id="eval-confirm">确认发起真实评测？</h2><p>将在 {location === 'local' ? 'DSH Host 本地' : machineLabel(target)} 使用 {modelLabel(config)} 运行 {datasets[dataset as keyof typeof datasets]} {isPerformance ? '性能评测' : '精度评测'}，消耗推理服务资源。</p><p>{catalog && shortVersion(catalog.version)} · {planText}</p>{isPerformance && planFor===planKey && !loadError && <PerformanceMapping plan={performancePlan}/>} {reviewed && reviewKey!==reviewed && <p role="alert">计划已更新，请取消并重新核对。</p>}<footer><button className="secondary-button" autoFocus onClick={() => dialog.current?.close()}>取消</button><button className="primary-button" disabled={!canStart || reviewed!==reviewKey} onClick={start}>确认并运行</button></footer></dialog>
     </>}
+    {stopRun&&<dialog ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={event=>{if(stopBusy)event.preventDefault();else setStopRun(undefined)}} className="surface approval-dialog" aria-label="确认停止长稳">
+      <h2>停止继续发起长稳请求？</h2>
+      <p>运行 {stopRun.runId} · {modelLabel(stopRun.modelConfig)} · 仅设置当前运行的停止标记。</p>
+      <p>停止标记不会取消服务端已收到的请求；Worker 会等待在途请求返回后核验已经完成的样本。SSH 通道无法确认时不会报告已停止，请查询运行状态。</p>
+      <footer><button type="button" className="secondary-button" disabled={stopBusy} onClick={()=>setStopRun(undefined)}>继续运行</button>
+        <button type="button" className="primary-button" disabled={stopBusy||!!loadError||!runs?.some(r=>r.runId===stopRun.runId&&r.status==='running')} onClick={()=>void stopStability()}>{stopBusy?'发送停止信号…':'确认写入停止标记'}</button></footer>
+    </dialog>}
   </div></div></main>
 }

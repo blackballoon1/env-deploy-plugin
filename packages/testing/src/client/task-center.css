@@ -1,0 +1,96 @@
+.tc {
+  container: tasks / inline-size;
+  min-width:0; color:var(--text); background:var(--surface);
+  font:400 14px/1.55 Inter,"Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+.tc, .tc-project { display:grid; grid-template-columns:minmax(0,1fr); gap:14px }
+.tc-head,.tc-actions,.tc-tabs,.tc-tools,.tc-tools label { display:flex; align-items:center; gap:10px }
+.tc-head { flex-wrap:wrap }
+.tc-head h2 { margin-right:auto; font-size:22px; font-weight:600; line-height:32px }
+.tc .tc-head button,.tc-drawer footer button { display:inline-flex; align-items:center; gap:5px; font-size:13px; min-height:34px; padding:6px 11px }
+.tc-tabs { gap:clamp(12px,3cqi,30px); border-bottom:1px solid var(--border) }
+.tc-tabs button { position:relative; padding:4px 0 10px; font-size:14px; font-weight:500; color:var(--muted) }
+.tc-tabs button[aria-pressed=true] { color:var(--blue); font-weight:600; box-shadow:inset 0 -2px var(--blue) }
+.tc-tabs small { font-size:12px; color:var(--blue); margin-left:5px }
+.tc .tc-note { color:var(--muted); font-size:12px; margin:0 }
+.tc-counts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px }
+.tc-counts button,.tc-list,.tc .batch-center { border-radius:10px; border:1px solid var(--border); background:var(--surface) }
+.tc-counts button { display:grid; grid-template-columns:1fr auto; align-items:center; padding:13px 16px; text-align:left; gap:4px; font-size:13px; color:var(--soft); transition:background-color .15s,border-color .15s }
+.tc-counts svg { grid-column:2; grid-row:1; color:var(--tone,var(--muted)) }
+.tc-counts strong { font-size:26px; line-height:34px; font-weight:600; color:var(--text) }
+.tc-counts button:is(:hover,[aria-pressed=true]) { border-color:color-mix(in srgb,var(--tone,var(--blue)) 48%,var(--border)); background:color-mix(in srgb,var(--tone,var(--blue)) 5%,var(--surface)) }
+.tc-counts button[aria-pressed=true] { box-shadow:inset 0 0 0 1px var(--tone,var(--blue)) }
+.tc [data-state=running] { --tone:var(--blue) }
+.tc [data-state=completed] { --tone:var(--green) }
+.tc [data-state=stopping] { --tone:var(--violet) }
+.tc :is([data-state=incomplete],[data-state=interrupted]) { --tone:var(--amber) }
+.tc :is([data-state=failed],[data-state=attention]) { --tone:var(--red) }
+.tc-badge { display:inline-flex; align-items:center; gap:6px; border-radius:6px; padding:2px 8px; color:var(--tone,var(--soft)); background:color-mix(in srgb,currentColor 9%,transparent); font-size:12px; font-weight:500; white-space:nowrap }
+.tc-badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+.tc-tools { padding:14px; flex-wrap:wrap }
+.tc-tools label,.tc select { border-radius:6px; padding:0 10px; height:34px; background:var(--surface); border:1px solid var(--border-strong); color:var(--soft); font-size:13px; min-width:0; max-width:100% }
+.tc-tools label { flex:1 1 205px; gap:6px }
+.tc-tools label:focus-within { border-color:var(--blue) }
+.tc-tools input { width:100%; min-width:0; color:var(--text); background:none; outline:none; border:0; padding:0 }
+.tc-grid { display:grid; grid-template-columns:minmax(0,1fr) 14% 18% 17% 84px; align-items:center; gap:10px; padding:11px 16px; border-top:1px solid var(--border); font-size:13px; color:var(--soft) }
+.tc-labels { padding-block:8px; background:var(--canvas); color:var(--muted); font-weight:500 }
+.tc-labels span:last-child { text-align:right }
+.tc-row { min-height:68px }
+.tc-row:is(:hover,:focus-within) { background:var(--canvas) }
+.tc-name { text-align:left; min-width:0 }
+.tc-name strong,.tc-row small { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.tc-name strong { font-size:14px; color:var(--text); font-weight:600 }
+.tc-row small,.tc-row time { color:var(--muted); font-size:12px; margin-top:2px }
+.tc-actions { justify-content:flex-end; gap:14px; font-size:13px }
+.tc-actions button:not(.primary-button),.tc-empty button,.tc-name:hover strong { color:var(--blue) }
+.tc-actions button:not(:disabled):hover,.tc-empty button:hover { text-decoration:underline }
+.tc-list .tc-note { padding:10px 16px; border-top:1px solid var(--border) }
+.tc-empty { text-align:center; color:var(--muted); padding:40px 10px }
+.tc .batch-record summary,.tc .batch-item { font-size:13px; padding-block:12px }
+.tc .batch-record summary strong { font-size:14px; font-weight:600 }
+.tc .batch-record summary span { color:var(--muted) }
+.tc .batch-item { flex-wrap:wrap }
+.tc-drawer { position:fixed; inset:0 0 0 auto; margin:0; width:min(420px,100vw); max-width:100%; height:100%; max-height:100%; padding:22px; border:none; border-left:1px solid var(--border); background:var(--surface); color:var(--text); box-shadow:var(--shadow-popup); overflow-wrap:anywhere; font:inherit }
+.tc-drawer::backdrop { background:color-mix(in srgb,var(--text) 20%,transparent) }
+.tc-drawer[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:12px }
+.tc-body { overflow:auto; overscroll-behavior:contain }
+.tc-drawer h2 { font-size:18px }
+.tc-drawer h3 { margin:26px 0 8px; font-size:16px; font-weight:600 }
+.tc-drawer p { margin:12px 0; font-size:13px }
+.tc-drawer dl { display:grid; grid-template-columns:76px minmax(0,1fr); gap:14px; margin:22px 0; padding-block:22px; border-block:1px solid var(--border); font-size:13px }
+.tc-drawer dt { color:var(--muted) }
+.tc-drawer code { font:12px var(--mono); user-select:all }
+@container tasks (max-width:759px) {
+  .tc-counts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+  .tc-counts button { padding:9px 12px; grid-template-columns:auto 1fr auto; gap:6px }
+  .tc-counts svg { grid-column:1 }
+  .tc-counts strong { font-size:21px }
+  .tc-labels { display:none }
+  .tc-grid { grid-template-columns:minmax(0,1fr) auto auto; gap:6px 12px }
+  .tc-name { grid-column:1/3 }
+  .tc-row>div:first-of-type { grid-row:1; grid-column:3; text-align:right; max-width:108px }
+  .tc-tools label { flex-basis:100% }
+  .tc-tools select { flex:1; padding:0 4px }
+}
+@container tasks (max-width:519px) {
+  .tc-head h2 { font-size:18px }
+  .tc .tc-head button { padding:5px 7px }
+  .tc-tabs button { font-size:13px }
+  .tc-tabs small { display:block; margin:0 }
+  .tc-counts svg { display:none }
+  .tc-counts button { grid-template-columns:1fr auto; padding:6px 9px }
+  .tc-tools,.tc-grid { gap:6px; padding:10px }
+  .tc-tools select { font-size:12px; padding:0 }
+  .tc-actions { gap:8px }
+  .tc-row { font-size:12px }
+  .tc-drawer { padding:16px }
+}
+@media (prefers-color-scheme:dark) {
+  .tc { color-scheme:dark; --surface:Canvas; --text:CanvasText; --raised:color-mix(in srgb,CanvasText 9%,Canvas); --canvas:color-mix(in srgb,CanvasText 5%,Canvas); --border:color-mix(in srgb,CanvasText 17%,Canvas); --border-strong:color-mix(in srgb,CanvasText 27%,Canvas); --muted:color-mix(in srgb,CanvasText 70%,Canvas); --soft:color-mix(in srgb,CanvasText 86%,Canvas); --blue:LinkText }
+  .tc [data-state] { --tone:color-mix(in srgb,var(--muted) 40%,CanvasText) }
+  .tc [data-state=running] { --tone:var(--blue) }
+  .tc [data-state=completed] { --tone:color-mix(in srgb,var(--green),CanvasText) }
+  .tc :is([data-state=attention],[data-state=failed]) { --tone:color-mix(in srgb,var(--red),CanvasText) }
+  .tc .primary-button { color:Canvas; background:var(--blue) }
+}
