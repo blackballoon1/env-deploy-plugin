@@ -1,4 +1,5 @@
 import {StrictMode,useEffect,useState} from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import {ChevronDown,Server} from 'lucide-react'
 import {createRoot} from 'react-dom/client'
 import {TestingPanel} from './TestingPanel'
@@ -17,7 +18,7 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
   const url='./test-machines?sessionId='+encodeURIComponent(sessionId)
   async function load(signal?:AbortSignal){
     try{
-      const r=await fetch(url,{credentials:'same-origin',cache:'no-store',signal})
+      const r=await workbenchFetch(url,{signal})
       const d=await machineResponse(r,'list')
       if(signal?.aborted)return
       const rows=d.machines??[]
@@ -29,7 +30,7 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
     setBusy(true);setStatus('')
     try{
       const body=target?{sessionId,action:'remove',target}:{sessionId,hostname:host,username:user,port:Number(port),[method]:secret}
-      const r=await fetch(url,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
+      const r=await workbenchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
       await machineResponse(r,target?'remove':'bind')
       if(!target){setSecret('');setForm(false)}
       setStatus(target?'已解除绑定。':'评测机已登记到当前会话。');await load()

@@ -100,15 +100,23 @@ export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
       }}><Download size={15}/>导出脱敏 JSON</button>
     </header>
     <div className="rc-body">
-      <small>本会话精度与性能 {deliveryRows.length} 条；另有长稳 {stability.length} 条。单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在客户交付中单独勾选。筛选和比较列表包含未核验项，但这些项目不会导出成绩。</small>
+      <div className="rc-stats" aria-label="筛选结果">
+        <span>筛选轮次<b>{rows.length}</b></span>
+        <span>证据完整<b>{valid.length}</b></span>
+        <span>含未通过用例<b className={missed?'rc-failed':undefined}>{missed}</b></span>
+      </div>
       {notice&&<span role="status">{notice}</span>}
       <div className="rc-filters">{keys.map(k=><label key={k}>{fields[k]}<select value={filters[k]} onChange={e=>{setFilters({...filters,[k]:e.target.value});setSelected('');setNotice('')}}>
         <option value="">全部</option>{Array.from(new Set(all.map(r=>r[k]).filter(Boolean))).map(v=><option key={v}>{v}</option>)}
       </select></label>)}</div>
+      <div className="rc-bar"><small>筛选后精度与性能 {deliveryRows.length} 条 · 本会话长稳 {stability.length} 条</small>
+        {keys.some(k=>filters[k])&&<button type="button" className="text-button" onClick={()=>{setFilters({mode:'',model:'',dataset:'',state:''});setSelected('');setNotice('')}}>清除筛选</button>}
+      </div>
+      <details className="rc-notes"><summary>统计与导出说明</summary>单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在客户交付中单独勾选。未核验项可查看，但不导出成绩。</details>
       <DeliveryPanel rows={deliveryRows} stability={stability}/>
-      {rows.length?<><div className="rc-stats"><span>筛选 <b>{rows.length}</b> 轮</span><span>证据完整 <b>{valid.length}</b> 轮</span><span>含未通过用例 <b>{missed}</b> 轮</span></div>
+      {rows.length?<>
         {anchor?<Compare key={anchor.id} anchor={anchor} rows={peers} visible={valid} sessionId={sessionId} appendDraft={appendDraft}/>:<p>当前没有可对比的已核验结果。失败、执行中或缺证据的记录不计分。</p>}
-        <strong>运行明细 · 选择一轮查看相同条件的记录</strong>
+        <div className="rc-bar"><strong>运行明细</strong><small>选择一轮，查看相同条件的记录</small></div>
         {rows.map(row=>{
           const diff=anchor?differences(anchor,row):[]
           return <article className={`rc-item ${anchor===row?'rc-active':''}`} key={row.id}>
@@ -121,7 +129,7 @@ export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
               {onOpenRun&&<button type="button" className="secondary-button" onClick={()=>onOpenRun(row.id)}>原始记录</button>}</div>
             {row.metrics.length>0&&<details><summary>已核对指标（{row.metrics.length}）</summary><dl>{row.metrics.map(m=><div key={m.label}><dt>{m.label}</dt><dd>{number(m.value)} {m.unit}</dd></div>)}</dl></details>}
           </article>
-        })}</>:<p>{all.length?'没有符合筛选条件的记录。':'尚无精度或性能记录。'}</p>}
+        })}</>:<p className="rc-empty">{all.length?'没有符合筛选条件的记录。':'暂无运行记录。请先在「测试执行」中提交测试。'}</p>}
     </div>
   </section>
 }

@@ -67,10 +67,52 @@ for(const kind of ['testing','deployment']) {
     assert.deepEqual(await (await fetch(machines)).json(),{machines:[]})
     assert.equal((await fetch(machines,post({sessionId:'other'}))).status,403)
     assert.equal((await fetch(machines,post({sessionId:session.id},'https://other.invalid'))).status,403)
+    const browserPost=(source,site)=>{
+      const req=post({sessionId:'other'},source)
+      req.headers['sec-fetch-site']=site
+      return fetch(machines,req)
+    }
+    for(const source of ['null','https://public-workbench.invalid']) {
+      const reply=await browserPost(source,'same-origin')
+      assert.equal(reply.status,403)
+      // Passed the origin guard and reached the independent session check.
+      assert.match((await reply.json()).error,/请求会话与当前会话不匹配/)
+    }
+    for(const site of ['cross-site','same-site','none']) {
+      const reply=await browserPost(origin,site)
+      assert.equal(reply.status,403)
+      assert.match((await reply.json()).error,/评测机请求来源校验失败/)
+    }
+    const opaque=await fetch(machines,post({sessionId:session.id},'null'))
+    assert.equal(opaque.status,403)
+    assert.match((await opaque.json()).error,/评测机请求来源校验失败/)
     const invalid=await fetch(machines,post({sessionId:session.id}))
     assert.equal(invalid.status,400)
     assert.match((await invalid.json()).error,/评测机/)
+    const proof=webServer.map.get(route+'/write-token')
+    assert.equal(proof.auth,'required')
+    assert.equal((await proof.resource(request('/write-token'),{principal:{kind:'guest'}})).status,403)
+    const tokenResponse=await proof.resource(request('/write-token'),peer)
+    assert.equal(tokenResponse.headers.get('cache-control'),'no-store')
+    const {writeToken}=await tokenResponse.json()
+    assert.ok(writeToken)
+    const opaquePost=post({sessionId:session.id},'null')
+    opaquePost.headers['x-poc-write-token']=writeToken
+    const accepted=await fetch(machines,opaquePost)
+    assert.equal(accepted.status,400) // missing SSH fields, not an origin rejection
+    assert.match((await accepted.json()).error,/认证信息/)
+    for(const extra of [{origin:'https://other.invalid'},{'sec-fetch-site':'cross-site'},{'x-poc-write-token':'wrong'},{'x-test-guest':'1'}]) {
+      assert.equal((await fetch(machines,{...opaquePost,headers:{...opaquePost.headers,...extra}})).status,403)
+    }
     const api=origin+route+'/evaluations'
+    const upload=api+'?action=preview&sessionId='+session.id+'&filename=baseline.xlsx'
+    const {builtinWorkbookPath}=await import(new URL('./case-catalog.js',entry(kind)))
+    const workbook=await readFile(builtinWorkbookPath)
+    const uploadHeaders={'content-type':'application/octet-stream','x-poc-write-token':writeToken}
+    const preview=await fetch(upload,{method:'POST',headers:uploadHeaders,body:workbook})
+    assert.equal(preview.status,200)
+    assert.ok((await preview.json()).cases.length)
+    assert.equal((await fetch(upload,{method:'POST',headers:{...uploadHeaders,'sec-fetch-site':'cross-site'},body:workbook})).status,403)
     const data=await (await fetch(api+query)).json()
     assert.ok(data.catalog?.cases?.length,JSON.stringify(data.error))
     const evaluate=args=>tools.map.get('run_ascend_evaluation').execute(args,{agent})

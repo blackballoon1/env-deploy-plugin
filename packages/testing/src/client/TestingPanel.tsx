@@ -17,6 +17,7 @@ import type { DraftContext, PrefixDraft } from './dialogue-templates'
 import { CaseCatalogPanel, CaseResults, evaluationAnchor, shortVersion, type Catalog, type Coverage, type CaseRow, type RunCases } from './CaseCatalogPanel'
 import type { TargetMachine } from './evaluator-machine'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {workbenchFetch} from './workbench-fetch'
 import { ClipboardCheck, Target, LayoutDashboard, ListChecks, Play, ListTodo, FileChartColumnIncreasing } from 'lucide-react'
 
 const accuracyDatasets = { gsm8k: 'GSM8K', aime2024: 'AIME 2024', aime2026: 'AIME 2026', livecodebench: 'LiveCodeBench (2024-08 – 2025-05)', ceval: 'C-Eval', mmlu: 'MMLU', gpqa: 'GPQA', math500: 'MATH-500' }
@@ -63,7 +64,7 @@ function PerformanceMetrics({metrics,status,evidence}:{metrics:Run['metrics'];st
 }
 
 async function request(url: string, init: RequestInit) {
-  const response = await fetch(url, {cache: 'no-store', ...init})
+  const response = await workbenchFetch(url, init)
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : `服务返回 HTTP ${response.status}`)
   if (!body) throw new Error('评测服务未返回 JSON。请检查插件后端版本。')
@@ -323,7 +324,8 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const snapshot=probe?.key===probeKey?probe.result:undefined
   useEffect(()=>{setProbe(undefined)},[probeKey])
   const environment=sessionId&&<>
-      <div className="eval-form">
+      <div className="eval-form execution-target">
+        <h3>评测环境</h3>
         <div className="preparation-fields">
           <label>评测端<select disabled={batchBusy} value={location} onChange={e => setLocation(e.target.value as typeof location)}><option value="local" disabled={!localAvailable}>DSH Host 本地</option><option value="ssh">远程评测机（SSH）</option></select></label>
           {location === 'ssh' && <label>评测机<select disabled={batchBusy} required value={target} onChange={e => setTarget(e.target.value)}><option value="">{targets.length?'请选择':'请在页首「评测机」登记'}</option>{targets.map(t => <option key={t} value={t}>{machineLabel(t)}</option>)}</select></label>}
@@ -343,7 +345,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       <span>{row.status==='running'&&row.phase?phases[row.phase]:statuses[row.status]}</span>
     </button>)}</div>
   }
-  return <main className="deployment-panel" aria-label="POC 测试"><div className="panel-scroll"><div className="panel-container eval-panel">
+  return <main className="deployment-panel" aria-label="POC 测试"><div className="panel-scroll"><div className="panel-container eval-panel" data-view={executing?'execution':kind}>
     <header className="testing-heading"><h1>POC 测试</h1>{machineSettings}</header>
     {stopNotice&&<p role="status">{stopNotice}</p>}
     <nav className="poc-sections" aria-label="测试工作台视图">{sections.map(([key,label,Icon])=><button type="button" key={label} disabled={batchBusy} aria-pressed={kind===key} onClick={()=>changeKind(key)}><Icon size={16} aria-hidden="true"/><span>{label}</span></button>)}</nav>
@@ -364,20 +366,21 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       modelLabel={modelLabel} machineLabel={machineLabel} refresh={batchProps.refresh} create={()=>changeKind(lastTest)} open={openReport}
       stop={loadError||batchBusy||stopBusy?undefined:setStopRun} batchView={<BatchCenter {...batchProps} history/>}
       projectView={<ProjectTasks sessionId={sessionId} configs={configs} request={request} open={openReport}/>}/>:kind==='reports'?<>
-      {loadError&&<p role="alert" className="eval-error">无法刷新，以下可能为上次记录：{loadError}</p>}
+      {!sessionId?<p className='slot-empty'>请在 DSH 会话内打开测试报告。</p>:loadError?<p role='alert' className='eval-error'>{runs?'刷新失败，以下为上次记录：':'读取报告失败：'}{loadError} <button type='button' className='text-button' onClick={()=>setRefresh(i=>i+1)}>重试</button></p>:!runs?<p role='status'>正在读取测试报告…</p>:null}
       {sessionId&&runs?.some(row=>row.stabilityResult)&&<section className="surface"><h2>长稳报告 · 本会话</h2>
         {runs.filter(row=>row.testType==='stability'&&row.stabilityResult).map(row=><details className="batch-record" key={row.runId}>
           <summary>{modelLabel(row.modelConfig)} · {new Date(row.createdAt).toLocaleString()} · {statuses[row.status]}</summary>
           <StabilityReport result={row.stabilityResult!}/><button className="secondary-button" onClick={()=>openReport(row.runId)}>查看长稳记录</button>
         </details>)}
       </section>}
-      {sessionId&&<ReportCenter key={sessionId} runs={runs??[]} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
+      {sessionId&&runs&&<ReportCenter key={sessionId} runs={runs} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setScope} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {!sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>
       {environment}
       {running&&<p role="status" className="prefix-insight">本会话正在执行{activeRun?types[activeRun.testType??'accuracy']:'测试批次'}，请在对应测试记录查看进度，完成后可提交下一项。</p>}
-      {!running&&!loadError&&runs&&<p role="status">{!configs.length?'请先配置受信模型服务。':location==='ssh'&&!targets.includes(target)?'请先登记并选择评测机。':''}</p>}
+      {!running&&!loadError&&runs&&(!configs.length||(location==='ssh'&&!targets.includes(target)))&&<p role="status" className="execution-hint">{!configs.length?'请先配置受信模型服务。':'请在页首「评测机」登记机器，再从上方列表选择。'}</p>}
+      <h3 className="execution-load">测试参数</h3>
     {kind==='stability'?catalog&&<>
         <StabilityForm key={probeKey} scope={{sessionId,modelConfig:config,location,...(location==='ssh'?{target}:{}),catalogVersion:catalog.version}}
           request={request} summary={`${modelLabel(config)} · ${draftMachine??'请选择评测机'}`} lock={setBatchBusy} refresh={()=>setRefresh(i=>i+1)}

@@ -44,8 +44,12 @@ async function readBounded(request,max) {
   try {while(true){const {done,value}=await reader.read(); if(done)break; size+=value.length; if(size>max){await reader.cancel();throw new Error('请求过大。')} chunks.push(value)}} finally {reader.releaseLock()}
   return Buffer.concat(chunks,size)
 }
-export function sameOriginWrite(request,url) {
+export function sameOriginWrite(request,url,writeToken) {
   const origin=request.headers.get('origin'),fetchSite=request.headers.get('sec-fetch-site')
+  if(fetchSite && fetchSite!=='same-origin')return false
+  // Embedded clients can omit both browser headers. Only an authenticated
+  // same-origin page can read the token; never accept it over a foreign Origin.
+  const proven=!!writeToken && request.headers.get('x-poc-write-token')===writeToken
   const proxyOrigin=()=>{
     // Trust only standard single-hop proxy metadata; request ownership is also authenticated.
     const forwarded=request.headers.get('forwarded')?.split(',')[0]
@@ -58,17 +62,17 @@ export function sameOriginWrite(request,url) {
   }
   if(origin && origin!=='null') {
     let parsed;try{parsed=new URL(origin)}catch{return false}
-    if(parsed.origin===url.origin)return true
     const external=proxyOrigin()
     // When proxy metadata is present it is authoritative; a mismatch must fail
     // closed rather than falling back to a spoofable Origin/Fetch-Metadata pair.
     if(external)return parsed.origin===external
+    if(parsed.origin===url.origin)return true
     return fetchSite==='same-origin'
   }
-  return fetchSite==='same-origin'
+  return fetchSite==='same-origin'||proven
 }
 
-export function evaluationBindings(service,targets,{catalogs,projects,templatePath,records,evaluator}={}) {
+export function evaluationBindings(service,targets,{catalogs,projects,templatePath,records,evaluator,writeToken}={}) {
   const options = (owner,agent) => {
     const sshTargets=targets.get(agent?.session?.id??owner)??[]
     return {engines:{...engines,evalscope:{...engines.evalscope,configured:!!process.env.DSH_EVALSCOPE_CWD}},performance:performanceOptions,sshTargets,allowedTargets:sshTargets.map(m=>m.target),localAvailable:service.localAvailable,modelConfigs:service.configs?.()??[],datasets:service.datasets?.()??Object.keys(datasetConfigs).filter(id=>id!=='livecodebench')}
@@ -192,7 +196,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
           return json({...opts,batches:queue.batches,...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:describe(owner,c.catalog),pendingCatalog:describe(owner,await catalogs.pending?.(c.project.key)),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg,{...(q.has('caseId')&&{caseId:q.get('caseId')}),...(q.has('caseThreshold')&&{caseThreshold:q.get('caseThreshold')?.trim()?Number(q.get('caseThreshold')):NaN})}),coverage:await management(owner,c,cfg,runs)})})
         }
         if(request.method!=='POST')return json({error:'不支持的方法'},405)
-        if(!sameOriginWrite(request,url))return json({error:`需要同源导入（请求 Origin: ${request.headers.get('origin')||'missing'}，目标 Host: ${url.host}）。请从已登录的 POC 工作台原页面重试；若使用反向代理，确认 Origin 与外部工作台地址一致，并正确转发 Host/Forwarded 头。`},403)
+        if(!sameOriginWrite(request,url,writeToken))return json({error:`${q.get('action')==='preview'?'需要同源导入':'评测请求来源校验失败'}。请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。`},403)
         if(q.get('action')==='preview'){
           if(request.headers.get('content-type')!=='application/octet-stream')return json({error:'需要 XLSX 二进制文件。'},415)
           const {project}=await context(ownerId(q.get('sessionId')));return json(describe(q.get('sessionId'),await catalogs.preview(project.key,await readBounded(request,Math.min(workbookLimit,maxImportBodyBytes)),q.get('filename')||'项目清单.xlsx')))

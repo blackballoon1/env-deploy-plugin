@@ -4,7 +4,8 @@ import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {createEvaluationService} from './evaluation.js'
 import {createCaseRecords} from './case-management.js'
-import {evaluationBindings} from './evaluation-api.js'
+import {randomBytes} from 'node:crypto'
+import {evaluationBindings,sameOriginWrite} from './evaluation-api.js'
 import {evaluationProjects} from './evaluation-project.js'
 import {createCaseCatalog,templateWorkbookPath} from './case-catalog.js'
 import {ownerResource} from './infrastructure/http/workbench-access.js'
@@ -30,7 +31,12 @@ export async function apply(ctx){
  const evaluator=createTestEvaluator({profileDir}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
    const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run,
      sshStopStability:(target,{runId,sessionId,port})=>evaluator.requestStabilityStop(sessionId,target,{runId,port})})
- const evaluation=evaluationBindings(service,targets,{records,catalogs,projects,templatePath:templateWorkbookPath,evaluator})
+  const writeToken=randomBytes(32).toString('hex')
+  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/write-token`,auth:'required',resource:ownerResource(ctx.connection,async request=>{
+    if(request.method!=='GET')return new Response(null,{status:405})
+    return Response.json({writeToken},{headers:{'cache-control':'no-store','cross-origin-resource-policy':'same-origin','x-content-type-options':'nosniff'}})
+  })}))
+  const evaluation=evaluationBindings(service,targets,{records,catalogs,projects,templatePath:templateWorkbookPath,evaluator,writeToken})
  ctx.effect(()=>()=>service.dispose());ctx.effect(()=>()=>evaluator.dispose());ctx.effect(()=>registerTestMachineTool(ctx,evaluator));ctx.effect(()=>evaluation.tool(ctx))
  const bodyLimit=128*1024
  async function readBoundedJson(request){const len=Number(request.headers.get('content-length')??0);if(Number.isFinite(len)&&len>bodyLimit)throw Error('评测机登记请求体过大。');const reader=request.body?.getReader();if(!reader)throw Error('请求体为空。');const chunks=[];let total=0;try{while(true){const{done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>bodyLimit){await reader.cancel();throw Error('评测机登记请求体过大。')}chunks.push(value)}}finally{reader.releaseLock?.()}const bytes=new Uint8Array(total);let off=0;for(const c of chunks){bytes.set(c,off);off+=c.byteLength}return JSON.parse(new TextDecoder().decode(bytes))}
@@ -40,7 +46,9 @@ export async function apply(ctx){
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/test-machines`,auth:'required',handler:apiHandler(safe(async(request,peer)=>{
     const url=new URL(request.url),sessionId=url.searchParams.get('sessionId'),session=await owner(sessionId);if(peer?.session?.id&&peer.session.id!==session.id)return Response.json({error:'请求会话与当前登录会话不匹配。'},{status:403})
     if(request.method==='GET')return Response.json({machines:targets.get(session.id)},{headers:{'cache-control':'no-store'}})
-    if(request.method!=='POST'||request.headers.get('origin')!==url.origin||!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'需要同源评测机登记。'},{status:403})
+     if(request.method!=='POST')return Response.json({error:'评测机接口仅支持查询和提交。'},{status:405,headers:{allow:'GET, POST'}})
+     if(!sameOriginWrite(request,url,writeToken))return Response.json({error:'评测机请求来源校验失败，请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。'},{status:403})
+     if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'评测机登记需要 JSON 请求。'},{status:415})
     const input=await readBoundedJson(request);if(input.sessionId!==session.id)return Response.json({error:'请求会话与当前会话不匹配。'},{status:403})
     if(input.action==='remove'){evaluator.remove(session.id,input.target);return Response.json({removed:true},{headers:{'cache-control':'no-store'}})}
     const{sessionId:_sid,action:_action,...data}=input;return Response.json({machine:await evaluator.register(data,session.id,{signal:request.signal})},{status:201,headers:{'cache-control':'no-store'}})
