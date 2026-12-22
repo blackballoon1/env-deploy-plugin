@@ -51,6 +51,20 @@ test('chat plan is zero traffic, web and chat share confirmed performance runs a
   assert.deepEqual((await chat({action:'coverage',modelConfig:'chat'})).coveredIds,[])
   assert.equal(executions,1)
 })
+test('GSM8K reports conflicting authorized hyphenated configs by filename',async t=>{
+  const rootDir=await mkdtemp(join(tmpdir(),'perf-config-'))
+  t.after(()=>rm(rootDir,{recursive:true,force:true}))
+  await writeFile(join(rootDir,'allowed-model-configs.json'),'["qwen3-6","../bad"]')
+  let finish
+  const done=new Promise(resolve=>{finish=resolve})
+  const service=createEvaluationService({rootDir,platform:'linux',executeRun:async()=>({failure:'model-conflict'}),
+    onUpdate:(_,run)=>{if(run.finishedAt)finish(run)}})
+  assert.ok(!service.configs().includes('../bad'))
+  await service.start('test',{...load,modelConfig:'qwen3-6',location:'local',confirmed:true})
+  const run=await done
+  assert.equal(run.status,'failed')
+  assert.match(run.error,/内容不同的 qwen3-6\.py/)
+})
 test('TextVQA is performance-only, capped at one conservative batch, and never scored',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'perf-textvqa-'));t.after(()=>rm(dir,{recursive:true,force:true}))
   await writeFile(join(dir,'allowed-model-configs.json'),'["chat"]')

@@ -13,6 +13,7 @@ export const builtinWorkbookPath = fileURLToPath(new URL('../resources/baselines
 export const templateWorkbookPath = builtinWorkbookPath
 export {maxWorkbookBytes}
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const workbookVersion = (bytes,mapping) => 'xlsx-'+(mapping?hash(JSON.stringify([hash(bytes),mapping])):hash(bytes))
 const isVersion = value => typeof value === 'string' && /^(?:xlsx|rules)-[0-9a-f]{64}$/.test(value)
 const absent = e => e.code === 'ENOENT'
 // Administrator-authored execution contract. Never infer parameters or acceptance from
@@ -109,7 +110,7 @@ export function createCaseCatalog(rootDir) {
       }
       if(!isVersion(source.version)||!source.version.startsWith('xlsx-'))throw Error('缺少上传的原始清单。')
       const bytes=await readFile(join(dir,source.version+'.xlsx')).catch(()=>{throw Error('无法读取原始清单。')})
-      if('xlsx-'+hash(bytes)!==source.version)throw Error('原始清单校验失败。')
+      if(workbookVersion(bytes,source.columnMapping)!==source.version)throw Error('原始清单校验失败。')
       return resultWorkbook(bytes,active,coverage)
     },
     async active(owner) {
@@ -125,19 +126,24 @@ export function createCaseCatalog(rootDir) {
       try { const v=JSON.parse(await readFile(join(dir,'preview.json'),utf8)); return v ? getVersion(dir,v) : null }
       catch(e) {if(absent(e)) return null; throw e}
     },
-    async preview(owner,input,filename) {
+    async preview(owner,input,filename,mapping) {
       const dir = directory(owner)
       if (!(input instanceof Uint8Array) || !input.length || input.byteLength > maxWorkbookBytes) throw new Error('需要不超过 10 MiB 的 XLSX 文件')
-      const bytes = Buffer.from(input), version = 'xlsx-'+hash(bytes)
+      if(mapping!==undefined){
+        if(!Array.isArray(mapping)||![1,8].includes(mapping.length)||!mapping.every(Number.isSafeInteger)||mapping[0]<1||mapping[0]>5001)
+          throw Error('用例 Excel：表头行或列映射格式错误。')
+        mapping=[...mapping]
+      }
+      const bytes = Buffer.from(input), version = workbookVersion(bytes,mapping)
       const previous = locks.get(dir) || Promise.resolve()
       const task = previous.catch(()=>{}).then(async()=>{
         await mkdir(dir,{recursive:true,mode:0o700})
         const existing = await readdir(dir)
         if(existing.includes(version+'.json')) {await atomicJson(join(dir,'preview.json'),version); return getVersion(dir,version)}
         if(existing.filter(n=>isVersion(n.slice(0,-5)) && n.endsWith('.json')).length >= 64) throw new Error('本会话清单版本数达到上限（64）')
-        const parsed = await parseCaseWorkbook(bytes)
+        const parsed = await parseCaseWorkbook(bytes,mapping)
         const safeName = typeof filename === 'string' ? filename.split(/[\\/]/).pop()?.replace(/[\x00-\x1f\x7f]/g,'').slice(0,120) : undefined
-        const catalog = {version,source:'uploaded',...parsed,...(safeName ? {name:safeName} : {})}
+        const catalog = {version,source:'uploaded',...parsed,...(mapping&&{columnMapping:mapping}),...(safeName ? {name:safeName} : {})}
         // Immutable original bytes first; only a completed manifest makes the preview activatable.
         const enriched={...catalog,...describeCatalog(catalog,Object.keys(datasetConfigs),verifiedSplitLabel)}
         const original = join(dir,version+'.xlsx'), temp = original+'.'+randomUUID()+'.tmp'

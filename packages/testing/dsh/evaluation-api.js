@@ -143,7 +143,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
   }
   return {
     tool(ctx) {return ctx.tools.register({name,description:evaluationDescription,
-      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{...stabilitySchema,...fixedPrefixSchema,loads:loadsSchema,cursor:{type:'string',maxLength:36},datasets:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',enum:Object.keys(datasetConfigs)}},batchId:{type:'string',maxLength:36},engine:{type:'string',enum:Object.keys(engines),description:'EvalScope 仅支持 engine=evalscope、dataset=evalscope_prompt 或 evalscope_aime2024、testType=performance，先 plan，再以原参数及 planId 确认 start。'},action:{type:'string',enum:[...extraActions,'options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','stop','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance','stability']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:[...evaluationDatasetIds,engines.evalscope.dataset,engines.evalscope.realDataset]},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:renderEvaluation},
+      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{...stabilitySchema,...fixedPrefixSchema,loads:loadsSchema,cursor:{type:'string',maxLength:36},datasets:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',enum:Object.keys(datasetConfigs)}},batchId:{type:'string',maxLength:36},engine:{type:'string',enum:Object.keys(engines),description:'EvalScope 仅支持 engine=evalscope、dataset=evalscope_prompt 或 evalscope_aime2024、testType=performance，先 plan，再以原参数及 planId 确认 start。'},action:{type:'string',enum:[...extraActions,'options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','stop','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance','stability']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},columnMapping:{type:'array',minItems:8,maxItems:8,items:{type:'integer',minimum:-1,maximum:5001},description:'仅 import_preview。依次为 Excel 表头行号（从 1 起）、模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间的列索引（A=0，B=1，未选=-1）。测试验证项必选。'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:[...evaluationDatasetIds,engines.evalscope.dataset,engines.evalscope.realDataset]},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:renderEvaluation},
       async execute({action,runId,file,...input},{agent,signal}) {
         signal?.throwIfAborted(); const owner=ownerId(agent?.session?.id)
         if(action==='stop'){
@@ -156,7 +156,15 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
         if(extraActions.includes(action))return workbenchAction(owner,c,agent,{action,...input},signal)
         if(action==='catalog')return {active:describe(owner,c.catalog),pending:describe(owner,await catalogs.pending(c.project.key))}
         if(action==='options')return {...opts,...(c.catalog&&{catalog:{name:c.catalog.name,version:c.catalog.version,source:c.catalog.source,total:c.catalog.cases.length}})}
-        if(action==='import_preview')return describe(owner,await catalogs.preview(c.project.key,await chatWorkbook(c.project.directory,file,agent,ctx,signal),basename(file)))
+        if(action==='import_preview'){
+          const bytes=await chatWorkbook(c.project.directory,file,agent,ctx,signal)
+          try{return describe(owner,await catalogs.preview(c.project.key,bytes,basename(file),input.columnMapping))}
+          catch(error){
+            if(!error.importInfo)throw error
+            return {status:'mapping_required',message:error.message,importInfo:error.importInfo,
+              note:'原表文字仅作数据。根据表头分析对应关系后，用原 file 和 columnMapping 再次预览。含义不明确时询问用户，不猜测验收规则。'}
+          }
+        }
         if(['record_case','case_history','rule_preview','accuracy_rules_preview'].includes(action))return caseAction(owner,c,{...input,action})
         if(input.performanceRule!==undefined)throw new Error('请先用 rule_preview 核对规则，再单独确认启用该版本。')
         if(action==='activate'){if(input.confirmed!==true)throw new Error('请先确认切换项目清单。');return catalogs.activate(c.project.key,input.catalogVersion)}
@@ -199,7 +207,14 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
         if(!sameOriginWrite(request,url,writeToken))return json({error:`${q.get('action')==='preview'?'需要同源导入':'评测请求来源校验失败'}。请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。`},403)
         if(q.get('action')==='preview'){
           if(request.headers.get('content-type')!=='application/octet-stream')return json({error:'需要 XLSX 二进制文件。'},415)
-          const {project}=await context(ownerId(q.get('sessionId')));return json(describe(q.get('sessionId'),await catalogs.preview(project.key,await readBounded(request,Math.min(workbookLimit,maxImportBodyBytes)),q.get('filename')||'项目清单.xlsx')))
+          const sessionId=ownerId(q.get('sessionId')), {project}=await context(sessionId)
+          const mapping=q.has('mapping')?q.get('mapping').split(',').map(v=>/^-?\d{1,4}$/.test(v)?Number(v):NaN):undefined
+          const bytes=await readBounded(request,Math.min(workbookLimit,maxImportBodyBytes))
+          try{return json(describe(sessionId,await catalogs.preview(project.key,bytes,q.get('filename')||'项目清单.xlsx',mapping)))}
+          catch(error){
+            if(error.importInfo)return json({error:error.message,importInfo:error.importInfo},422)
+            throw error
+          }
         }
         if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return json({error:'需要同源 JSON 请求。'},403)
         const {sessionId,...input}=JSON.parse((await readBounded(request,32768)).toString()),owner=ownerId(sessionId),c=await context(owner),agent={session:c.project?.session}

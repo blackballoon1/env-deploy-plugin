@@ -10,6 +10,16 @@ export const engines = Object.freeze({
     dependencies:['aiohttp','openai'], requiredVersion:'1.16.0',
     recommendation:'测重复提示词或 AIME 2024 真实题面性能。独立计量，不计用例覆盖。'},
 })
+export function modelConfigIssue(code,name) {
+  const file = name + '.py'
+  switch (code) {
+    case 'model-root': return '未找到模型配置目录。请核对评测机的 DSH_AISBENCH_CWD 对应工作目录，其下应有 ais_bench/benchmark/configs/models。'
+    case 'model-missing': return `在工作目录的 ais_bench/benchmark/configs/models 及其子目录未找到 ${file}。请核对文件名与授权配置短名（区分大小写、连字符和下划线）。`
+    case 'model-conflict': return `找到多份内容不同的 ${file}。请将冲突文件移出模型目录，或为目标配置使用单独的授权短名。`
+    case 'model-invalid': return `无法安全读取 ${file}。请核对目录权限、链接目标和文件大小。模型目录须为真实目录，配置须为目录内可读的非空普通文件，最大 64 KiB。`
+  }
+}
+
 const probe = new URL('../environment-worker.py',import.meta.url)
 export const workerFiles = Object.freeze({
   inspect_aisbench:probe, inspect_evalscope:probe, inspect_fixed:probe,

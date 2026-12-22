@@ -75,19 +75,67 @@ def distributions(names, executable=None):
     return {name: found.pop() if len(found) == 1 else None for name, found in versions.items()}
 
 
-def model_file(cwd, model):
+# Standalone workers are sent as one script. Keep this resolver identical across all three.
+class ModelConfigError(ValueError):
+    pass
+
+
+def model_bytes(cwd, name):
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', name):
+        raise ModelConfigError('model-invalid')
+    root = cwd / 'ais_bench/benchmark/configs/models'
+    data = None
+    try:
+        if not root.is_dir():
+            raise ModelConfigError('model-root')
+        if not root.is_absolute() or '..' in root.parts or any(
+                p.is_symlink() or (hasattr(p, 'is_junction') and p.is_junction())
+                for p in (root, *root.parents)):
+            raise ModelConfigError('model-invalid')
+        root = root.resolve(strict=True)
+
+        def fail(error):
+            raise error
+        for folder, _, files in os.walk(root, onerror=fail):
+            if name + '.py' not in files:
+                continue
+            # Only accept aliases whose final regular file stays inside the model tree.
+            path = (Path(folder) / (name + '.py')).resolve(strict=True)
+            if root not in path.parents or not stat.S_ISREG(path.lstat().st_mode):
+                raise ModelConfigError('model-invalid')
+            flags = getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+            with open(path, 'rb', opener=lambda p, mode: os.open(p, mode | flags)) as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+                    raise ModelConfigError('model-invalid')
+                candidate = src.read(65537)
+            if len(candidate) != info.st_size:
+                raise ModelConfigError('model-invalid')
+            if data is not None and data != candidate:
+                raise ModelConfigError('model-conflict')
+            data = candidate
+    except (OSError, RuntimeError) as error:
+        raise ModelConfigError('model-invalid') from error
+    if data is None:
+        raise ModelConfigError('model-missing')
+    return data
+
+
+def probe_model(cwd, model, result):
     if not model:
         return None
-    root = cwd / 'ais_bench/benchmark/configs/models'
-    files = list(islice(root.rglob(model + '.py'), 2))
-    return files[0] if len(files) == 1 and regular(files[0]) else None
+    try:
+        return model_bytes(cwd, model)
+    except ModelConfigError as error:
+        result['modelIssue'] = str(error)
+        return None
 
 
-def tokenizer(model_path):
-    if not model_path:
+def tokenizer(data):
+    if not data:
         return None
     try:
-        tree = ast.parse(small_file(model_path, 65536).decode('utf8'))
+        tree = ast.parse(data.decode('utf8'))
         paths = [k.value for node in tree.body if isinstance(node, ast.Assign)
                  and len(node.targets) == 1 and getattr(node.targets[0], 'id', '') == 'models'
                  and isinstance(node.value, ast.List) and len(node.value.elts) == 1
@@ -196,7 +244,7 @@ def dataset_files(key, root, gsm, parts):
 
 def inspect(args):
     engine, model, configured = args['engine'], args.get('modelConfig'), args.get('cwd')
-    if model is not None and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,119}', model):
+    if model is not None and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', model):
         raise ValueError('model')
     result = {'engine':engine,'python':'.'.join(map(str, sys.version_info[:3]))}
     if engine == 'evalscope':
@@ -207,9 +255,9 @@ def inspect(args):
         result.update(version=versions.pop('evalscope'), dependencies=versions, cwd=bool(cwd and cwd.is_dir()), model=mapping(cwd, model))
     elif engine == 'fixed':
         cwd = Path(configured or '/tmp/poc/bench/benchmark')
-        path = model_file(cwd, model) if cwd.is_absolute() else None
+        config = probe_model(cwd, model, result)
         result.update(version=distributions(('tokenizers',))['tokenizers'], cwd=cwd.is_absolute() and cwd.is_dir(),
-                      model=bool(path) if model else None, tokenizer=tokenizer(path))
+                      model=bool(config) if model else None, tokenizer=tokenizer(config))
     elif engine == 'aisbench':
         base = Path('/tmp/poc/bench')
         installed = base / '.venv/bin/ais_bench'
@@ -223,7 +271,7 @@ def inspect(args):
         templates = cwd / 'ais_bench/benchmark/configs/datasets'
         versions = distributions(('ais_bench', 'ais_bench_benchmark', 'mmengine', 'torch', 'transformers'), cli) if cli else {}
         tools = {versions.pop(name, None) for name in ('ais_bench', 'ais_bench_benchmark')} - {None}
-        result.update(cli=bool(cli), cwd=cwd.is_dir(), model=bool(model_file(cwd, model)) if model else None,
+        result.update(cli=bool(cli), cwd=cwd.is_dir(), model=bool(probe_model(cwd, model, result)) if model else None,
                       version=tools.pop() if len(tools) == 1 else None, dependencies=versions)
         datasets = {}
         for key, template in args['templates'].items():

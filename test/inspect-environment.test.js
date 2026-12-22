@@ -21,6 +21,13 @@ const reply=result=>{
   return child
 }
 
+test('standalone environment, fixed and AISBench workers share model resolution rules',async()=>{
+  const resolver=source=>source.match(/class ModelConfigError[\s\S]*?\n    return data\n/)[0]
+  for(const file of [workerFiles.fixed,workerFiles.aisbench]){
+    assert.equal(resolver(await readFile(file,'utf8')),resolver(script))
+  }
+})
+
 test('environment check rejects foreign targets, models, commands and local bypass before dispatch',async()=>{
   let calls=0
   for(const patch of [{target:'other'},{modelConfig:'other'},{command:'anything'},{location:'local'},{target:undefined},{cwd:'/tmp'},{engine:'aisbench'}]){

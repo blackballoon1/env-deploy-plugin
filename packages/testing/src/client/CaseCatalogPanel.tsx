@@ -1,4 +1,5 @@
 import {CaseList,moduleName,type CaseMemory} from './CaseList'
+import {MappingSummary,WorkbookMapping,type ImportInfo} from './WorkbookMapping'
 import {DraftLaunch} from './DraftLaunch'
 import {CatalogPlan,type PlanInspection} from './CatalogPlan'
 import {contextDraft,type DraftContext} from './dialogue-templates'
@@ -10,7 +11,7 @@ import type {CaseStatus,Totals,PerformanceRule,Prefill} from './case-types'
 import {ChevronDown,ClipboardList,Download,FileUp,Ellipsis,ListChecks,Network,Sparkles} from 'lucide-react'
 export type Kind='accuracy'|'performance'|'stability'|'reliability'|'other'
 export interface CaseRow {schema?:'poc-v1'|'poc-v2'|'legacy-v1';id:string;title:string;kind:Kind;module?:string;steps?:string;result?:string;preconditions?:string;expectedResult?:string;executedAt?:string;dataset?:string;scope?:string;threshold?:number|null;performanceRule?:PerformanceRule}
-export interface Catalog {name:string;version:string;source:string;cases:CaseRow[];capabilities?:TestCapability[];recommendations?:Recommendation[]}
+export interface Catalog {importInfo?:ImportInfo;name:string;version:string;source:string;cases:CaseRow[];capabilities?:TestCapability[];recommendations?:Recommendation[]}
 type CaseEvidence={id:string;at?:string;runId?:string;status:string;score?:number;samples?:{expected:number;valid:number;correct:number};metrics?:{metric:string;value:number;unit:string}[]}
 export interface Coverage extends Totals {modelConfig:string;catalogVersion?:string;coveredIds:string[];byModule?:(Totals&{module:string})[];caseResults?:CaseEvidence[];rows?:CaseStatus[]}
 export interface RunCases {catalogVersion:string;name:string;planned:number;covered:number;cases:(CaseRow&{status:string;reason:string;score?:number;metrics?:{metric:string;value:number;unit:string}[]})[]}
@@ -46,11 +47,31 @@ export function CaseCatalogPanel({inspection,memory,returnId,sessionId,catalog,p
    }catch(e){setMsg(e instanceof Error?e.message:'原表副本生成失败。')}
    finally{setBusy(false)}
  }
+ const [mapping,setMapping]=useState<ImportInfo>()
+ const upload=useRef<{file:File;sessionId:string;version?:string}|undefined>(undefined)
  const [review,setReview]=useState(false)
  const current=coverage?.modelConfig===(config||'__project__')&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
  useEffect(()=>{setDraft(pendingCatalog??undefined);if(!pendingCatalog)setReview(false);setReset(false)},[pendingCatalog?.version,catalog?.version])
  async function call(url:string,init:RequestInit){const r=await workbenchFetch(url,init),text=await r.text();let data:any;try{data=JSON.parse(text)}catch{throw Error(`清单接口未返回有效 JSON（HTTP ${r.status}）。`)}if(!r.ok)throw Error(data?.error||`清单操作失败（HTTP ${r.status}）`);return data}
- async function preview(file:File){setMsg('');setChangedCase('');setReview(false);setReset(false);setBusy(true);try{if(!file.name.toLowerCase().endsWith('.xlsx')||file.size>10*1024*1024)throw Error('请选择不超过 10 MiB 的 .xlsx 文件。');setDraft(await call(`./evaluations?${new URLSearchParams({action:'preview',sessionId,filename:file.name})}`,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file}));setReview(true);setMsg('已解析用例预览；尚未替换当前启用基线。请核对原文。')}catch(e){setMsg(e instanceof Error?e.message:'无法读取清单预览，请检查网络响应。')}finally{setBusy(false)}}
+ async function preview(file:File,indices?:number[]){
+   setMsg('');setChangedCase('');setReset(false);setBusy(true)
+   if(!indices){setReview(false);setDraft(undefined);setMapping(undefined);upload.current={file,sessionId}}
+   try{
+     if(!file.name.toLowerCase().endsWith('.xlsx')||file.size>10*1024*1024)throw Error('请选择不超过 10 MiB 的 .xlsx 文件。')
+     const params=new URLSearchParams({action:'preview',sessionId,filename:file.name})
+     if(indices)params.set('mapping',indices.join(','))
+     const response=await workbenchFetch('./evaluations?'+params,{method:'POST',headers:{'content-type':'application/octet-stream'},body:file})
+     const data=await response.json().catch(()=>{throw Error(`清单接口未返回有效 JSON（HTTP ${response.status}）。`)})
+     if(!response.ok){
+       if(response.status===422&&data.importInfo)setMapping(data.importInfo)
+       throw Error(data.error||'无法读取清单预览。')
+     }
+     upload.current={file,sessionId,version:data.version}
+     setMapping(undefined);setDraft(data);setReview(true)
+     setMsg('已解析用例预览，尚未替换当前启用基线。请核对原文和列对应关系。')
+   }catch(e){setMsg(e instanceof Error?e.message:'无法读取清单预览，请检查网络响应。')}
+   finally{setBusy(false)}
+ }
  async function activate(version:string){setBusy(true);try{const c=await call('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,action:'activate',catalogVersion:version,confirmed:true})});setDraft(undefined);setReview(false);setReset(false);setChangedCase('');setSection('cases');setMsg(`已启用 ${c.name}；后续测试会以此基线关联证据。`);onChange()}catch(e){setMsg((e as Error).message)}finally{setBusy(false)}}
  function openCase(id:string){
    setSection('cases');setChangedCase(id)
@@ -67,7 +88,7 @@ export function CaseCatalogPanel({inspection,memory,returnId,sessionId,catalog,p
       </div>
     </div>
     <div className="poc-baseline-actions" role="group" aria-label="清单操作">
-      <label className="secondary-button poc-upload-button" title="XLSX ≤ 10 MiB · 导入后先预览，确认后生效" aria-disabled={busy}><FileUp size={15}/>导入清单
+      <label className="secondary-button poc-upload-button" title="单工作表 XLSX ≤ 10 MiB · 自动识别表头，支持手动选列" aria-disabled={busy}><FileUp size={15}/>导入清单
         <input type="file" aria-label="导入清单" accept=".xlsx" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void preview(file)}}/>
       </label>
       {!(draft&&review)&&<>
@@ -93,8 +114,13 @@ export function CaseCatalogPanel({inspection,memory,returnId,sessionId,catalog,p
   </header>}
   <div className="surface eval-form poc-manager-body">
  {msg&&<p role="status" className="poc-manager-message">{msg}</p>}
- {draft&&!review&&<button className="secondary-button" onClick={()=>{setMsg('');setReview(true)}}>查看待启用清单 · {draft.name}（{draft.cases.length} 条）</button>}
- {draft&&review&&<section ref={previewRef} className="poc-draft-panel"><header><div><strong>待启用：{draft.name}</strong><small>{shortVersion(draft.version)} · {draft.cases.length} 条</small></div><span>尚未启用</span></header><p>确认将替换整份清单，不只替换筛选出的用例。历史记录保留。</p><div className="poc-draft-actions"><button disabled={busy} className="primary-button" onClick={()=>void activate(draft.version)}>确认启用此清单</button><button className="secondary-button" disabled={busy} onClick={()=>{setReview(false);setMsg('已收起预览；当前基线未改变。')}}>收起预览</button></div><PendingRows key={draft.version} draft={draft} focus={changedCase}/></section>}
+ {mapping&&upload.current?.sessionId===sessionId&&<WorkbookMapping key={mapping.row} info={mapping} busy={busy}
+   submit={indices=>{if(upload.current?.sessionId===sessionId)void preview(upload.current.file,indices)}}
+   cancel={()=>{setMapping(undefined);setMsg('已取消调整，未更改启用清单。')}}/>}
+ {draft&&!mapping&&!review&&<button className="secondary-button" onClick={()=>{setMsg('');setReview(true)}}>查看待启用清单 · {draft.name}（{draft.cases.length} 条）</button>}
+ {draft&&!mapping&&review&&<section ref={previewRef} className="poc-draft-panel"><header><div><strong>待启用：{draft.name}</strong><small>{shortVersion(draft.version)} · {draft.cases.length} 条</small></div><span>尚未启用</span></header>
+ {draft.importInfo&&<MappingSummary info={draft.importInfo} edit={upload.current?.sessionId===sessionId&&upload.current.version===draft.version?()=>setMapping(draft.importInfo):undefined}/>}
+ <p>确认将替换整份清单，不只替换筛选出的用例。历史记录保留。</p><div className="poc-draft-actions"><button disabled={busy} className="primary-button" onClick={()=>void activate(draft.version)}>确认启用此清单</button><button className="secondary-button" disabled={busy} onClick={()=>{setReview(false);setMsg('已收起预览；当前基线未改变。')}}>收起预览</button></div><PendingRows key={draft.version} draft={draft} focus={changedCase}/></section>}
  <div className="case-active" hidden={!!draft&&review}>
  {catalog?<>
  <section className="case-summary" aria-label="覆盖率与通过率">

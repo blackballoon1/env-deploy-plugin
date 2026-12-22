@@ -34,7 +34,7 @@ def unique(pairs):
 def configuration(payload):
     require(isinstance(payload, dict) and set(payload) == {'runId', 'modelConfig', 'cwd', 'stability'})
     require(str(UUID(payload['runId'])) == payload['runId'])
-    require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,119}', payload['modelConfig']))
+    require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', payload['modelConfig']))
     load = payload['stability']
     require(isinstance(load, dict) and set(load) == set(LIMITS))
     for name, (low, high) in LIMITS.items():

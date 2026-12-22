@@ -1,3 +1,4 @@
+import {columnName,suggestColumns} from '../../domain/workbook-columns.js'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
 import { SaxesParser } from 'saxes'
@@ -34,7 +35,8 @@ function parseXml(xml, onOpen, onText, onClose) {
   p.write(xml).close()
 }
 
-function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}) {
+function table(xml, shared, percentStyles, {layout,mapping,metadata}) {
+  const numbers=[], merges=[]
   const rows = []; let cells, cell, capture = false, lastRow = 0
   parseXml(xml,(t,a,depth,end)=>{
     if (depth === 1 && (t.local !== 'worksheet' || t.uri !== sheetNS)) fail('工作表格式不正确')
@@ -43,15 +45,20 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}
       if(!t.isSelfClosing)fail('无法更新工作表范围')
       layout.dimension=[xml.lastIndexOf('<',end-1),end]
     }
+    if(t.local==='mergeCell'){
+      const match=/^([A-Z]{1,2})([1-9]\d*):([A-Z]{1,2})([1-9]\d*)$/.exec(a.ref||'')
+      if(match&&match[1]===match[3])merges.push([match[1],Number(match[2]),Number(match[4])])
+    }
     if (t.local === 'row') {
       const rn = Number(a.r)
       if (cells || !Number.isSafeInteger(rn) || rn <= lastRow || rn > 5001) fail('行号非法或超过 5000 条用例')
       lastRow = rn; cells = []
     }
     if (t.local === 'c') {
-      const ref = /^([A-Z])([1-9]\d*)$/.exec(a.r || '')
-      if (!cells || cell || !ref || Number(ref[2]) !== lastRow || ref[1] > 'P') fail('单元格超出清单范围')
-      const index = ref[1].charCodeAt(0)-65
+      const ref = /^([A-Z]{1,2})([1-9]\d*)$/.exec(a.r || '')
+      if (!cells || cell || !ref || Number(ref[2]) !== lastRow) fail('单元格超出清单范围')
+      const index = [...ref[1]].reduce((n,c)=>26*n+c.charCodeAt(0)-64,0)-1
+      if(index>=128)fail('工作表超过 128 列，请删除无关列后重试')
       if(layout)layout.width=Math.max(layout.width,index+1)
       if (index in cells || !['n','s','inlineStr',undefined].includes(a.t)) fail('单元格重复或类型不支持')
       cell = {index, type:a.t, style:Number(a.s || 0), value:''}
@@ -71,7 +78,8 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}
       cells[cell.index] = value; cell = undefined
     }
     if (t.local === 'row') {
-      if(cells.some(Boolean)){
+      if(cells.some(v=>v.trim())){
+        numbers.push(lastRow)
         rows.push(cells)
         if(layout)layout.rows.push({number:lastRow,offset:xml.lastIndexOf('</',end-1)})
       }
@@ -79,21 +87,50 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}
     }
   })
   if (rows.length < 2) fail('缺少表头或用例')
-  const labels = Array.from(rows.shift(), s=>(s || '').trim())
+  const labels = Array.from(rows[0], s=>(s || '').trim())
+  while(labels.length&&!labels.at(-1))labels.pop()
   const poc = labels.length === 5 && labels.every(s=>pocHeaders.has(s))
-  const baseline = labels.length === 7 && labels.every(s=>baselineHeaders.has(s))
-  const columns = labels.map(s=>(baseline ? baselineHeaders : poc ? pocHeaders : headers).get(s)), names = new Set(columns)
-  if (names.size !== columns.length || names.has(undefined) || (!baseline && !poc && (labels.length !== 6 || !['id','kind','title','dataset','scope','threshold'].every(x=>names.has(x))))) fail('需要七个唯一表头：模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间；也支持旧五列及六列模板')
+  const columns = labels.map(s=>(poc ? pocHeaders : headers).get(s)), names = new Set(columns)
+  const legacy = labels.length===6 && ['id','kind','title','dataset','scope','threshold'].every(x=>names.has(x))
+  if(mapping || (!poc && !legacy)){
+    const {i,info}=suggestColumns(rows,numbers,mapping)
+    const keys=[...baselineHeaders.values()]
+    const moduleColumn=info.columns[0]
+    const merged=new Map()
+    for(const [col,start,end] of merges){
+      if(col!==columnName(moduleColumn)||start<=info.row||end>5001)continue
+      for(let n=start+1;n<=end;n++){
+        if(merged.has(n))fail('模块合并区域重叠')
+        merged.set(n,start)
+      }
+    }
+    const byNumber=new Map(rows.map((row,j)=>[numbers[j],row]))
+    if(layout)layout.rows.splice(0,i)
+    let unclassified=0
+    const cases=rows.slice(i+1).map((row,j)=>{
+      const number=numbers[i+1+j]
+      const raw=Object.fromEntries(keys.map((key,k)=>[key,row[info.columns[k]]||'']))
+      if(!raw.title.trim())throw Object.assign(Error(`用例 Excel：第 ${number} 行缺少测试验证项，请核对所选列或补充用例名称。`),{importInfo:info})
+      const module=raw.module.trim()||byNumber.get(merged.get(number))?.[moduleColumn]?.trim()
+      if(!module)unclassified++
+      return {...raw,module:module||'未分类',id:`POC-${String(j+1).padStart(4,'0')}`,schema:'poc-v2',
+        kind:kinds.get(module?.toLowerCase())||'other',dataset:'',scope:'unspecified',threshold:null}
+    })
+    if(mapping||i||unclassified||labels.length!==7||!labels.every(s=>baselineHeaders.has(s))||info.labels.length!==7)
+      metadata.importInfo={...info,unclassified}
+    return cases
+  }
+  if(names.size!==columns.length)fail('旧模板表头重复')
+  rows.shift()
   const seen = new Set()
   return rows.map((row,i)=>{
     if (row.slice(columns.length).some(Boolean)) fail(`第 ${i+1} 条含无表头的值`)
     const raw = Object.fromEntries(columns.map((c,j)=>[c,row[j] || '']))
-    const id = baseline ? `POC-${String(i+1).padStart(4,'0')}` : poc ? raw.id : raw.id.trim()
+    const id = poc ? raw.id : raw.id.trim()
     if (!/^[\p{L}\p{N}][\p{L}\p{N}_.-]{0,95}$/u.test(id) || seen.has(id) || !raw.title.trim()) fail(`第 ${i+1} 条编号重复、无效或缺少事项`)
     seen.add(id)
-    if (poc || baseline) {
+    if (poc) {
       if(!raw.module.trim()) fail(`第 ${i+1} 条缺少模块`)
-      if(baseline) {const module=raw.module.trim()||moduleFallback||'';if(!module)fail(`第 ${i+1} 条缺少模块`);return {...raw,module,id:`POC-${String(idOffset+i+1).padStart(4,'0')}`,schema:'poc-v2',kind:kinds.get(module.toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}}
       return {id,schema:'poc-v1',module:raw.module,title:raw.title,steps:raw.steps,result:raw.result,kind:kinds.get(raw.module.trim().toLowerCase()) || 'other',dataset:'',scope:'unspecified',threshold:null}
     }
     const {title,kind:rawKind,dataset,scope,threshold} = Object.fromEntries(Object.entries(raw).map(([k,v])=>[k,v.trim()]))
@@ -107,7 +144,7 @@ function table(xml, shared, percentStyles, {idOffset=0,moduleFallback,layout}={}
   })
 }
 
-async function readWorkbook(bytes,layout) {
+async function readWorkbook(bytes,layout,mapping) {
   if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > maxWorkbookBytes) fail('需要不超过 10 MiB 的 XLSX 文件')
   let zip
   try {
@@ -175,18 +212,21 @@ async function readWorkbook(bytes,layout) {
     const percentStyles = new Set(styles.flatMap((id,i)=>[9,10].includes(id) || /%/.test((formats.get(id)||'').replace(/"[^"]*"|\\./g,'')) ? [i] : []))
     const path='xl/'+selected
     if(layout)Object.assign(layout,{parts,path})
-    return {name:sheet,cases:table(parts.get(path),shared,percentStyles,{layout})}
+    const metadata={}
+    const cases=table(parts.get(path),shared,percentStyles,{layout,mapping,metadata})
+    return {name:sheet,cases,...metadata}
   } catch (error) { if (String(error.message).startsWith('用例 Excel：')) throw error; fail('不是有效的无宏 XLSX 清单') }
   finally {zip?.close()}
 }
 
-export const parseCaseWorkbook=bytes=>readWorkbook(bytes)
+export const parseCaseWorkbook=(bytes,mapping)=>readWorkbook(bytes,undefined,mapping)
 
 // Append only fixed labels. Existing cells (including customer results), styles,
 // shared strings and blank rows are kept in the original worksheet.
 export async function resultWorkbook(bytes,catalog,coverage){
   const layout={width:0,rows:[]}
-  const original=await readWorkbook(bytes,layout)
+  const info=catalog.importInfo
+  const original=await readWorkbook(bytes,layout,catalog.columnMapping??(info?[info.row,...info.columns]:undefined))
   const {parts,path,width,rows}=layout,xml=parts.get(path)
   const states=new Map(Object.entries({pending:'待执行',running:'执行中',completed:'已完成',error:'执行异常',unverified:'待核验',blocked:'阻塞',excluded:'不适用'}))
   const verdicts=new Map([['passed','通过'],['failed','未通过'],['measured','仅测量'],[null,'无结论']])
@@ -202,7 +242,7 @@ export async function resultWorkbook(bytes,catalog,coverage){
       if(catalog.cases[index-1].id!==id||!row||!states.has(row.state)||!verdicts.has(row.verdict))fail('用例编号或结果不一致')
       values=[states.get(row.state),verdicts.get(row.verdict)]
     }
-    const cells=values.map((value,i)=>`<c xmlns="${sheetNS}" r="${String.fromCharCode(65+width+i)}${number}" t="inlineStr"><is><t>${value}</t></is></c>`).join('')
+    const cells=values.map((value,i)=>`<c xmlns="${sheetNS}" r="${columnName(width+i)}${number}" t="inlineStr"><is><t>${value}</t></is></c>`).join('')
     edits.push([offset,offset,cells])
   }
   const chunks=[]

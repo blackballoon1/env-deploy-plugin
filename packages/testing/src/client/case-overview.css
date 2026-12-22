@@ -122,3 +122,10 @@
 .case-form-fields>p,.case-card-evidence>div {display:grid;grid-template-columns:minmax(74px,24%) minmax(0,1fr);gap:8px;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .case-form-fields>p>b,.case-card-evidence b {font-weight:500;color:var(--muted)}
 .case-form-fields>p>span {white-space:pre-wrap}
+
+.poc-mapping{display:grid;gap:10px;min-width:0;font-size:13px}
+.poc-mapping>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px}
+.poc-mapping label,.poc-mapping span{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.poc-mapping select,.poc-mapping input{min-width:0;width:100%;box-sizing:border-box}
+.poc-mapping small{overflow-wrap:anywhere;color:var(--muted)}
+.poc-mapping>button{justify-self:start}

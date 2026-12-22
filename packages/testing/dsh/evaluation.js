@@ -12,7 +12,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { evaluationLoad, performanceResult } from './domain/performance-evaluation.js'
 import { fixedPrefixSchema, fixedPrefixResult, fixedBudget, rampResult } from './domain/fixed-prefix.js'
 import { validateTarget } from './domain/ssh-target.js'
-import {engineFor, engines, interpreterFor, promptLoad, workerFiles} from './domain/evaluation-engines.js'
+import {engineFor, engines, interpreterFor, modelConfigIssue, promptLoad, workerFiles} from './domain/evaluation-engines.js'
 
 export const datasetConfigs = Object.freeze({
   gsm8k: 'gsm8k_gen_0_shot_cot_chat_prompt', aime2024: 'aime2024_gen_0_shot_chat_prompt',
@@ -35,7 +35,7 @@ const offlineImage = () => {
   return /^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/u.test(value) ? value : ''
 }
 const availableDatasets = () => Object.keys(datasetConfigs).filter(id => id !== 'livecodebench' || offlineImage())
-const shortName = /^[A-Za-z][A-Za-z0-9_]{0,119}$/u
+const shortName = /^[A-Za-z][A-Za-z0-9_-]{0,119}$/u
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u
 const allowedFile = rootDir => join(rootDir, 'allowed-model-configs.json')
 // Optional display metadata in the admin allowlist: {name, modelId, modelVersion, quantization, endpoint}.
@@ -68,7 +68,7 @@ export const evaluationCatalog = (rootDir) => {
 }
 export const listEvaluationModelConfigs = rootDir => evaluationCatalog(rootDir).map(row => row.name)
 const failure = {
-  'performance-config': '性能任务配置不兼容，无法按确认的流式模式、并发和请求数运行。请核对评测机的受信配置与 AISBench 版本。',
+  'performance-config': '性能任务配置不兼容。请核对模型服务配置格式、本地分词器和 AISBench 性能模板版本。',
   'performance-result': '缺少与本次负载匹配的完整性能结果，请在评测机核对该运行的产物；不自动重跑。',
   'performance-data': '性能数据预检失败，请按精度流程核对相同数据根目录、数据版本及可用样本数。',
   'missing-cli': '评测机的 PATH 中没有 ais_bench，请先准备可信环境。',
@@ -212,7 +212,11 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
         const text=run.stability?{preflight:'核对长稳配置。',evaluating:'按已确认间隔发起长稳请求。',collecting:'核验时间窗口与错误统计。'}[phase]:run.performance?.mode==='fixed_prefix'?{preflight:'正在检查受信模型配置与本地 tokenizer。',evaluating:'正在执行已确认的定长前缀对照。',collecting:'正在核对组级实测证据。'}[phase]:phases[phase]
         run.logs.push(`${iso()} ${run.engine==='evalscope'?text.replace('AISBench','EvalScope'):text}`)
       }, signal, sessionId, run.target, opts?.sshTargets ?? [], run.stability ? {stopMarker:run.stopMarker,isStopRequested:()=>active.get(run.runId)?.stopRequestedAt!=null} : undefined)
-      if(run.stability){
+      const configIssue=run.performance && modelConfigIssue(result?.failure,run.modelConfig)
+      if(configIssue){
+        run.status='failed'
+        run.error=configIssue
+      } else if(run.stability){
         const checked=stabilityResult(run,result)
         if(!checked){
           run.status=result?.failure==='stability-config'?'failed':'incomplete'

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import uuid
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 W = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'packages/testing/dsh/evaluation-worker.py'))
 G = W['performance_run'].__globals__
@@ -52,6 +52,69 @@ class PerformanceWorker(unittest.TestCase):
                         text.replace(repr(tokenizer), repr(tokenizer + '/absent'))]:
             with self.subTest(text=mutated), self.assertRaises(ValueError):
                 W['perf_model'](mutated, 1, 'private')
+
+    def test_gsm8k_and_fixed_model_resolution(self):
+        workers = Path(__file__).resolve().parents[1] / 'packages/testing/dsh'
+        fixed = runpy.run_path(str(workers / 'fixed-prefix-worker.py'))
+        probe = runpy.run_path(str(workers / 'environment-worker.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp).resolve()
+            models = cwd / 'ais_bench/benchmark/configs/models'
+            name = 'qwen3-6'
+            path = models / 'service' / (name + '.py')
+            copy = models / 'backup' / path.name
+            args = dict(datasetConfig='gsm8k_gen_0_shot_cot_chat_prompt', modelConfig=name,
+                        performance=dict(concurrency=2, numPrompts=2), runId=str(uuid.uuid4()))
+            load = dict(mode='fixed_prefix', inputTokens=32, outputTokens=4, multiPrefixes=2, concurrency=2, numPrompts=4)
+
+            def blocked(issue):
+                self.assertEqual(W['performance_run'](args, None, cwd, cwd/'run'), {'failure':issue})
+                for extra in [{}, dict(ramp=True, slaTtftMs=100, slaTpotMs=20)]:
+                    result = fixed['run'](dict(args, cwd=str(cwd), performance=dict(load, **extra)))
+                    self.assertEqual(result, {'failure':issue})
+                result = {}
+                self.assertIsNone(probe['probe_model'](cwd, name, result))
+                self.assertEqual(result['modelIssue'], issue)
+
+            blocked('model-root')
+            (models / path.name).mkdir(parents=True)
+            (models / 'qwen3_6.py').write_text('not the requested config')
+            blocked('model-missing')
+            path.parent.mkdir()
+            copy.parent.mkdir()
+            raw = CONFIG.replace('{tokenizer!r}', repr(self.tokenizer_dir())).encode()
+            path.write_bytes(raw)
+            copy.write_bytes(raw)
+            for worker in (W, fixed, probe):
+                self.assertEqual(worker['model_bytes'](cwd, name), raw)
+            self.assertEqual(fixed['model_spec'](cwd, name)['model'], 'reviewed')
+            self.assertTrue(probe['tokenizer'](probe['probe_model'](cwd, name, {})))
+            # Stop at the data check after generating the private GSM8K config.
+            key = args['datasetConfig']
+            ds, template, size, _ = W['PERF_DATA'][key]
+            file = models.parent / 'datasets' / ds / (template+'.py')
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b'# template')
+            with patch.dict(W['PERF_DATA'], {key:(ds, template, size, hashlib.sha256(file.read_bytes()).hexdigest())}), \
+                    patch.dict(G, perf_snapshot=Mock(side_effect=ValueError('stop'))):
+                self.assertEqual(W['performance_run'](args, None, cwd, cwd/'run'), {'failure':'performance-data'})
+            self.assertEqual(len(list((cwd/'run/configs/models').glob('*.py'))), 1)
+            # Windows users without symlink privileges can still exercise the resolved-target boundary.
+            outside = cwd / 'outside.py'
+            outside.write_bytes(raw)
+            resolve = Path.resolve
+            for target in (path, outside):
+                def redirect(item, *args, **kwargs):
+                    return target if item == copy else resolve(item, *args, **kwargs)
+                with patch.object(Path, 'resolve', redirect):
+                    if target == path:
+                        self.assertEqual(W['model_bytes'](cwd, name), raw)
+                    else:
+                        blocked('model-invalid')
+            copy.write_bytes(raw + b'# other')
+            blocked('model-conflict')
+            copy.write_bytes(b'x'*65537)
+            blocked('model-invalid')
 
     def test_missing_tokenizer_fails_before_any_traffic(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(G, run_command=lambda *a, **k: self.fail('unexpected invocation')):

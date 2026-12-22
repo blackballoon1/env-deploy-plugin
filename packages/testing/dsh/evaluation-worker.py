@@ -854,6 +854,52 @@ def perf_result(root, abbr, dataset, load, questions, images=None):
             source=common.relative_to(root).as_posix(),details=details.relative_to(root).as_posix())}
 
 
+# Standalone workers are sent as one script. Keep this resolver identical across all three.
+class ModelConfigError(ValueError):
+    pass
+
+
+def model_bytes(cwd, name):
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', name):
+        raise ModelConfigError('model-invalid')
+    root = cwd / 'ais_bench/benchmark/configs/models'
+    data = None
+    try:
+        if not root.is_dir():
+            raise ModelConfigError('model-root')
+        if not root.is_absolute() or '..' in root.parts or any(
+                p.is_symlink() or (hasattr(p, 'is_junction') and p.is_junction())
+                for p in (root, *root.parents)):
+            raise ModelConfigError('model-invalid')
+        root = root.resolve(strict=True)
+
+        def fail(error):
+            raise error
+        for folder, _, files in os.walk(root, onerror=fail):
+            if name + '.py' not in files:
+                continue
+            # Only accept aliases whose final regular file stays inside the model tree.
+            path = (Path(folder) / (name + '.py')).resolve(strict=True)
+            if root not in path.parents or not stat.S_ISREG(path.lstat().st_mode):
+                raise ModelConfigError('model-invalid')
+            flags = getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+            with open(path, 'rb', opener=lambda p, mode: os.open(p, mode | flags)) as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+                    raise ModelConfigError('model-invalid')
+                candidate = src.read(65537)
+            if len(candidate) != info.st_size:
+                raise ModelConfigError('model-invalid')
+            if data is not None and data != candidate:
+                raise ModelConfigError('model-conflict')
+            data = candidate
+    except (OSError, RuntimeError) as error:
+        raise ModelConfigError('model-invalid') from error
+    if data is None:
+        raise ModelConfigError('model-missing')
+    return data
+
+
 def performance_run(args, executable, cwd, root):
     errors = (ValueError, OSError, TypeError, KeyError, IndexError, RecursionError, SyntaxError, OverflowError)
     try:
@@ -864,15 +910,9 @@ def performance_run(args, executable, cwd, root):
         c,n = load['concurrency'],load['numPrompts']
         if type(c) is not int or type(n) is not int or not 1 <= c <= 64 or not c <= n <= size:
             raise ValueError('invalid load')
-        name = args['modelConfig']
-        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,119}',name):
-            raise ValueError('invalid model')
         configs = cwd / 'ais_bench/benchmark/configs'
-        matches = list((configs/'models').rglob(name+'.py'))
-        if len(matches) != 1:
-            raise ValueError('ambiguous or missing model')
         prefix = 'dsh_perf_' + args['runId'].replace('-','')
-        model = perf_model(checked_path(matches[0],64*1024).read_bytes(), c, prefix,
+        model = perf_model(model_bytes(cwd, args['modelConfig']), c, prefix,
                            chat_only=dataset == TEXT_VQA_DATASET)
         template = checked_path(configs/'datasets'/dataset/(config+'.py'),64*1024).read_bytes().replace(b'\r\n',b'\n')
         if hashlib.sha256(template).hexdigest() != digest:
@@ -882,6 +922,8 @@ def performance_run(args, executable, cwd, root):
             dest = private/folder/(prefix+'_'+folder+'.py')
             dest.parent.mkdir(parents=True)
             dest.write_bytes(text)
+    except ModelConfigError as error:
+        return {'failure':str(error)}
     except errors:
         return {'failure':'performance-config'}
     try:

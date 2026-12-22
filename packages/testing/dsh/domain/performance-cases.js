@@ -21,7 +21,7 @@ export function validatePerformanceRule(rule) {
     if (inputLength !== 'natural') throw new Error('仅支持自然输入长度，不能验证固定输入长度。')
   }
   const {metrics}=rule
-  if ('modelConfig' in rule && (typeof rule.modelConfig!=='string' || !/^[A-Za-z][A-Za-z0-9_]{0,119}$/.test(rule.modelConfig))) throw new Error('无效模型配置名。')
+  if ('modelConfig' in rule && (typeof rule.modelConfig!=='string' || !/^[A-Za-z][A-Za-z0-9_-]{0,119}$/.test(rule.modelConfig))) throw new Error('无效模型配置名。')
   if (!fixed && (!Array.isArray(metrics) || !metrics.length || new Set(metrics).size!==metrics.length || !Array.from(metrics).every(m=>performanceCaseMetrics.includes(m)))) throw new Error('性能指标缺失、重复或不支持。')
   if ('thresholds' in rule) {
     if (!Array.isArray(rule.thresholds)) throw new Error('无效性能阈值列表。')

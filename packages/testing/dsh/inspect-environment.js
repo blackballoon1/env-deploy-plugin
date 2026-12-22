@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process'
 import {readFile} from 'node:fs/promises'
 import {datasetConfigs,performanceDatasetConfigs,readEvaluationWorker} from './evaluation.js'
-import {engines,interpreterFor,workerFiles} from './domain/evaluation-engines.js'
+import {engines,interpreterFor,modelConfigIssue,workerFiles} from './domain/evaluation-engines.js'
 import {validateTarget,validateSshPort} from './domain/ssh-target.js'
 import {verifiedSplitCount} from './domain/verified-score.js'
 
@@ -39,7 +39,7 @@ function summarize(engine,result,opts,modelConfig) {
   const next=[]
   if(row.cwd!==true) next.push(engine==='evalscope'?'检查 DSH_EVALSCOPE_CWD 对应的评测机目录。':'检查 AISBench 工作目录。')
   if(!modelConfig) next.push('选择模型后重新检查映射。')
-  else if(row.model!==true) next.push(engine==='evalscope'?'核对 evalscope-models.json 中的模型名及无鉴权 Chat 地址格式。':'检查工作目录中是否有唯一可读的同名模型配置。')
+  else if(row.model!==true) next.push(engine==='evalscope'?'核对 evalscope-models.json 中的模型名及无鉴权 Chat 地址格式。':modelConfigIssue(result.modelIssue,modelConfig)??'检查工作目录中的同名模型配置和读取权限。')
   if(engine==='aisbench') {
     row.cli=flag(result.cli)
     if(!row.cli) next.push('检查评测账号 PATH 或专用虚拟环境下的 ais_bench。')
@@ -85,7 +85,7 @@ async function checkEngine(engine,input,opts,sessionId,sshStream,port,signal) {
 export async function inspectEnvironment(input,opts,{sessionId,sshStream,signal}={}) {
   if(typeof sessionId!=='string'||!sessionId.trim()||!input||Object.keys(input).some(k=>!['location','target','modelConfig'].includes(k))) throw Error('仅允许检查当前会话的评测端和受信模型配置。')
   const {location,target,modelConfig}=input
-  if(modelConfig!==undefined && (typeof modelConfig!=='string'||!opts.modelConfigs?.includes(modelConfig)||!/^[A-Za-z][A-Za-z0-9_]{0,119}$/u.test(modelConfig))) throw Error('模型配置未获授权。')
+  if(modelConfig!==undefined && (typeof modelConfig!=='string'||!opts.modelConfigs?.includes(modelConfig)||!/^[A-Za-z][A-Za-z0-9_-]{0,119}$/u.test(modelConfig))) throw Error('模型配置未获授权。')
   let port
   if(location==='ssh') {
     validateTarget(target)

@@ -65,15 +65,54 @@ def literal(expr):
     return value
 
 
+# Standalone workers are sent as one script. Keep this resolver identical across all three.
+class ModelConfigError(ValueError):
+    pass
+
+
+def model_bytes(cwd, name):
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', name):
+        raise ModelConfigError('model-invalid')
+    root = cwd / 'ais_bench/benchmark/configs/models'
+    data = None
+    try:
+        if not root.is_dir():
+            raise ModelConfigError('model-root')
+        if not root.is_absolute() or '..' in root.parts or any(
+                p.is_symlink() or (hasattr(p, 'is_junction') and p.is_junction())
+                for p in (root, *root.parents)):
+            raise ModelConfigError('model-invalid')
+        root = root.resolve(strict=True)
+
+        def fail(error):
+            raise error
+        for folder, _, files in os.walk(root, onerror=fail):
+            if name + '.py' not in files:
+                continue
+            # Only accept aliases whose final regular file stays inside the model tree.
+            path = (Path(folder) / (name + '.py')).resolve(strict=True)
+            if root not in path.parents or not stat.S_ISREG(path.lstat().st_mode):
+                raise ModelConfigError('model-invalid')
+            flags = getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+            with open(path, 'rb', opener=lambda p, mode: os.open(p, mode | flags)) as src:
+                info = os.fstat(src.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+                    raise ModelConfigError('model-invalid')
+                candidate = src.read(65537)
+            if len(candidate) != info.st_size:
+                raise ModelConfigError('model-invalid')
+            if data is not None and data != candidate:
+                raise ModelConfigError('model-conflict')
+            data = candidate
+    except (OSError, RuntimeError) as error:
+        raise ModelConfigError('model-invalid') from error
+    if data is None:
+        raise ModelConfigError('model-missing')
+    return data
+
+
 def model_spec(cwd, name):
-    require(re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,119}', name))
-    matches = list((cwd/'ais_bench/benchmark/configs/models').rglob(name+'.py'))
-    require(len(matches) == 1)
-    path = matches[0]
-    require(path.resolve() == path and stat.S_ISREG(path.lstat().st_mode) and path.stat().st_size <= 65536)
-    with path.open('rb') as f:
-        data = f.read(65537)
-    require(len(data) <= 65536)
+    data = model_bytes(cwd, name)
     allowed_models = {'VLLMCustomAPI', 'VLLMCustomAPIChat'}
     allowed = {'ais_bench.benchmark.models': allowed_models,
                'ais_bench.benchmark.utils.postprocess.model_postprocessors': {'extract_non_reasoning_content'}}
@@ -374,6 +413,8 @@ def run(args):
         require(len(ids) >= levels*(p['numPrompts']+p['multiPrefixes']+1))
         spec.update(maxModelLen=context_limit(spec,p['inputTokens']+p['outputTokens']),runId=args['runId'],modelConfig=args['modelConfig'])
         root = Path('/tmp','dsh-aisbench-'+args['runId']); root.mkdir(mode=0o700,exist_ok=False)
+    except ModelConfigError as error:
+        return {'failure':str(error)}
     except Exception:
         return {'failure':'fixed-prefix-config'}
     emit({'phase':'evaluating'})

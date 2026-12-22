@@ -19,6 +19,13 @@ window.fetch = async (url, init) => {
   if(route.pathname==='/write-token')return Response.json({writeToken:'mock'})
   if (route.pathname !== '/evaluations') throw Error(`Unexpected fetch: ${url}`)
   if (init?.method === 'POST') {
+    if(route.searchParams.get('action')==='preview'){
+      const importInfo={row:2,labels:['子系统','验收说明','备注'],columns:[-1,-1,-1,-1,-1,-1,-1]}
+      const mapping=route.searchParams.get('mapping')
+      if(!mapping)return Response.json({importInfo,error:'请选择对应列'},{status:422})
+      assert(mapping==='2,0,1,-1,-1,-1,-1,-1','mapping positions lost')
+      return Response.json({name:'客户表.xlsx',version:'xlsx-mapped',source:'uploaded',cases:managedCases,importInfo:{...importInfo,columns:[0,1,-1,-1,-1,-1,-1]}})
+    }
     const body = JSON.parse(String(init.body))
     if(body.action==='inspect_environment')return Response.json({...body,executes:false,checkedAt:new Date().toISOString(),engines:[{engine:'aisbench',label:'AISBench',modes:['accuracy'],next:[],datasets:[
       {id:'gsm8k',expectedSamples:1319,accuracyData:'verified',train:missingTraining?'missing':'verified',template:true},
@@ -159,6 +166,23 @@ async function scenario(){
   await until(()=>button('重新检查评测环境'),'missing planning inspection')
   management=true;const before=posts.length;button('用例管理').click();await until(()=>document.querySelector('.case-rates'),'case counters missing')
   await until(()=>document.body.textContent?.includes('环境核对 · 工具环境未核验'),'fixed workload lost inspection')
+  const picker=document.querySelector<HTMLInputElement>('input[aria-label="导入清单"]')!
+  const transfer=new DataTransfer()
+  transfer.items.add(new File(['mock'],'客户表.xlsx'))
+  picker.files=transfer.files;picker.dispatchEvent(new Event('change',{bubbles:true}))
+  await until(()=>button('按所选列预览'),'mapping controls missing')
+  assert(button('按所选列预览').disabled,'missing title allowed')
+  await change('测试验证项（必填）','1')
+  const moduleSelect=document.querySelector<HTMLSelectElement>('.poc-mapping select')!
+  moduleSelect.value='1';moduleSelect.dispatchEvent(new Event('change',{bubbles:true}));await wait()
+  assert(button('按所选列预览').disabled,'duplicate mapping allowed')
+  moduleSelect.value='0';moduleSelect.dispatchEvent(new Event('change',{bubbles:true}));await wait()
+  button('按所选列预览').click()
+  await until(()=>button('调整列对应关系'),'mapped preview missing')
+  assert(document.querySelector('.poc-mapping')?.textContent?.includes('C · 备注'),'unused column missing')
+  button('调整列对应关系').click();await wait()
+  assert(!button('确认启用此清单'),'activation exposed while editing')
+  button('取消调整').click();await wait();button('收起预览').click();await wait()
   assert(document.querySelectorAll('.case-rates strong').length===4,'not four counters')
   const filter=async(name:string,value:string)=>{const el=document.querySelector(`[aria-label="${name}"]`)!;Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));await wait()}
   assert((document.querySelector('[aria-label=统计范围]') as HTMLSelectElement).value==='winch_glm53_chat'&&gets.at(-1)?.get('modelConfig')==='winch_glm53_chat','execution selection lost')
