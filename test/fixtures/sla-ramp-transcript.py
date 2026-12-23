@@ -26,7 +26,9 @@ with tempfile.TemporaryDirectory() as tmp, patch.dict(globals_, request=stream, 
     actual_path = Path
     def path(*parts):
         return root / parts[1] if len(parts)==2 and str(parts[0])=='/tmp' else actual_path(*parts)
-    with patch.dict(globals_, Path=path, model_spec=lambda *_:dict(spec), vocab_ids=lambda _:list(range(128)), context_limit=lambda *_:4096):
+    vocab = {str(i): i for i in range(128)}
+    (root / 'tokenizer.json').write_text(json.dumps(dict(model=dict(type='BPE', vocab=vocab))))
+    with patch.dict(sys.modules, tokenizers=None), patch.dict(globals_, Path=path, model_spec=lambda *_:dict(spec), context_limit=lambda *_:4096):
         spec['tokenizer']=root
         result=worker['run'](dict(runId=spec['runId'], modelConfig=spec['modelConfig'], performance=params, cwd=str(root)))
     print(json.dumps({'result':result}))

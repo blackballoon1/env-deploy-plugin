@@ -50,6 +50,7 @@ test('planning checks only relevant engine and split, keeping unverified inputs 
   assert.deepEqual(loadChecks(snapshot,accuracy),[])
   assert.deepEqual(loadChecks(snapshot,{...accuracy,testType:'performance'}),['测试集版本或大小不符','训练集缺失或不可读'])
   assert.deepEqual(loadChecks(snapshot,{engine:'fixed'}),['tokenizer.json缺失或不符'])
+  assert.deepEqual(loadChecks({engines:[{...common,engine:'fixed',version:null,tokenizer:true}]},{engine:'fixed'}),[])
   assert.deepEqual(loadChecks({engines:[]},accuracy),['工具环境未核验'])
 })
 

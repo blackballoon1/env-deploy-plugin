@@ -63,7 +63,6 @@ function summarize(engine,result,opts,modelConfig) {
     if(major<3||major===3&&minor<11||row.version!==engines.evalscope.requiredVersion||missing.length) next.push(`核对 DSH_EVALSCOPE_PYTHON：需要 Python ≥3.11 与 evalscope[perf] ${engines.evalscope.requiredVersion}。${missing.length?`未确认 ${missing.join('、')}，请按该版本的性能依赖清单复核。`:''}`)
   } else {
     row.tokenizer=modelConfig?flag(result.tokenizer):null
-    if(!row.version) next.push('核对 DSH_AISBENCH_FIXED_PYTHON 中的 tokenizers 依赖。')
     if(modelConfig&&row.tokenizer!==true) next.push('核对模型配置的静态 path 和本地 tokenizer.json。')
   }
   return {...row,next}

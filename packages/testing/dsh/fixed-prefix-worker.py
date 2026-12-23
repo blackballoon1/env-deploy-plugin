@@ -156,12 +156,39 @@ def model_spec(cwd, name):
     return dict(url=u, model=spec['model'], key=key, tokenizer=tokenizer, configSha256=hashlib.sha256(data).hexdigest())
 
 
+def json_vocab_ids(path):
+    # Completions consume IDs directly, so no encoding or tokenizer code is needed.
+    with path.open(encoding='utf-8') as source:
+        data = json.load(source)
+    model = data['model']
+    vocab = model['vocab']
+    if model['type'] == 'Unigram':
+        require(isinstance(vocab, list) and all(
+            isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
+            and type(row[1]) in (int, float) and math.isfinite(row[1]) for row in vocab))
+        ids = range(len(vocab))
+    else:
+        require(model['type'] in ('BPE', 'WordPiece', 'WordLevel') and isinstance(vocab, dict))
+        ids = vocab.values()
+    added = data.get('added_tokens', [])
+    require(isinstance(added, list))
+    excluded = [token['id'] for token in added]
+    require(all(integer(v, 0, 2**31-1) for v in ids))
+    require(all(integer(v, 0, 2**31-1) for v in excluded))
+    unique = set(ids)
+    require(len(unique) == len(vocab))
+    return sorted(unique.difference(excluded))
+
+
 def vocab_ids(directory):
-    # Native tokenizer deserializes local data only; no AutoTokenizer, Python config,
-    # hub download, remote-code hook, or decode/retokenize round trip.
-    from tokenizers import Tokenizer
     path = directory / 'tokenizer.json'
     require(path.is_file() and 0 < path.stat().st_size <= 256*1024*1024)
+    try:
+        from tokenizers import Tokenizer
+    except ModuleNotFoundError as error:
+        if error.name != 'tokenizers':
+            raise
+        return json_vocab_ids(path)
     tok = Tokenizer.from_file(str(path))
     specials = set(tok.get_added_tokens_decoder())
     ids = sorted(set(tok.get_vocab(with_added_tokens=False).values()) - specials)
@@ -408,9 +435,13 @@ def run(args):
         require(re.fullmatch(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}',args['runId']))
         p = args['performance']; validate_load(p)
         cwd = Path(args.get('cwd') or '/tmp/poc/bench/benchmark'); require(cwd.is_absolute())
-        spec = model_spec(cwd,args['modelConfig']); ids = vocab_ids(spec['tokenizer'])
-        levels = len(ramp_levels(p['concurrency'])) if p.get('ramp') else 1
-        require(len(ids) >= levels*(p['numPrompts']+p['multiPrefixes']+1))
+        spec = model_spec(cwd,args['modelConfig'])
+        try:
+            ids = vocab_ids(spec['tokenizer'])
+            levels = len(ramp_levels(p['concurrency'])) if p.get('ramp') else 1
+            require(len(ids) >= levels*(p['numPrompts']+p['multiPrefixes']+1))
+        except Exception:
+            return {'failure':'fixed-tokenizer'}
         spec.update(maxModelLen=context_limit(spec,p['inputTokens']+p['outputTokens']),runId=args['runId'],modelConfig=args['modelConfig'])
         root = Path('/tmp','dsh-aisbench-'+args['runId']); root.mkdir(mode=0o700,exist_ok=False)
     except ModelConfigError as error:

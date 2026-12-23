@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -36,6 +37,34 @@ def parse(items,status=200):
 
 
 class FixedPrefix(unittest.TestCase):
+    def test_fixed_without_tokenizers(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, tokenizers=None):
+            directory = Path(folder)
+            def read(kind, vocab, excluded):
+                data = dict(model=dict(type=kind, vocab=vocab), added_tokens=[dict(id=i) for i in excluded])
+                (directory / 'tokenizer.json').write_text(json.dumps(data))
+                return W['vocab_ids'](directory)
+            for kind in ('BPE', 'WordPiece', 'WordLevel'):
+                self.assertEqual(read(kind, {'a':7, 'b':2, 'c':0}, [2, 9]), [0, 7])
+            self.assertEqual(read('Unigram', [['a', -1], ['b', -2.5]], [0]), [1])
+            for vocab in ({'a':True}, {'a':-1}, {'a':2**31}, {'a':1,'b':1}, []):
+                with self.assertRaises(ValueError):
+                    read('BPE', vocab, [])
+            with self.assertRaises(ValueError):
+                read('unknown', {'a':1}, [])
+
+    def test_insufficient_vocab_stops_before_service_probe(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(sys.modules, tokenizers=None):
+            root = Path(folder)
+            cfg = root/'ais_bench/benchmark/configs/models/demo.py'
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text(CONFIG.format(path=folder))
+            (root/'tokenizer.json').write_text(json.dumps(dict(model=dict(type='BPE', vocab={'a':0}))))
+            args = dict(cwd=folder, modelConfig='demo', performance=P, runId='00000000-0000-4000-8000-000000000001')
+            with patch.dict(G, emit=lambda _:None), patch.dict(G, context_limit=unittest.mock.Mock()):
+                self.assertEqual(W['run'](args), {'failure':'fixed-tokenizer'})
+                G['context_limit'].assert_not_called()
+
     def test_load_guards(self):
         W['validate_load'](P)
         for mod in [dict(inputTokens=True),dict(inputTokens=8),dict(outputTokens=4097),dict(multiPrefixes=3),dict(numPrompts=2),

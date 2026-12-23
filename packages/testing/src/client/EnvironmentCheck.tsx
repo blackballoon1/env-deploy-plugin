@@ -26,7 +26,7 @@ const flag=(value?:boolean|null)=>value==null?'未核验':value?'已发现':'未
 
 function Report({row}:{row:Row}) {
   return <div className="environment-row">
-    <strong>{row.label}</strong> · {row.unverified?'未核验':`${row.engine==='fixed'?'tokenizers ':''}${row.version??'版本未确认'} · Python ${row.python}`}
+    <strong>{row.label}</strong> · {row.unverified?'未核验':`${row.engine==='fixed'?(row.version?'tokenizers '+row.version:'支持内置词表解析'):(row.version??'版本未确认')} · Python ${row.python}`}
     <div className="environment-modes">{row.modes.map(mode=><span key={mode}>{modeLabels[mode]}</span>)}</div>
     <p>{row.recommendation}</p>
     {!row.unverified&&<p>{row.engine==='aisbench'&&`CLI ${flag(row.cli)} · `}工作目录 {flag(row.cwd)} · {row.engine==='evalscope'?'模型映射':'模型文件'} {flag(row.model)}{row.engine==='fixed'&&` · tokenizer 文件 ${flag(row.tokenizer)}`}</p>}

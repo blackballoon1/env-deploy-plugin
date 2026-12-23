@@ -10,11 +10,11 @@ export function loadChecks(snapshot:EnvironmentSnapshot,load:Load){
   }
   check('工作目录',row.cwd)
   check('模型配置',row.model)
-  if(!row.version)issues.push(load.engine==='fixed'?'tokenizers 版本未确认':'工具版本未确认')
   if(load.engine==='fixed'){
     check('tokenizer.json',row.tokenizer)
     return issues
   }
+  if(!row.version)issues.push('工具版本未确认')
   check('AISBench CLI',row.cli)
   for(const dep of row.dependencies??[])if(!dep.version)issues.push(dep.name+' 版本未确认')
   const item=row.datasets?.find(d=>d.id===load.dataset)

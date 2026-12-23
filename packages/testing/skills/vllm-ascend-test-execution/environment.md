@@ -20,7 +20,7 @@
 
 ## 定长前缀与摸高
 
-按[定长手册](fixed-prefix.md)为独立环境安装与本地 tokenizer.json 兼容的 tokenizers，设置 `DSH_AISBENCH_FIXED_PYTHON`。检查受信模型配置的静态 path 和分词器文件。准备阶段无需向模型发请求。
+默认 python3 缺少 tokenizers 时可使用[内置词表解析](fixed-prefix.md)。其他格式可用 `DSH_AISBENCH_FIXED_PYTHON` 指定装有兼容 tokenizers 的解释器。检查受信模型配置的静态 path 和分词器文件。准备阶段无需向模型发请求。
 
 ## 复查
 

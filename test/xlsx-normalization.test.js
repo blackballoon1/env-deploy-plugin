@@ -6,7 +6,37 @@ import {join} from 'node:path'
 import {crc32} from 'node:zlib'
 import yauzl from 'yauzl'
 import {builtinWorkbookPath,createCaseCatalog,maxWorkbookBytes} from '../packages/testing/dsh/case-catalog.js'
-import {parseCaseWorkbook} from '../packages/testing/dsh/infrastructure/storage/case-workbook.js'
+import {parseCaseWorkbook,resultWorkbook} from '../packages/testing/dsh/infrastructure/storage/case-workbook.js'
+const rels='xl/worksheets/_rels/sheet1.xml.rels'
+const relNS='http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const relationships=body=>`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${body}</Relationships>`
+const link=(url,type='hyperlink')=>relationships(`<Relationship Id="rId1" Type="${relNS}/${type}" TargetMode="External" Target="${url}"/>`)
+
+test('sheet relationships keep cell labels and strip web links from result workbooks',async()=>{
+  const empty=await rewriteWorkbook(e=>e.set(rels,relationships('')))
+  const original=await parseCaseWorkbook(empty)
+  const bytes=await rewriteWorkbook(e=>{
+    e.set(rels,link('https://example.org/info'))
+    const path='xl/worksheets/sheet1.xml'
+    e.set(path,e.get(path).replace('</worksheet>',`<hyperlinks xmlns:r="${relNS}"><hyperlink ref="B2" r:id="rId1"/></hyperlinks></worksheet>`))
+  })
+  assert.deepEqual(await parseCaseWorkbook(bytes),original)
+  const output=await resultWorkbook(bytes,{...original,version:'v'},{catalogVersion:'v',rows:original.cases.map(({id})=>({id,state:'pending',verdict:null}))})
+  const zip=await yauzl.fromBufferPromise(Buffer.from(output))
+  for await(const entry of zip.eachEntry()){
+    assert.notEqual(entry.fileName,rels)
+    const chunks=[]
+    for await(const chunk of await zip.openReadStreamPromise(entry))chunks.push(chunk)
+    assert.doesNotMatch(Buffer.concat(chunks).toString(),/example\.org|<hyperlinks?\b/)
+  }
+  zip.close()
+  assert.equal((await parseCaseWorkbook(output)).cases.length,original.cases.length)
+})
+test('reject unrelated sheet relationships, local files and external data',async()=>{
+  for(const [name,xml] of [[rels.replace('sheet1','sheet2'),relationships('')],[rels,link('file:///x')],[rels,link('https://example.org','externalLink')]]){
+    await assert.rejects(parseCaseWorkbook(await rewriteWorkbook(e=>e.set(name,xml))),/工作表关系/)
+  }
+})
 async function rewriteWorkbook(change){
  const zip=await yauzl.fromBufferPromise(await readFile(builtinWorkbookPath)),entries=new Map()
  for await(const e of zip.eachEntry()){const chunks=[];for await(const b of await zip.openReadStreamPromise(e))chunks.push(b);entries.set(e.fileName,Buffer.concat(chunks).toString('utf8'))}zip.close();change(entries)

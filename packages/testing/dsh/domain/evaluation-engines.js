@@ -13,6 +13,7 @@ export const engines = Object.freeze({
 export function modelConfigIssue(code,name) {
   const file = name + '.py'
   switch (code) {
+    case 'fixed-tokenizer': return '定长预检无法读取足够的词表 ID。请检查本地 tokenizer.json 和词表大小。内置解析支持 BPE、WordPiece、WordLevel 和 Unigram，其他格式请通过 DSH_AISBENCH_FIXED_PYTHON 指定装有兼容 tokenizers 的解释器。'
     case 'model-root': return '未找到模型配置目录。请核对评测机的 DSH_AISBENCH_CWD 对应工作目录，其下应有 ais_bench/benchmark/configs/models。'
     case 'model-missing': return `在工作目录的 ais_bench/benchmark/configs/models 及其子目录未找到 ${file}。请核对文件名与授权配置短名（区分大小写、连字符和下划线）。`
     case 'model-conflict': return `找到多份内容不同的 ${file}。请将冲突文件移出模型目录，或为目标配置使用单独的授权短名。`
