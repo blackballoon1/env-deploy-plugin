@@ -1,0 +1,15 @@
+.suite fieldset{margin:0;padding:0;border:0;min-width:0}
+.suite .perf-mode-picker{margin:0;grid-template-columns:repeat(auto-fit,minmax(min(100%,148px),1fr))}
+.suite .perf-mode-card span,.suite small{color:var(--muted);font-size:12px}
+.suite h4,.suite details{margin:16px 0 8px}
+.suite-fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));margin:8px 0}
+.suite-fields label{display:grid;gap:5px;min-width:0}
+.suite-fields :is(input,select){width:100%;min-width:0}
+.suite-review{padding:14px;border-radius:12px;background:var(--blue-subtle)}
+.suite-table{overflow:auto;max-width:100%;margin:12px 0}
+.suite-table table{border-collapse:collapse;white-space:nowrap;width:100%;font-variant-numeric:tabular-nums}
+.suite-table :is(th,td){padding:8px;text-align:right;border-bottom:1px solid var(--border)}
+.suite-table th{background:var(--blue-subtle)}
+.suite-charts{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+.suite-charts figure{padding:10px;border:1px solid var(--border);border-radius:10px;margin:0}
+.suite-charts svg{width:100%;display:block;font-size:10px;fill:currentColor}

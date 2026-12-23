@@ -8,6 +8,8 @@ import './workbench.css'
 import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
 import {FixedPrefixForm, PrefixReport, type PrefixEvidence, type RampResult} from './FixedPrefixPerformance'
 import {PerformanceModePicker,selectPrefixMode} from './PerformanceModePicker'
+import {EvalScopeForm} from './EvalScopeForm'
+import {SuiteReport,type Stage,type SuiteRow} from './SuiteReport'
 import {PromptPerformance} from './PromptPerformance'
 import {AccuracyBatch,BatchCenter,isBatchActive,type BatchRecord} from './AccuracyBatch'
 import {EnvironmentCheck,inspectionWarnings,type EnvironmentSnapshot} from './EnvironmentCheck'
@@ -29,13 +31,14 @@ const statuses = { running: '执行中',stopping:'停止中',completed: '已完�
 const phases = { submitted: '已提交', preflight: '检查评测环境', evaluating: '正在执行评测', collecting: '提取指标与核对样本' }
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
-export interface Run { caseCoverage?:RunCases;engine?:string
+export interface Run {
+  suiteResult?:{rows:SuiteRow[];summary?:string};suiteProgress?:Stage; caseCoverage?:RunCases;engine?:string
   runId: string; testType: TestType; status: keyof typeof statuses|'stopping'; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
   stopReason?:string;stopRequestedAt?:string
   stability?:{durationSeconds:number};stabilityResult?:StabilityResult;progress?:{completed:number;failed:number;elapsedMs:number}
-  fixedPrefixResult?: PrefixEvidence; rampResult?: RampResult; performance?: { mode?:string; ramp?:true; slaTtftMs?:number; slaTpotMs?:number; cardCount?:number; cardCountSource?:string; inputTokens?:number;outputTokens?:number;multiPrefixes?:number; concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
+  fixedPrefixResult?: PrefixEvidence; rampResult?: RampResult; performance?: { suite?:Record<string,unknown>;mode?:string; ramp?:true; slaTtftMs?:number; slaTpotMs?:number; cardCount?:number; cardCountSource?:string; inputTokens?:number;outputTokens?:number;multiPrefixes?:number; concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
   metrics: {dataset: string; metric: string; value: number; unit?: string; source: string}[]; artifactDir?: string; error?: string
 }
 
@@ -74,12 +77,12 @@ async function request(url: string, init: RequestInit) {
 function Report({run,onVerify,verifying,model,machine}:{model:string;machine:string;run:Run;onVerify?:()=>void;verifying:boolean}) {
   const fixed = run.performance?.mode==='fixed_prefix' ? run.performance : undefined
   return <article className="eval-report" id={evaluationAnchor(run.runId)}>
-    <header><strong>{run.testType === 'accuracy' ? `AISBench · ${datasets[run.dataset as keyof typeof datasets] ?? run.dataset}` : run.testType==='performance' ? fixed ? fixed.ramp?'并发摸高':'定长前缀对照' : run.engine==='evalscope'?run.dataset==='evalscope_aime2024'?'EvalScope · AIME 2024 性能':'EvalScope · 重复提示词':'AISBench · 真实数据集性能' : types[run.testType]} · {model}</strong><span>{statuses[run.status] ?? run.status}</span></header>
+    <header><strong>{run.testType === 'accuracy' ? `AISBench · ${datasets[run.dataset as keyof typeof datasets] ?? run.dataset}` : run.testType==='performance' ? fixed ? fixed.ramp?'并发摸高':'定长前缀对照' : run.engine==='evalscope'?run.dataset==='evalscope_suite'?'EvalScope · 性能测试':run.dataset==='evalscope_aime2024'?'EvalScope · AIME 2024 性能':'EvalScope · 重复提示词':'AISBench · 真实数据集性能' : types[run.testType]} · {model}</strong><span>{statuses[run.status] ?? run.status}</span></header>
     {run.status === 'running' && run.phase && <p role="status">{phases[run.phase]}</p>}
-    {run.status==='stopping'&&<p role="status">已发送停止标记；不会继续安排新请求。当前在途请求仍可能完成。</p>}
+    {run.status==='stopping'&&<p role="status">{run.dataset==='evalscope_suite'?'当前批次结束后停止。':'已发送停止标记；不会继续安排新请求。当前在途请求仍可能完成。'}</p>}
     <dl className="detail-grid">
       {run.testType === 'accuracy' && run.metrics?.filter(m => (m.metric === 'accuracy' || m.metric === 'pass@1') && Number.isFinite(m.value) && (!m.unit || m.unit === '%')).map((m, i, items) => <div key={`accuracy-${i}`}><dt>{items.length > 1 ? `${m.dataset} · ` : ''}{m.metric === 'pass@1' ? 'pass@1' : '准确率'}</dt><dd><strong>{m.value.toFixed(2)}%</strong></dd></div>)}
-      {run.testType === 'performance' && !fixed && <>
+      {run.testType === 'performance' && !fixed && run.dataset!=='evalscope_suite' && <>
         <div><dt>数据集</dt><dd>{datasets[run.dataset as keyof typeof datasets] ?? run.dataset}</dd></div>
         {run.performance && <><div><dt>并发数</dt><dd>{run.performance.concurrency}</dd></div><div><dt>计划样本数</dt><dd>{run.performance.numPrompts}</dd></div></>}
         <div><dt>成功请求数</dt><dd>{run.performanceEvidence?.successful ?? '尚无实测数据'}</dd></div>
@@ -93,10 +96,10 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
       {run.testType !== 'performance' && Number.isSafeInteger(run.evidence?.correct) && <div><dt>答对样本数</dt><dd>{run.evidence?.correct}</dd></div>}
       {run.finishedAt && <div><dt>结束时间</dt><dd>{run.finishedAt}</dd></div>}
     </dl>
-    {run.testType !== 'stability' && <CaseResults value={run.caseCoverage}/>}
+    {run.testType !== 'stability' && run.dataset !== 'evalscope_suite' && <CaseResults value={run.caseCoverage}/>}
     {onVerify && <button type="button" className="secondary-button" disabled={verifying} onClick={onVerify}>{verifying?"正在复核…":"复核原产物并关联 ACC-AIME2024（不重跑）"}</button>}
     {run.error && <p className="eval-error">{run.error}</p>}
-    {run.testType==='stability'?run.stabilityResult?<StabilityReport result={run.stabilityResult}/>:run.status==='running'||run.status==='stopping'?<StabilityProgress run={run}/>:<p>尚无已核验的时间窗口。</p>:fixed && fixed.inputTokens && fixed.outputTokens && fixed.multiPrefixes ? <PrefixReport load={{...fixed,inputTokens:fixed.inputTokens,outputTokens:fixed.outputTokens,multiPrefixes:fixed.multiPrefixes}} result={run.fixedPrefixResult} rampResult={run.rampResult}/> : run.testType === 'performance'
+    {run.dataset==='evalscope_suite'?<SuiteReport run={run}/>:run.testType==='stability'?run.stabilityResult?<StabilityReport result={run.stabilityResult}/>:run.status==='running'||run.status==='stopping'?<StabilityProgress run={run}/>:<p>尚无已核验的时间窗口。</p>:fixed && fixed.inputTokens && fixed.outputTokens && fixed.multiPrefixes ? <PrefixReport load={{...fixed,inputTokens:fixed.inputTokens,outputTokens:fixed.outputTokens,multiPrefixes:fixed.multiPrefixes}} result={run.fixedPrefixResult} rampResult={run.rampResult}/> : run.testType === 'performance'
       ? <PerformanceMetrics metrics={run.metrics ?? []} status={run.status} evidence={run.performanceEvidence}/>
       : run.metrics?.length > 0 ? <dl className="test-metrics">{run.metrics.map((m,i) => <div key={i}><dt>{m.dataset ? `${m.dataset} · ` : ''}{m.metric}<small>{m.source}</small></dt><dd>{m.value} {m.unit}</dd></div>)}</dl> : <p>尚无实测指标。</p>}
     {run.artifactDir && <p>评测端产物目录：<code>{run.artifactDir}</code></p>}
@@ -123,12 +126,14 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const batch=kind==='accuracy'&&batchMode
   const [selectedCase,setSelectedCase]=useState<{id:string;version:string;kind:string;threshold?:number;cards?:number;prefix?:PrefixDraft}>()
   const [prefixMode,setPrefixMode]=useState(false)
-  const [promptMode,setPromptMode]=useState(false),[promptConfigured,setPromptConfigured]=useState<boolean>()
+  const [suiteAvailable,enableSuite]=useState(false)
+  const [promptMode,setPromptMode]=useState<boolean>(),[promptConfigured,setPromptConfigured]=useState<boolean>()
   const [performanceDataset, setPerformanceDataset] = useState('gsm8k')
   const [performance, setPerformance] = useState<{datasets:string[];maxConcurrency:number;maxSamples:Record<string,number>;fixedPrefix?:boolean;fixedPrefixRamp?:boolean}>()
   const [parallelism, setParallelism] = useState('1'), [samples, setSamples] = useState('1')
   const isPerformance = kind === 'performance'
-  const prompt=isPerformance&&promptMode
+  const prompt=isPerformance&&(promptMode??suiteAvailable)
+  const PromptForm=suiteAvailable?EvalScopeForm:PromptPerformance
   const fixedMode = isPerformance && prefixMode && !!performance?.fixedPrefix
   const dataset = isPerformance ? performanceDataset : accuracyDataset
   const setDataset = isPerformance ? setPerformanceDataset : setAccuracyDataset
@@ -188,7 +193,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     if(kind==='reports'&&openRun)document.getElementById('report-detail')?.scrollIntoView({block:'start'})
   },[kind,openRun])
   async function stopStability(){
-    if(!stopRun||stopBusy||stopRun.testType!=='stability'||stopRun.status!=='running')return
+    if(!stopRun||stopBusy||(stopRun.testType!=='stability'&&stopRun.dataset!=='evalscope_suite')||stopRun.status!=='running')return
     setStopBusy(true);setStopNotice('')
     try{
       const result=await request('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sessionId,action:'stop',runId:stopRun.runId,confirmed:true})})
@@ -225,6 +230,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         if (!controller.signal.aborted) {
           setPerformancePlan(isPerformance ? readPerformancePlan(data.performancePlan) : undefined)
           setPromptConfigured(data.engines?.evalscope?.configured)
+          enableSuite(data.engines?.evalscope?.suiteDataset==='evalscope_suite')
           setCatalog(data.catalog);setPendingCatalog(data.pendingCatalog);setCoverage(data.coverage);setPlan(isPerformance ? [] : data.plan??[]);setPlanFor(!isPerformance || (validPerformance && config) ? planKey : '');
           setRuns(data.runs);setBatches(Array.isArray(data.batches)?data.batches:[]);setConfigs(data.modelConfigs); setLoadError('')
           const enabled = Array.isArray(data.datasets) ? data.datasets.filter((id: unknown) => typeof id === 'string' && Object.hasOwn(accuracyDatasets, id)) : Object.keys(accuracyDatasets).filter(id => id !== 'aime2026' && id !== 'livecodebench')
@@ -421,6 +427,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       {environment}
       {running&&<p role="status" className="prefix-insight">本会话正在执行{activeRun?types[activeRun.testType??'accuracy']:'测试批次'}，完成后可提交下一项。<button type="button" className="text-button" onClick={()=>changeKind('tasks')}>查看任务进度</button></p>}
 
+        {activeRun?.dataset==='evalscope_suite'&&activeRun.status==='running'&&<button type="button" className="secondary-button" onClick={()=>setStopRun(activeRun)}>当前批次后停止</button>}
       <h3 className="execution-load">测试参数</h3>
       <p className="execution-hint">预览不发起推理请求。确认执行后，可在任务中心查看进度和报告。</p>
     {kind==='stability'?catalog&&<>
@@ -437,7 +444,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         initialLoads={matrixSeed?.version===catalog.version&&matrixSeed.model===config?matrixSeed.loads:undefined}
         ready={!!runs&&!running&&!loadError&&configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target))}
         refresh={()=>setRefresh(i=>i+1)} lock={setBatchBusy}/>:<>
-      {isPerformance && (performance?.fixedPrefix||promptConfigured!==undefined) && <PerformanceModePicker fixed={fixedMode} allowFixed={!!performance?.fixedPrefix} ramp={!!fixedPrefix?.ramp} allowRamp={performance?.fixedPrefixRamp===true}
+      {isPerformance && (performance?.fixedPrefix||promptConfigured!==undefined) && <PerformanceModePicker suite={suiteAvailable} fixed={fixedMode} allowFixed={!!performance?.fixedPrefix} ramp={!!fixedPrefix?.ramp} allowRamp={performance?.fixedPrefixRamp===true}
         prompt={prompt} onPrompt={promptConfigured===undefined?undefined:()=>{setPrefixMode(false);setPromptMode(true);setSelectedCase(undefined)}}
         onChange={(fixed,ramp)=>{setPromptMode(false);if(fixed)capturePrefix(selectPrefixMode(fixedPrefix,ramp));setPrefixMode(fixed)}}/>}
       <form className="eval-form" onSubmit={fixedMode||prompt||batch ? e=>e.preventDefault() : review}>
@@ -465,7 +472,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       </>}
       </>}
     </form>
-    {prompt&&<PromptPerformance onSubmitted={id=>submitted(id,false)} key={probeKey} sessionId={sessionId} config={config} location={location} target={target} machine={draftMachine??'请选择评测机'} catalogVersion={catalog?.version} configured={!!promptConfigured} ready={!!runs&&!loadError&&!running&&configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}
+    {prompt&&<PromptForm onSubmitted={id=>submitted(id,false)} key={probeKey} sessionId={sessionId} config={config} location={location} target={target} machine={draftMachine??'请选择评测机'} catalogVersion={catalog?.version} configured={!!promptConfigured} ready={!!runs&&!loadError&&!running&&configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}
     {fixedMode && <FixedPrefixForm onSubmitted={id=>submitted(id,false)} allowRamp={performance?.fixedPrefixRamp===true} key={probeKey+String(!!fixedPrefix?.ramp)} catalogVersion={catalog?.version} requestedCards={selectedCase?.cards} initialLoad={fixedPrefix} onLoadChange={capturePrefix} sessionId={sessionId} config={config} location={location} target={target} ready={(!selectedCase||selectedCase.version===catalog?.version) && !!runs && !loadError && !running && configs.includes(config) && (location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}</>}</>}</>}</section>
     {sessionId && <section className="surface"><header className="card-header"><div className="card-title"><ClipboardCheck size={18}/><h2>{types[kind]} · 本会话记录</h2></div><button className="secondary-button" onClick={() => setRefresh(i => i+1)}>刷新</button></header>
       {loadError && <p role="status" className="slot-empty eval-error">无法刷新：{loadError}{runs && '（保留上次读取的记录）'}</p>}
@@ -476,12 +483,13 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     </section>}
     <dialog ref={dialog} onClose={()=>{if(!dialog.current?.open)setReviewed('')}} className="surface approval-dialog" aria-labelledby="eval-confirm"><h2 id="eval-confirm">测试计划 · 确认发起真实评测？</h2><p>将在 {location === 'local' ? 'DSH Host 本地' : machineLabel(target)} 使用 {selectedModelLabel(config)} 运行 {datasets[dataset as keyof typeof datasets]} {isPerformance ? '性能评测' : '精度评测'}，消耗推理服务资源。</p><p>{catalog && shortVersion(catalog.version)} · {planText}</p>{isPerformance && planFor===planKey && !loadError && <PerformanceMapping plan={performancePlan}/>} {reviewed && reviewKey!==reviewed && <p role="alert">计划已更新，请取消并重新核对。</p>}<footer><button className="secondary-button" autoFocus onClick={() => dialog.current?.close()}>取消</button><button className="primary-button" disabled={!canStart || reviewed!==reviewKey} onClick={start}>确认执行</button></footer></dialog>
     </>}
-    {stopRun&&<dialog ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={event=>{if(stopBusy)event.preventDefault();else setStopRun(undefined)}} className="surface approval-dialog" aria-label="确认停止长稳">
+    {stopRun&&<dialog ref={node=>{if(node&&!node.open)node.showModal()}} onCancel={event=>{if(stopBusy)event.preventDefault();else setStopRun(undefined)}} className="surface approval-dialog" aria-label="确认停止测试">
+      {stopRun.dataset==='evalscope_suite'?<><h2>停止后续批次？</h2><p>运行 {stopRun.runId} 的当前预热或正式批次仍会执行完毕，之后不再升压或复测。</p></>:<>
       <h2>停止继续发起长稳请求？</h2>
       <p>运行 {stopRun.runId} · {modelLabel(stopRun.modelConfig)} · 仅设置当前运行的停止标记。</p>
-      <p>停止标记不会取消服务端已收到的请求；Worker 会等待在途请求返回后核验已经完成的样本。SSH 通道无法确认时不会报告已停止，请查询运行状态。</p>
+      <p>停止标记不会取消服务端已收到的请求；Worker 会等待在途请求返回后核验已经完成的样本。SSH 通道无法确认时不会报告已停止，请查询运行状态。</p></>}
       <footer><button type="button" className="secondary-button" disabled={stopBusy} onClick={()=>setStopRun(undefined)}>继续运行</button>
-        <button type="button" className="primary-button" disabled={stopBusy||!!loadError||!runs?.some(r=>r.runId===stopRun.runId&&r.status==='running')} onClick={()=>void stopStability()}>{stopBusy?'发送停止信号…':'确认停止长稳'}</button></footer>
+        <button type="button" className="primary-button" disabled={stopBusy||!!loadError||!runs?.some(r=>r.runId===stopRun.runId&&r.status==='running')} onClick={()=>void stopStability()}>{stopBusy?'发送停止信号…':stopRun.dataset==='evalscope_suite'?'确认停止':'确认停止长稳'}</button></footer>
     </dialog>}
   </div></div></main>
 }

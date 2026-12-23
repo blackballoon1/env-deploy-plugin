@@ -4,6 +4,10 @@
 
 0.1.2 起，在「模型部署」标题右侧点 **··· → 检查更新**，或发送「更新部署插件」。点「立即更新」只填入当前插件的更新草稿，核对后手动发送。
 
+## ModelArts 在线服务
+
+在 DSH 会话说「在华为云 ModelArts 上用 vLLM-Ascend 部署 Qwen，先给控制台操作方案」，即可使用[云上部署 Skill](skills/huawei-cloud-modelarts-vllm-ascend-model-deploy/SKILL.md)。控制台流程可独立使用。API 创建服务需要另行接入 `huawei-cloud-modelarts-infer2-management`，可选的自动预热还需要 `huawei-cloud-modelarts-resource-pool-management`。
+
 ## 安装与首次验收
 
 1. 从[最新正式版](https://github.com/blackballoon1/env-deploy-plugin/releases/latest)取得 `dsh-plugin-ascend-deploy.tgz` 和同批 `SHA256SUMS`，核对哈希。已安装可用[一句话更新](https://github.com/blackballoon1/env-deploy-plugin/blob/master/docs/插件使用指南.md)。

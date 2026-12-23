@@ -53,7 +53,7 @@ test('environment check shares the registered workbench and chat endpoint, redac
     assert.equal(options.kind,'inspect_'+p.engine)
   }
   assert.equal(chat.executes,false);assert.equal(chat.engines[1].unverified,true)
-  assert.deepEqual(chat.engines[1].modes,['prompt','dataset'])
+  assert.deepEqual(chat.engines[1].modes,['prompt','dataset','suite'])
   assert.match(chat.engines[1].recommendation,/不计用例覆盖/)
   assert.equal(chat.engines[0].datasets.find(row=>row.id==='gsm8k').data,'unknown')
   assert.doesNotMatch(JSON.stringify(chat),/sensitive output/)
@@ -65,7 +65,7 @@ test('recommendations use registered modes and dependency names, never evaluator
       recommendation:'SECRET',modes:['SECRET'],dependencies:{SECRET:'1.2.3',torch:'SECRET',mmengine:'0.10.2'}})
   }})
   assert.doesNotMatch(JSON.stringify(engines),/SECRET/)
-  assert.deepEqual(engines.map(row=>row.modes),[['accuracy','dataset'],['prompt','dataset'],['fixed_prefix','ramp']])
+  assert.deepEqual(engines.map(row=>row.modes),[['accuracy','dataset'],['prompt','dataset','suite'],['fixed_prefix','ramp']])
   assert.equal(engines[0].dependencies.find(item=>item.name==='mmengine').version,'0.10.2')
   assert.match(engines[0].next.join(' '),/CPU 版 PyTorch/)
   assert.match(engines[1].next.join(' '),/Python ≥3.11.*aiohttp/)
@@ -99,6 +99,8 @@ test('environment worker observes only file metadata, validated mappings and pin
   assert.ok(result.engines.every(row=>row.cwd&&row.model))
   assert.equal(result.engines[2].tokenizer,true)
   assert.equal(result.engines[1].datasets[0].data,'missing')
+  assert.equal(result.engines[1].suiteFiles.gsm8k,false)
+  assert.equal(result.engines[1].suiteFiles.custom,false)
   const gsm=result.engines[0].datasets.find(row=>row.id==='gsm8k')
   assert.equal(gsm.data,'mismatch');assert.equal(gsm.template,true);assert.equal(gsm.perfTemplate,false)
   assert.equal(gsm.train,'missing');assert.equal(gsm.revision,'missing')
@@ -156,4 +158,20 @@ test('only known components and host counts survive probe output',async()=>{
   assert.equal(byId('textvqa').expectedSamples,undefined)
   assert.equal(byId('livecodebench').data,'mismatch')
   assert.equal(byId('livecodebench').parts.find(p=>p.name==='test3.jsonl').state,'present')
+})
+
+test('direct service inspection checks EvalScope without mapping or inference',async()=>{
+  const directModel='DeepSeek-V4.1-Flash'
+  const inspected=await inspectEnvironment({location,target,directModel},opts,{sessionId,sshStream(t,s,p){
+    assert.equal(p.engine,'evalscope')
+    assert.equal(p.directModel,directModel)
+    assert.equal(p.modelConfig,null)
+    return reply({engine:p.engine,python:'3.11.2',version:'1.16.0',cwd:true,suiteFiles:{tokenizer:true},
+      dependencies:{transformers:'4.57.0',aiohttp:'3.10.0',openai:'2.0.0'}})
+  }})
+  assert.equal(inspected.executes,false)
+  assert.equal(inspected.engines.length,1)
+  assert.equal(inspected.engines[0].bundledFixedGsm8k,true)
+  assert.deepEqual(inspected.engines[0].next,[])
+  await assert.rejects(inspectEnvironment({location,target,directModel:'../escape'},opts,{sessionId}))
 })

@@ -16,6 +16,7 @@
     "locale",
     "skills/vllm-ascend-deployment",
     "skills/vllm-ascend-log-diagnosis",
+    "skills/huawei-cloud-modelarts-vllm-ascend-model-deploy",
     "!**/__pycache__/**"
   ],
   "dsh": {

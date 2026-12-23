@@ -1,3 +1,4 @@
+import {replaySuite,suiteSummary} from '../../dsh/domain/evalscope-suite.js'
 import { verifiedScore } from '../../dsh/domain/verified-score.js'
 import { verifyFixedRun, fixedPerformanceUnits } from '../../dsh/domain/fixed-performance-cases.js'
 import { finishPerformanceCases } from '../../dsh/domain/performance-cases.js'
@@ -5,7 +6,7 @@ import { evaluationLoad, performanceResult } from '../../dsh/domain/performance-
 
 // All text sent to a draft or exported comes from this vocabulary, not logs,
 // source paths, errors, original case wording, model names or machine labels.
-const datasets = new Map(Object.entries({gsm8k:'GSM8K',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',livecodebench:'LiveCodeBench',gpqa:'GPQA',math500:'MATH-500',textvqa:'TextVQA',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面'}))
+const datasets = new Map(Object.entries({evalscope_suite:'EvalScope 多场景',gsm8k:'GSM8K',aime2024:'AIME 2024',aime2026:'AIME 2026',ceval:'C-Eval',mmlu:'MMLU',livecodebench:'LiveCodeBench',gpqa:'GPQA',math500:'MATH-500',textvqa:'TextVQA',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面'}))
 const naturalNames = new Map(Object.entries({output_throughput:'输出吞吐',request_throughput:'请求吞吐',ttft_p50:'首 token 延迟 P50',ttft_p95:'首 token 延迟 P95',e2e_p50:'端到端延迟 P50',e2e_p95:'端到端延迟 P95'}))
 export const groupNames = {none:'无共享',single:'单前缀',multi:'多前缀'}
 export const fixedNames = {outputTokensPerSecond:'输出吞吐',ttftMeanMs:'平均 TTFT',ttftP95Ms:'TTFT P95',tpotMeanMs:'平均 TPOT',tpotP95Ms:'TPOT P95',requestsPerSecond:'请求吞吐',logicalTokensPerSecond:'逻辑吞吐',outputTokensPerSecondPerCard:'单卡输出吞吐',cacheHitRate:'缓存命中率'}
@@ -65,7 +66,18 @@ function normalize(r:Raw):ReportRow {
   const metrics:Metric[]=[]
   let load='',summary='',score:number|null=null
   try {
-    if(fixed){
+    if(prompt&&r.dataset==='evalscope_suite'&&p?.mode==='suite'){
+      const checked=replaySuite(p,r.suiteResult.rows)
+      const rows=checked.rows.filter(row=>!row.warm)
+      load=`${p.suite.source} · ${p.suite.scenario} · 并发 ${p.suite.levels.join('/')}`
+      summary=suiteSummary(p,checked.rows,checked)
+      Object.assign(criteria,{计划:JSON.stringify(p.suite),配置摘要:rows[0].identity})
+      for(const row of rows){
+        const label=`${row.group} C${row.c} R${row.round}`
+        metrics.push({label:label+' 输出吞吐',value:row.throughput,unit:'token/s'},{label:label+' TTFT '+p.suite.ttftStat,value:row.ttft[p.suite.ttftStat],unit:'ms'})
+        if(row.tpot)metrics.push({label:label+' TPOT '+p.suite.tpotStat,value:row.tpot[p.suite.tpotStat],unit:'ms/token'})
+      }
+    }else if(fixed){
       if(r.engine!==undefined&&r.engine!=='fixed')return base
       const result=verifyFixedRun(r)
       if(!result)return base

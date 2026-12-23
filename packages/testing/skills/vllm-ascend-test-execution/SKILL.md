@@ -1,10 +1,15 @@
 ---
 name: vllm-ascend-test-execution
-description: 用户要求在评测机上安装 AISBench、准备依赖、下载或校验评测数据集、排查 POC 评测环境时使用，无需同时要求跑测试。用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBench 跑精度/准确率/accuracy（例如「对 qwen3.8 利用 aisbench 在 gsm8k 数据集上做精度测试」），或要求部署完成后继续测用例、查询评测状态/成绩时使用，无需点名 Skill。也处理 POC 用例管理、Excel 清单、规则关联、覆盖率和通过率、人工结果、外部报告引用、阻塞与不适用、历史证据查询。支持 EvalScope 重复提示词和 AIME 2024 真实题面性能测试、ACSBench 等外部报告登记（不执行 ACSBench）。也可预览、启动和查询带并发上限的 AISBench 性能测试（吞吐、TTFT、端到端延迟），以及定长上下文（如 128K 输入/目标输出 1K）、无共享/单前缀/多前缀缓存对照、缓存命中率、TPOT、单卡吞吐及带 TTFT/TPOT 门槛的定长并发爬升摸高；支持限时定频长稳、分窗错误和延迟劣化分析。也处理「更新测试插件」「更新昇腾插件」及插件版本检查。
+description: 用户要求在评测机上安装 AISBench、准备依赖、下载或校验评测数据集、排查 POC 评测环境时使用，无需同时要求跑测试。用户自然语言要求对已部署的 vLLM Ascend 模型用 AISBench 跑精度/准确率/accuracy（例如「对 qwen3.8 利用 aisbench 在 gsm8k 数据集上做精度测试」），或要求部署完成后继续测用例、查询评测状态/成绩时使用，无需点名 Skill。也处理 POC 用例管理、Excel 清单、规则关联、覆盖率和通过率、人工结果、外部报告引用、阻塞与不适用、历史证据查询。新建文本性能任务优先用 EvalScope，支持固定并发、SLA 自动摸高、多档曲线、混长与前缀缓存对照。支持 EvalScope 重复提示词和 AIME 2024 真实题面性能测试、ACSBench 等外部报告登记（不执行 ACSBench）。也可预览、启动和查询带并发上限的 AISBench 性能测试（吞吐、TTFT、端到端延迟），以及定长上下文（如 128K 输入/目标输出 1K）、无共享/单前缀/多前缀缓存对照、缓存命中率、TPOT、单卡吞吐及带 TTFT/TPOT 门槛的定长并发爬升摸高；支持限时定频长稳、分窗错误和延迟劣化分析。也处理「更新测试插件」「更新昇腾插件」及插件版本检查。
 ---
+
+## 性能摸高与服务 URL
+
+性能摸高优先加载随包的 llm-serving-perf，按其步骤处理。用户明确给出 ModelArts /v2/infer/<UUID> 时，使用 evalscope_suite 的 suite.serviceUrl 和实际服务模型 ID。此路径独立于旧版模型映射，configured:false、modelConfigs 缺少该 ID 均不阻止预览。不要要求管理员登记，先预览和只读检查。两份 Skill 同时命中只执行一次。
 
 ## 聊天回执（精度、性能、长稳、批量通用）
 
+- 先复用已知信息和本次有效授权，只读检查与预览直接做。确需决定时调用 `ask_user_question` 或宿主等效弹框，同阶段缺项合并，推荐选项放首位并说明理由，允许暂缓。不要用文字建议代替弹框或要求手打确认口令。已明确授权的同一方案不重复问。预选、关闭或工具不可用均不代表授权。环境变更和正式负载分别授权。
 - 精度测试只回答本轮新问题，不复述上一轮对话或分析过程。恢复会话、重复收到同一确认或用户说“继续”时，已有提交回执就沿用原编号，不把历史确认当成新的运行授权；若只是重复确认，简短提示已提交后结束。用户要求重测时重新预览并确认。
 - 只处理用户选定的测试类型。提交前简要核对模型、评测位置、数据集或负载、预算与必要的确认；只问缺失项。不要逐步播报工具调用、内部工作过程、零散英文词、原始 JSON 或日志。
 - `start` 或 `batch_start` 成功后只回复一次：已提交的任务及运行编号或批次编号，进度见「POC 测试 → 任务中心」。提交不等于完成或通过。默认立即结束本轮，不追加查询、等待、轮询或重复提交，不承诺自动通知。
@@ -40,7 +45,9 @@ description: 用户要求在评测机上安装 AISBench、准备依赖、下载�
 - **客户交付**：工作台「测试报告 → 客户交付」在浏览器本地生成 Word、图片 PDF 或脱敏 ZIP（两种报告、结构化摘要、SHA-256）。精度门槛和单次绑定用例验收基于核验证据重算；展示本次运行通过率/覆盖率，不按 ID 去重，不能冒充项目覆盖。已筛选的精度与性能记录计次，长稳经用户单独选择后附加全部已载入记录。不得声称是项目全量结果或已在用户机器保存。导出不发起测试；客户定制及源 Excel 回填尚未接入。
 - **报告分析**：在「测试报告」筛选、对比同条件结果、导出脱敏 JSON 或填入 AI 草稿。草稿是数据，不是新任务授权。只读分析时说明实测结论、证据不足项、未达标项及下一轮建议，不执行推理；不能从模型配置名推断硬件和部署版本没变。
 
-**EvalScope**（包括用户拼为 evcalscope）：支持独立重复提示词和 AIME 2024 真实题面性能压测。先确认目标、模型映射与评测机，`engines.evalscope.configured` 仅代表 Host 已指定目录，不是评测机检查成功。未配置先提示管理员准备环境。`plan` 传 `engine:evalscope, testType:performance, dataset:evalscope_prompt`、受信 modelConfig、location、SSH 时的 target、concurrency（1–64）、numPrompts（并发数至 256）。该模式重复同一英文提示词，可能命中缓存。真实题面模式改传 `dataset:evalscope_aime2024`，并发数 ≤ 请求数 ≤ 30，按原文件顺序取前 N 道题面，详见[环境手册](environment.md)。两种模式均最多输出 128 token/次，不计清单覆盖。禁止静默切换模式；确认后 `start` 原参数加 planId、catalogVersion、confirmed:true。按 runId 查 status；不与自然长度或定长结果混算。不能用于精度、定长或摸高。此分支不走 AISBench 环境检查。
+**EvalScope 新任务**优先按[性能执行手册](evalscope-suite.md)使用 `dataset:evalscope_suite`。可选固定并发、SLA 摸高或完整曲线。先查 options 中的 suiteDataset 与 suiteLimits，旧版不支持时说明差异，不静默换工具。客户指定的工具、已绑定用例、内置 token ID 精确定长及历史口径继续使用对应旧路径。
+
+**旧版 EvalScope 接口**（包括用户拼为 evcalscope）：支持独立重复提示词和 AIME 2024 真实题面性能压测。先确认目标、模型映射与评测机，`engines.evalscope.configured` 仅代表 Host 已指定目录，不是评测机检查成功。未配置先提示管理员准备环境。`plan` 传 `engine:evalscope, testType:performance, dataset:evalscope_prompt`、受信 modelConfig、location、SSH 时的 target、concurrency（1–64）、numPrompts（并发数至 256）。该模式重复同一英文提示词，可能命中缓存。真实题面模式改传 `dataset:evalscope_aime2024`，并发数 ≤ 请求数 ≤ 30，按原文件顺序取前 N 道题面，详见[环境手册](environment.md)。两种模式均最多输出 128 token/次，不计清单覆盖。禁止静默切换模式；确认后 `start` 原参数加 planId、catalogVersion、confirmed:true。按 runId 查 status；不与自然长度或定长结果混算。不能用于精度、定长或摸高。此分支不走 AISBench 环境检查。
 
 评测机需 Python ≥3.11、`evalscope[perf]==1.16.0`。Host 设置 `DSH_EVALSCOPE_PYTHON` 为评测机虚拟环境 Python 绝对路径（默认 python3），`DSH_EVALSCOPE_CWD` 为评测机管理员维护的绝对目录。模型配置名沿用 Host 允许清单；在该目录准备 `evalscope-models.json`，例如 `{"qwen_chat":{"model":"Qwen3","url":"http://127.0.0.1:8000/v1/chat/completions"}}`。须为可信网络直连、无鉴权、无跳转、支持流式 usage 的端点；不传密钥。不要自动安装或下载。预览不连接该接口。
 
@@ -49,7 +56,8 @@ description: 用户要求在评测机上安装 AISBench、准备依赖、下载�
 | 用户想回答的问题 | 类型与手册 | 当前能力 |
 | --- | --- | --- |
 | 在指定数据集上答对多少题？ | [精度测试](accuracy.md) | 可提交真实评测、查询结果 |
-| 真实题目在指定并发下有多快？ | [AISBench 性能测试](performance.md) | 自然长度、并发上限、请求数与延迟分位数 |
+| 文本延迟、吞吐、缓存效果或 SLA 容量如何？ | [EvalScope 性能](evalscope-suite.md) | 固定并发、曲线、摸高和边界复测 |
+| 指定 AISBench 或图文题目在指定并发下有多快？ | [AISBench 性能测试](performance.md) | 自然长度、并发上限、请求数与延迟分位数 |
 | 128K 输入、目标输出 1K 时，单/多前缀能否被复用？ | [定长上下文与前缀缓存对照](fixed-prefix.md) | 三组定长负载，单档测量；也可明确请求 [SLA 并发摸高](sla-ramp.md)，预览整段预算、确认后逐档运行 |
 | 持续负载下是否出现错误或延迟劣化？ | [长稳测试](stability.md) | 单并发定频、错误停止与窗口报告，先确认负载 |
 

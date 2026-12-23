@@ -45,7 +45,30 @@ def questions(payload):
     return prompts[:payload['performance']['numPrompts']]
 
 
-def configuration(payload):
+def direct_endpoint(model, url):
+    from ipaddress import IPv4Address
+    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}', model))
+    match = re.fullmatch(r'https?://([0-9.]+)/v2/infer/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}/v1/chat/completions', url)
+    require(match)
+    ip = IPv4Address(match[1])
+    require(ip.is_global and not ip.is_multicast and not ip.is_reserved)
+    return dict(model=model, url=url)
+
+
+def restrict_transport(endpoint):
+    # EvalScope 1.16 OpenAI plugin uses aiohttp. Scope the guard to this stage process.
+    import aiohttp
+    original = aiohttp.ClientSession._request
+
+    async def guarded(self, method, url, **kwargs):
+        require(method == 'POST' and str(url) == endpoint)
+        kwargs['allow_redirects'] = False
+        return await original(self, method, url, **kwargs)
+
+    aiohttp.ClientSession._request = guarded
+
+
+def configuration(payload, service_url=None):
     require(set(payload) - {'dataset'} == {'runId', 'modelConfig', 'cwd', 'performance'})
     dataset = payload.get('dataset', DATASET)
     require(dataset in (DATASET, AIME))
@@ -57,19 +80,23 @@ def configuration(payload):
     require(1 <= parallel <= 64 and parallel <= number <= (30 if dataset == AIME else 256))
     cwd = Path(payload['cwd'])
     require(cwd.is_absolute() and cwd.is_dir())
-    path = cwd / 'evalscope-models.json'
-    require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1048576)
-    models = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
-    require(isinstance(models, dict) and isinstance(payload['modelConfig'], str) and payload['modelConfig'])
-    config = models[payload['modelConfig']]
-    require(isinstance(config, dict) and set(config) == {'model', 'url'})
-    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', config['model']))
-    url = config['url']
-    # Direct, trusted endpoints only. No URL credentials, API keys, custom
-    # headers or token-bearing paths: EvalScope persists its arguments.
-    require(re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?/v1/chat/completions', url))
-    parsed = urlsplit(url)
-    require(parsed.hostname and parsed.port != 0)
+    if service_url:
+        config = direct_endpoint(payload['modelConfig'], service_url)
+        url = config['url']
+    else:
+        path = cwd / 'evalscope-models.json'
+        require(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1048576)
+        models = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique)
+        require(isinstance(models, dict) and isinstance(payload['modelConfig'], str) and payload['modelConfig'])
+        config = models[payload['modelConfig']]
+        require(isinstance(config, dict) and set(config) == {'model', 'url'})
+        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', config['model']))
+        url = config['url']
+        # Direct, trusted endpoints only. No URL credentials, API keys, custom
+        # headers or token-bearing paths: EvalScope persists its arguments.
+        require(re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?/v1/chat/completions', url))
+        parsed = urlsplit(url)
+        require(parsed.hostname and parsed.port != 0)
     return dict(model=config['model'], url=url, api='openai',
                 **({'prompt': PROMPT} if dataset == DATASET else {'dataset': 'custom'}),
                 parallel=[parallel], number=[number], max_tokens=MAX_TOKENS,
@@ -158,6 +185,308 @@ def collect(root, payload, results, prompts=None):
     return dict(metrics=metrics, performanceEvidence=evidence)
 
 
+def source_rows(cwd, source):
+    if source == 'repeat':
+        return [PROMPT]
+    if source == 'aime':
+        return questions(dict(cwd=cwd, performance={'numPrompts': 30}))
+    path = cwd / {'gsm8k': 'gsm8k.jsonl', 'custom': 'prompts.jsonl'}[source]
+    require(path.resolve() == path and path.is_file() and 0 < path.stat().st_size <= 64 * 1024**2)
+    rows = []
+    for line in path.read_text(encoding='utf-8').splitlines():
+        obj = json.loads(line, object_pairs_hook=unique)
+        text = obj['question' if source == 'gsm8k' else 'prompt']
+        require(isinstance(text, str) and 0 < len(text) <= 524288)
+        rows.append(' '.join(text.splitlines()).strip())
+    require(rows and all(rows) and len(set(rows)) == len(rows))
+    return rows
+
+
+def length_buckets(s, count):
+    # Largest remainder, with at least one example per bucket.
+    quotas = [count * weight / 100 for weight in s['weights']]
+    sizes = [max(1, int(q)) for q in quotas]
+    while sum(sizes) != count:
+        add = sum(sizes) < count
+        idx = max((i for i, n in enumerate(sizes) if add or n > 1),
+                  key=lambda i: (quotas[i] - sizes[i]) * (1 if add else -1))
+        sizes[idx] += 1 if add else -1
+    return [length for length, n in zip(s['lengths'], sizes) for _ in range(n)]
+
+
+def template_options(tokenizer, thinking):
+    template = str(tokenizer.chat_template)
+    key = 'enable_thinking' if 'enable_thinking' in template else 'thinking'
+    return {key: thinking}
+
+
+def fixed_texts(tokenizer, corpus, s, point, salt, options=None):
+    from random import Random
+    lengths = length_buckets(s, point['count'])
+    Random(s['seed'] + point['cursor']).shuffle(lengths)
+    prefixes = s['prefixes'] if point['group'] == 'multi' else int(point['group'] == 'single')
+    pool = tokenizer.encode(' '.join(corpus)[:2000000], add_special_tokens=False)
+    if len(pool) < 32:
+        raise DirectError('suite-pool')
+    def segment(key, n):
+        offset = Random(key).randrange(len(pool))
+        tokens = pool[offset:offset+n]
+        if len(tokens) < n:
+            missing = n - len(tokens)
+            tokens.extend(pool * (missing // len(pool)))
+            tokens.extend(pool[:missing % len(pool)])
+        return tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False).strip()
+
+    def measure(text):
+        try:
+            ids = tokenizer.apply_chat_template([{'role': 'user', 'content': text}],
+                                                add_generation_prompt=True, tokenize=True,
+                                                return_dict=False, **(options or {'thinking': s['thinking']}))
+            if hasattr(ids, 'keys'):
+                ids = ids['input_ids']
+            require(len(ids) > 0 and not isinstance(ids[0], (list, tuple)))
+            return len(ids)
+        except Exception as exc:
+            raise DirectError('suite-template') from exc
+
+    def fit(start, key, target, tail, part, sample):
+        # Decoding a cut through a word and tokenizing again can skip the target
+        # or oscillate. Try a different corpus boundary, then a short stable tail.
+        initial = measure(start)
+        best = initial
+        short = None
+        for attempt in range(3):
+            size = target - initial
+            seen = set()
+            while 0 < size <= target*2 and size not in seen and len(seen) < 6:
+                seen.add(size)
+                text = start + segment(key if not attempt else f'{key}-{attempt}', size) + tail
+                actual = measure(text)
+                if actual == target:
+                    return text
+                if abs(actual-target) < abs(best-target):
+                    best = actual
+                if 0 < target-actual <= 8 and (short is None or actual > short[1]):
+                    short = text, actual
+                size += target - actual
+            if short:
+                for unit in (' a', ' 1', '.'):
+                    candidate = short[0].rstrip() + unit * (target-short[1]) + tail
+                    if measure(candidate) == target:
+                        return candidate
+        raise DirectError('suite-'+part, sample=sample, target=target, actual=best)
+
+    shared, prompts = {}, [None]*len(lengths)
+    # Preflight one real sample per bucket, longest first. Reuse it at its
+    # original index so the planned mix, order and request count stay intact.
+    probes = [lengths.index(n) for n in sorted(set(lengths), reverse=True)]
+    for i in probes + [j for j in range(len(lengths)) if j not in probes]:
+        length = lengths[i]
+        key = f"{salt}-{point['group']}-{point['c']}-{point['round']}"
+        group = i % max(1, prefixes)
+        prefix_len = int(min(lengths) * s['share'] / 100) if prefixes else 0
+        if prefixes and group not in shared:
+            label = hashlib.sha256(f'{key}-{group}'.encode()).hexdigest()[:8]
+            base = label + ' '
+            shared[group] = fit(base, label, prefix_len, ' ', 'prefix', i+1)
+        suffix = hashlib.sha256(f"{key}-{point['cursor'] + i}".encode()).hexdigest()[:10]
+        start = shared.get(group, '') + suffix + ' '
+        text = fit(start, suffix, length, '', 'input', i+1)
+        if len(text.splitlines()) != 1:
+            raise DirectError('suite-lines')
+        prompts[i] = text
+    if len(set(prompts)) != len(prompts):
+        raise DirectError('suite-duplicates')
+    return prompts, lengths
+
+
+def context_limit(args, required):
+    import http.client
+    url = urlsplit(args['url'])
+    connection = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
+    client = connection(url.hostname, url.port, timeout=15)
+    try:
+        client.request('GET', url.path.removesuffix('/chat/completions') + '/models')
+        with client.getresponse() as response:
+            require(response.status == 200)
+            raw = response.read(1048577)
+        require(len(raw) <= 1048576)
+        model, = [m for m in json.loads(raw, object_pairs_hook=unique)['data'] if m['id'] == args['model']]
+        limit = model['max_model_len']
+        require(type(limit) is int and limit > 0)
+        if limit < required:
+            raise DirectError('suite-context', target=required, actual=limit)
+        return limit
+    finally:
+        client.close()
+
+
+def suite_inputs(payload, args):
+    load = payload['performance']
+    s, point = load['suite'], load['point']
+    cwd = Path(payload['cwd'])
+    try:
+        if s.get('serviceUrl') and s['lengths'] and s['source'] == 'gsm8k':
+            import zlib
+            corpus = json.loads(zlib.decompress(base64.b64decode(load['questions'], validate=True)))
+            require(len(corpus) == len(set(corpus)) == 256 and all(isinstance(x, str) and x for x in corpus))
+            corpus = [' '.join(x.splitlines()).strip() for x in corpus]
+        else:
+            corpus = source_rows(cwd, s['source'])
+    except Exception as exc:
+        raise DirectError('direct-corpus') from exc
+    digest = hashlib.sha256(json.dumps([args['model'], args['url'], corpus, s], sort_keys=True).encode())
+    n, start = point['count'], point['cursor']
+    require(1 <= point['c'] <= 256 and point['c'] <= n <= 2048 and
+            0 <= start < start + n <= load['total'] <= 32768 and 1 <= s['output'] <= 4096)
+    lengths = None
+    if s['lengths']:
+        problem = 'direct-model'
+        try:
+            digest.update(str(context_limit(args, max(s['lengths']) + s['output'])).encode())
+            problem = 'suite-transformers'
+            from transformers import AutoTokenizer
+            problem = 'direct-tokenizer'
+            folder = cwd / 'tokenizers' / payload['modelConfig']
+            require(folder.resolve() == folder and folder.is_dir() and folder.parent == cwd / 'tokenizers')
+            tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=False)
+            require(tokenizer.is_fast and tokenizer.chat_template)
+        except DirectError:
+            raise
+        except Exception as exc:
+            raise DirectError(problem) from exc
+        try:
+            digest.update(tokenizer.backend_tokenizer.to_str().encode())
+            digest.update(str(tokenizer.chat_template).encode())
+            options = template_options(tokenizer, s['thinking'])
+            args['extra_args'] = dict(chat_template_kwargs=options, ignore_eos=s['exact'])
+            prompts, lengths = fixed_texts(tokenizer, corpus, s, point, payload['runId'], options)
+        except DirectError:
+            raise
+        except Exception as exc:
+            raise DirectError('suite-encoding') from exc
+    elif s['source'] == 'repeat':
+        prompts = corpus * n
+    else:
+        if len(corpus) < load['total']:
+            raise DirectError('suite-quantity', target=load['total'], actual=len(corpus))
+        prompts = corpus[start:start+n]
+    if load['identity'] not in (None, digest.hexdigest()):
+        raise DirectError('suite-identity')
+    return prompts, lengths, digest.hexdigest()
+
+
+def stats(samples):
+    samples = sorted(samples)
+    return dict(avg=sum(samples)/len(samples),
+                **{f'p{p}': samples[math.ceil(p*len(samples)/100)-1] for p in (50, 90, 95, 99)})
+
+
+def suite_collect(root, results, load, prompts, lengths, identity):
+    from collections import Counter
+    point, s = load['point'], load['suite']
+    c, n = point['c'], point['count']
+    key = f'parallel_{c}_number_{n}'
+    require(set(results) == {key})
+    summary = results[key]['metrics'].to_dict()
+    require(summary['Concurrency'] == c and summary['Total Requests'] == n)
+    if summary['Success Requests'] != n or summary['Failed Requests'] != 0:
+        return {'failure': 'suite-request'}
+    expected = Counter(zip(prompts, lengths or [None]*n))
+    inputs, outputs, first, elapsed, per_token, cache = [], [], [], [], [], []
+    db = root / 'raw' / key / 'benchmark_data.db'
+    with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as conn:
+        for ok, stream, a, b, t, d, cached, request in conn.execute(
+                'SELECT success,is_stream,prompt_tokens,completion_tokens,first_chunk_latency,'
+                'latency,cached_tokens,request FROM result LIMIT 2049'):
+            require(ok == stream == 1 and type(a) is int and a > 0 and type(b) is int and 1 <= b <= s['output'])
+            msg, = json.loads(request, object_pairs_hook=unique)['messages']
+            k = (msg['content'], a if lengths else None)
+            if expected[k] <= 0 or (s['exact'] and b != s['output']):
+                return {'failure': 'suite-length'}
+            expected[k] -= 1
+            require(msg['role'] == 'user' and positive(t) <= positive(d))
+            inputs.append(a)
+            outputs.append(b)
+            first.append(t*1000)
+            elapsed.append(d*1000)
+            if b > 1 and d > t:
+                per_token.append((d-t)*1000/(b-1))
+            if type(cached) is int and 0 <= cached <= a:
+                cache.append(cached)
+    require(len(inputs) == n and not any(expected.values()))
+    buckets = []
+    if lengths:
+        for size in sorted(set(inputs)):
+            indices = [i for i, a in enumerate(inputs) if a == size]
+            buckets.append(dict(tokens=size, n=len(indices), ttft=stats([first[i] for i in indices]),
+                                tpot=stats([per_token[i] for i in indices]) if len(per_token) == n else None))
+    return {'point': dict(count=n, success=n, concurrency=c, input=sum(inputs)/n, output=sum(outputs)/n,
+                          buckets=buckets,
+                          ttft=stats(first), e2e=stats(elapsed), identity=identity,
+                          tpot=stats(per_token) if len(per_token) == n else None,
+                          cache=100*sum(cache)/sum(inputs) if len(cache) == n else None,
+                          rps=positive(summary['Req Throughput (req/s)']),
+                          throughput=positive(summary['Output Throughput (tok/s)']),
+                          totalRate=positive(summary['Total Throughput (tok/s)']))}
+
+
+class DirectError(ValueError):
+    def __init__(self, code, **details):
+        super().__init__(code)
+        self.result = dict(failure=code, **details)
+
+
+def run_stage(payload, emit):
+    failure = 'performance-config'
+    try:
+        load = payload['performance']
+        point, s = load['point'], load['suite']
+        direct = s.get('serviceUrl')
+        if direct:
+            failure = 'direct-environment'
+            require(sys.version_info >= (3, 11))
+        args = configuration(dict(payload, dataset=DATASET, performance=dict(concurrency=1, numPrompts=1)), direct)
+        require(version('evalscope') == '1.16.0')
+        os.umask(0o077)
+        parent = Path('/tmp') / ('dsh-evalscope-' + payload['runId'])
+        if point['index'] == 0:
+            parent.mkdir(mode=0o700)
+        require(parent.resolve() == parent and parent.stat().st_uid == os.getuid()
+                and parent.stat().st_mode & 0o077 == 0)
+        root = parent / ('stage-%03d' % point['index'])
+        root.mkdir(mode=0o700)
+        os.chdir(root)
+        for k in list(os.environ):
+            if k.lower().endswith(('_proxy', '_api_key', '_token')):
+                del os.environ[k]
+        os.environ.update(NETRC=os.devnull, HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1', MODELSCOPE_OFFLINE='1')
+        if direct:
+            restrict_transport(args['url'])
+        failure = 'suite-data'
+        prompts, lengths, identity = suite_inputs(payload, args)
+        failure = 'suite-write'
+        source = root / 'input.txt'
+        source.write_text('\n'.join(prompts)+'\n', encoding='utf-8')
+        failure = 'performance-config'
+        args.pop('prompt')
+        if lengths is None:
+            args['extra_args'] = dict(ignore_eos=s['exact'], chat_template_kwargs=dict(thinking=s['thinking']))
+        args.update(dataset='custom', dataset_path=str(source), number=[point['count']], parallel=[point['c']],
+                    max_tokens=s['output'], max_prompt_length=max(map(len, prompts)), min_prompt_length=1,
+                    seed=s['seed'], total_timeout=s['timeout'], read_timeout=s['timeout'])
+        failure = 'performance-result'
+        from evalscope.perf.main import run_perf_benchmark
+        emit(phase='evaluating')
+        results = run_perf_benchmark(dict(args, outputs_dir=str(root)))
+        emit(phase='collecting')
+        emit(result=suite_collect(root, results, load, prompts, lengths, identity))
+    except DirectError as exc:
+        emit(result=exc.result)
+    except (Exception, SystemExit):
+        emit(result={'failure': failure})
+
+
 def main():
     # Keep protocol on its own descriptor, including while native code prints.
     protocol = os.fdopen(os.dup(1), 'w', encoding='ascii')
@@ -168,12 +497,26 @@ def main():
     def emit(**message):
         print(json.dumps(message, allow_nan=False), file=protocol, flush=True)
 
-    emit(phase='preflight')
     failure = 'performance-config'
     try:
         payload = json.loads(base64.b64decode(sys.argv[1], validate=True), object_pairs_hook=unique)
+        if payload.get('dataset') == 'evalscope_suite' and payload['performance']['suite'].get('serviceUrl'):
+            failure = 'direct-environment'
+            if not payload['cwd']:
+                payload['cwd'] = str(Path.home() / '.dsh' / 'evalscope')
+                python = Path(payload['cwd']) / 'venv/bin/python'
+                if python.is_file() and sys.executable != str(python):
+                    # Re-enter only the same packaged worker, with the original isolated flags.
+                    require('-c' in sys.orig_argv and '-I' in sys.orig_argv)
+                    os.dup2(protocol.fileno(), 1)
+                    os.execv(str(python), [str(python), *sys.orig_argv[1:]])
+            if not Path(payload['cwd']).is_dir():
+                return emit(result={'failure': failure})
+        emit(phase='preflight')
         if not Path(payload['cwd']).is_dir() or not payload['cwd']:
             return emit(result={'failure': 'missing-cwd'})
+        if payload.get('dataset') == 'evalscope_suite':
+            return run_stage(payload, emit)
         args = configuration(payload)
         require(version('evalscope') == '1.16.0')
         root = Path('/tmp') / ('dsh-evalscope-' + payload['runId'])

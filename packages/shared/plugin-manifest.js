@@ -6,12 +6,12 @@ export const pluginDefinitions = Object.freeze({
   deployment: Object.freeze({
     packageName: 'dsh-plugin-ascend-deploy', patchId: 'ascend-deploy',
     route: '/ascend-deploy', loaderId: 'dsh-plugin-ascend-deploy', localeNamespace: 'ascendDeploy',
-    skillNames: Object.freeze(['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis']),
+    skillNames: Object.freeze(['vllm-ascend-deployment', 'vllm-ascend-log-diagnosis', 'huawei-cloud-modelarts-vllm-ascend-model-deploy']),
   }),
   testing: Object.freeze({
     packageName: 'dsh-plugin-ascend-test', patchId: 'ascend-test',
     route: '/model-testing', loaderId: 'dsh-plugin-ascend-test', localeNamespace: 'ascendTest',
-    skillNames: Object.freeze(['vllm-ascend-test-execution']),
+    skillNames: Object.freeze(['vllm-ascend-test-execution', 'llm-serving-perf']),
   }),
 })
 

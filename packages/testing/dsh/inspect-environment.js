@@ -31,15 +31,21 @@ const capabilities = engine=>{
 
 // Only return a finite vocabulary, versions and host-defined dataset IDs. Even
 // a compromised evaluator cannot inject arbitrary paths, logs or CLI output.
-function summarize(engine,result,opts,modelConfig) {
+function summarize(engine,result,opts,modelConfig,direct=false) {
   if(result?.engine!==engine || !version(result.python)) throw Error('invalid worker')
   const row={...capabilities(engine),python:result.python,version:version(result.version),cwd:flag(result.cwd),model:modelConfig?flag(result.model):null}
   row.dependencies=engines[engine].dependencies.map(name=>({name,version:version(result.dependencies?.[name])}))
   const missing=row.dependencies.filter(dep=>!dep.version).map(dep=>dep.name)
   const next=[]
-  if(row.cwd!==true) next.push(engine==='evalscope'?'检查 DSH_EVALSCOPE_CWD 对应的评测机目录。':'检查 AISBench 工作目录。')
-  if(!modelConfig) next.push('选择模型后重新检查映射。')
-  else if(row.model!==true) next.push(engine==='evalscope'?'核对 evalscope-models.json 中的模型名及无鉴权 Chat 地址格式。':modelConfigIssue(result.modelIssue,modelConfig)??'检查工作目录中的同名模型配置和读取权限。')
+  if(direct){
+    if(!row.cwd)next.push('请准备评测机 EvalScope 工作目录，未指定目录时使用 ~/.dsh/evalscope。')
+    row.bundledFixedGsm8k=true
+    if(!result.suiteFiles?.tokenizer||!result.dependencies?.transformers)next.push('定长需 transformers 和 tokenizers/<服务模型 ID>/ 下的分词器、聊天模板。')
+  }else{
+    if(row.cwd!==true) next.push(engine==='evalscope'?'检查 DSH_EVALSCOPE_CWD 对应的评测机目录。':'检查 AISBench 工作目录。')
+    if(!modelConfig) next.push('选择模型后重新检查映射。')
+    else if(row.model!==true) next.push(engine==='evalscope'?'核对 evalscope-models.json 中的模型名及无鉴权 Chat 地址格式。':modelConfigIssue(result.modelIssue,modelConfig)??'检查工作目录中的同名模型配置和读取权限。')
+  }
   if(engine==='aisbench') {
     row.cli=flag(result.cli)
     if(!row.cli) next.push('检查评测账号 PATH 或专用虚拟环境下的 ais_bench。')
@@ -56,9 +62,12 @@ function summarize(engine,result,opts,modelConfig) {
     if(gaps.length) next.push(`核对 ${gaps.map(item=>item.id).join('、')} 的模板、数据根目录和锁定版本。GSM8K 性能另需训练集。`)
     if(row.datasets.some(item=>item.id==='livecodebench'&&!item.accuracy)) next.push('LiveCodeBench 未启用：需管理员锁定断网评分镜像，不能在宿主机执行生成代码。')
   } else if(engine==='evalscope') {
+    row.suiteFiles={gsm8k:flag(result.suiteFiles?.gsm8k),custom:flag(result.suiteFiles?.custom),
+      tokenizer:modelConfig?flag(result.suiteFiles?.tokenizer):null,
+      transformers:version(result.dependencies?.transformers),tokenizers:version(result.dependencies?.tokenizers)}
     row.datasets=[{id:'aime2024',accuracy:false,performance:true,template:null,
       data:dataState(result.aime2024),expectedSamples:verifiedSplitCount('aime2024')}]
-    if(result.aime2024!=='verified')next.push('仅真实题面模式需核对工作目录中的 aime2024.jsonl，重复提示词模式不依赖该文件。')
+    if(!direct&&result.aime2024!=='verified')next.push('仅 AIME 2024 模式需核对工作目录中的 aime2024.jsonl，重复提示词模式不依赖该文件。')
     const [major,minor]=row.python.split('.').map(Number)
     if(major<3||major===3&&minor<11||row.version!==engines.evalscope.requiredVersion||missing.length) next.push(`核对 DSH_EVALSCOPE_PYTHON：需要 Python ≥3.11 与 evalscope[perf] ${engines.evalscope.requiredVersion}。${missing.length?`未确认 ${missing.join('、')}，请按该版本的性能依赖清单复核。`:''}`)
   } else {
@@ -72,18 +81,19 @@ async function checkEngine(engine,input,opts,sessionId,sshStream,port,signal) {
   const kind='inspect_'+engine, interpreter=interpreterFor(kind)
   if(interpreter!=='python3'&&(!interpreter.startsWith('/')||/[\x00-\x1f\x7f]/u.test(interpreter))) throw Error('invalid interpreter')
   const script=await readFile(workerFiles[kind],'utf8')
-  const payload={engine,modelConfig:input.modelConfig??null,cwd:(engine==='evalscope'?process.env.DSH_EVALSCOPE_CWD:process.env.DSH_AISBENCH_CWD)||'',
+  const payload={engine,...(input.directModel&&{directModel:input.directModel}),modelConfig:input.modelConfig??null,cwd:(engine==='evalscope'?process.env.DSH_EVALSCOPE_CWD:process.env.DSH_AISBENCH_CWD)||'',
     ...(engine==='aisbench'&&{templates,gsm:process.env.DSH_AISBENCH_GSM8K_TEST||''})}
   signal.throwIfAborted()
   const child=input.location==='ssh' ? await sshStream(input.target,script,payload,{sessionId,port,kind,interpreter,signal}) :
     spawn(interpreter,['-I','-B','-S','-c',script,Buffer.from(JSON.stringify(payload)).toString('base64')],{stdio:['ignore','pipe','ignore'],shell:false})
   const result=await readEvaluationWorker(child,()=>{},signal,15000)
-  return summarize(engine,result,opts,input.modelConfig)
+  return summarize(engine,result,opts,input.directModel??input.modelConfig,!!input.directModel)
 }
 
 export async function inspectEnvironment(input,opts,{sessionId,sshStream,signal}={}) {
-  if(typeof sessionId!=='string'||!sessionId.trim()||!input||Object.keys(input).some(k=>!['location','target','modelConfig'].includes(k))) throw Error('仅允许检查当前会话的评测端和受信模型配置。')
-  const {location,target,modelConfig}=input
+  if(typeof sessionId!=='string'||!sessionId.trim()||!input||Object.keys(input).some(k=>!['location','target','modelConfig','directModel'].includes(k))) throw Error('仅允许检查当前会话的评测端和受信模型配置。')
+  const {location,target,modelConfig,directModel}=input
+  if(directModel!==undefined&&(location!=='ssh'||modelConfig!==undefined||typeof directModel!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/.test(directModel)))throw Error('直连检查只接受 SSH 评测机与服务模型 ID。')
   if(modelConfig!==undefined && (typeof modelConfig!=='string'||!opts.modelConfigs?.includes(modelConfig)||!/^[A-Za-z][A-Za-z0-9_-]{0,119}$/u.test(modelConfig))) throw Error('模型配置未获授权。')
   let port
   if(location==='ssh') {
@@ -97,7 +107,7 @@ export async function inspectEnvironment(input,opts,{sessionId,sshStream,signal}
   checking.add(sessionId)
   try {
     const timeout=AbortSignal.timeout(20000), bounded=signal?AbortSignal.any([signal,timeout]):timeout
-    const rows=await Promise.all(['aisbench','evalscope','fixed'].map(async engine=>{
+    const rows=await Promise.all((directModel?['evalscope']:['aisbench','evalscope','fixed']).map(async engine=>{
       try {return await checkEngine(engine,input,opts,sessionId,sshStream,port,bounded)}
       catch {return {...capabilities(engine),unverified:true,next:['检查未完成，请核对评测机连接、权限和对应 Python 解释器后重试。']}}
     }))

@@ -44,7 +44,17 @@ for(const kind of ['testing','deployment']) {
     assert.equal((await updates.resource(request('/plugin-update',{method:'DELETE'}),peer)).status,405)
     for(const file of ['/','/favicon.png','/assets/index.js','/assets/index.css'])assert.equal((await webServer.map.get(route).resource(request(file))).status,200)
     if(kind==='deployment'){
-      assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'));assert.equal(skills.map.size,2);return
+      assert.ok(tools.map.has('ssh_exec'));assert.ok(!tools.map.has('run_ascend_evaluation'))
+      assert.equal(skills.map.size,3)
+      const cloud=skills.map.get('huawei-cloud-modelarts-vllm-ascend-model-deploy')
+      assert.match(cloud.description,/ModelArts/)
+      assert.match(cloud.content,/modelarts_10_3121/)
+      for(const file of ['references/modelarts-console-guide.md','scripts/check_artifacts.py','templates/start_vllm_single.sh','templates/start_vllm_master.sh','templates/start_vllm_decode.sh']){
+        const data=await readFile(join(cloud.resourceBase.path,file),'utf8')
+        assert.ok(data.length,file)
+        if(file.endsWith('.sh'))assert.doesNotMatch(data,/\r/)
+      }
+      return
     }
     assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','poc_ssh_exec','poc_ssh_scp','remove_poc_test_evaluator','run_ascend_evaluation','run_poc_script'])
     const server=createServer((req,res)=>{

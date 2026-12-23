@@ -1,0 +1,85 @@
+import {useState,useRef} from 'react'
+import {workbenchFetch} from './workbench-fetch'
+import {suiteLoad} from '../../dsh/domain/evalscope-suite.js'
+import './evalscope.css'
+
+type Props={sessionId:string;config:string;location:'ssh'|'local';target:string;machine:string;catalogVersion?:string;ready:boolean;configured:boolean;onSubmitted?:(id:string)=>void;refresh:()=>void}
+const goals=[['fixed','固定并发','单档延迟与吞吐'],['sla','SLA 自动摸高','升压与边界复核'],['curve','多档并发曲线','完整扫描指定档位']]
+const sources={gsm8k:'GSM8K 真实文本',custom:'自定义 JSONL',aime:'AIME 2024 题面',repeat:'重复提示词'}
+const scenarios={natural:'自然长度',none:'无共享前缀',single:'单共享前缀',multi:'多共享前缀',three:'定长三组对照'}
+const values=(s:string)=>s.trim().split(/[,，\s]+/).map(Number)
+const stats=['avg','p50','p90','p95','p99']
+export function EvalScopeForm({sessionId,config,location,target,machine,catalogVersion,ready,configured,onSubmitted,refresh}:Props){
+  const [strategy,goal]=useState('fixed'),[source,choose]=useState('gsm8k'),[scenario,group]=useState('natural')
+  const [form,set]=useState({fixed:'1',levels:'4,8,16',lengths:'4096',weights:'100',output:'128',prefixes:'8',share:'90',count:'',warmup:'',rounds:'3',variationPct:'10',ttft:'',tpot:'',ttftStat:'p95',tpotStat:'p95',cards:'',decodeCards:'',timeout:'300',seed:'1234'})
+  const [exact,force]=useState(false),[thinking,think]=useState(false)
+  const [plan,review]=useState<{id:string;key:string;note:string}>()
+  const [error,warn]=useState(''),[busy,wait]=useState(false),pending=useRef(false)
+  const fixed=scenario!=='natural',multi=['three','multi'].includes(scenario)
+  const optional=(name:keyof typeof form)=>form[name]?{[name]:Number(form[name])}:{}
+  const suite={strategy,source,scenario,levels:values(strategy==='fixed'?form.fixed:form.levels),
+    output:Number(form.output),exact,thinking,timeout:Number(form.timeout),seed:Number(form.seed),
+    ...(fixed&&{lengths:values(form.lengths),weights:values(form.weights)}),
+    ...(multi&&{prefixes:Number(form.prefixes)}),...(fixed&&scenario!=='none'&&{share:Number(form.share)}),
+    ...optional('count'),...optional('warmup'),...optional('cards'),...optional('decodeCards'),
+    ...(strategy==='sla'&&{rounds:Number(form.rounds),...(Number(form.rounds)>1&&{variationPct:Number(form.variationPct)})}),...optional('ttft'),...optional('tpot'),ttftStat:form.ttftStat,tpotStat:form.tpotStat}
+  const payload={sessionId,engine:'evalscope',testType:'performance',dataset:'evalscope_suite',modelConfig:config,location,...(location==='ssh'?{target}:{}),catalogVersion,suite}
+  const key=JSON.stringify([payload,machine]),approved=plan?.key===key?plan:undefined
+  let issue='',load
+  try{load=suiteLoad(suite)}catch(e){issue=(e as Error).message}
+  const disabled=busy||!ready||!catalogVersion||!configured||!!issue
+  async function submit(start:boolean){
+    if(disabled||pending.current||(start&&!approved))return
+    pending.current=true;wait(true);warn('');review(undefined)
+    try{
+      const res=await workbenchFetch('./evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...payload,...(start?{action:'start',confirmed:true,planId:approved!.id}:{action:'plan'})})})
+      const data=await res.json()
+      if(!res.ok)throw Error(data.error||'请求失败')
+      if(start){
+        if(!data.run?.runId)throw Error('未收到运行 ID。')
+        onSubmitted?.(data.run.runId)
+      }else{
+        if(!data.planId||data.executes!==false||data.engine!==payload.engine||data.dataset!==payload.dataset||data.modelConfig!==config||data.catalogVersion!==catalogVersion||JSON.stringify(data.performance)!==JSON.stringify(suiteLoad(suite)))throw Error('预览和负载不一致。')
+        review({id:data.planId,key,note:data.note})
+      }
+    }catch(e){warn((start?'请先核对运行记录。':'')+(e as Error).message)}
+    finally{pending.current=false;wait(false);if(start)refresh()}
+  }
+  function field(name:keyof typeof form,label:string,hint='',text=false){
+    return <label>{label}<input type={text?'text':'number'} step="any" value={form[name]} placeholder={hint} onChange={e=>set({...form,[name]:e.target.value})}/></label>
+  }
+  const stat=(k:'ttftStat'|'tpotStat')=><label>统计口径<select value={form[k]} onChange={e=>set({...form,[k]:e.target.value})}>{stats.map(x=><option key={x} value={x}>{x.toUpperCase()}</option>)}</select></label>
+  return <form className="eval-form suite" onChange={()=>{review(undefined);warn('')}} onSubmit={e=>{e.preventDefault();void submit(false)}}>
+    <fieldset disabled={busy}>
+      <div className="perf-mode-picker">{goals.map(([id,name,desc])=><button key={id} type="button" className="perf-mode-card" aria-pressed={strategy===id} onClick={()=>{goal(id);review(undefined);warn('')}}><strong>{name}</strong><span>{desc}</span></button>)}</div>
+      {!configured&&<p role="alert">请先配置 DSH_EVALSCOPE_CWD 和无鉴权 Chat 服务映射。</p>}
+      <h4>数据与缓存</h4>
+      <div className="suite-fields">
+        <label>数据来源<select value={source} onChange={e=>{choose(e.target.value);group('natural')}}>{Object.entries(sources).map(([id,title])=><option key={id} value={id}>{title}</option>)}</select></label>
+        <label>输入场景<select value={scenario} disabled={source==='repeat'||source==='aime'} onChange={e=>group(e.target.value)}>{Object.entries(scenarios).map(([id,title])=><option key={id} value={id}>{title}</option>)}</select></label>
+        {fixed&&<>{field('lengths','输入 token（可逗号分隔）','4096,8192',true)}{field('weights','对应占比 %','60,40',true)}</>}
+        {multi&&field('prefixes','前缀数量')}{fixed&&scenario!=='none'&&field('share','目标共享比例 %')}
+        {field('output',exact?'目标输出 token':'输出上限 token')}
+        <label>结束条件<select value={Number(exact)} onChange={e=>force(e.target.value==='1')}><option value="0">自然结束</option><option value="1">指定长度并核验</option></select></label>
+        <label>思考模式<select value={Number(thinking)} onChange={e=>think(e.target.value==='1')}><option value="0">请求关闭</option><option value="1">请求开启</option></select></label>
+      </div>
+      <small>{source==='repeat'?'重复输入可能命中缓存，仅用于诊断。':source==='aime'?'锁定版 AIME 共 30 题，预热也占用题目。':(source==='gsm8k'?'gsm8k.jsonl · question 字段':'prompts.jsonl · prompt 字段')+(fixed?' · 需要本地分词器和聊天模板。混长按最短输入规划共享前缀。':' · 每次请求使用不同题面。')}</small>
+      <h4>并发与预算</h4>
+      <div className="suite-fields">
+        {strategy==='fixed'?field('fixed','并发数'):field('levels','递增档位','4,8,16',true)}
+        {field('count','每组正式请求','当前并发 × 4')}{field('warmup','每组预热','覆盖并发上界及前缀')}
+        {strategy==='sla'&&field('rounds','边界总轮数（含首轮）')}
+        {strategy==='sla'&&Number(form.rounds)>1&&field('variationPct','复测波动须小于（%）')}
+      </div>
+      <h4>SLA 判据 · {strategy==='sla'?'至少填写一项':'可选'}</h4>
+      <div className="suite-fields">{field('ttft','TTFT 上限 ms','不限')}{stat('ttftStat')}{field('tpot','TPOT 上限 ms/token','不限')}{stat('tpotStat')}</div>
+      <details><summary>高级设置 · 卡数、超时与随机种子</summary><div className="suite-fields">{field('cards','推理总卡数','可选')}{field('decodeCards','PD 分离 D 卡数','混部留空')}{field('timeout','单请求超时（秒）')}{field('seed','种子')}</div></details>
+    </fieldset>
+    {issue?<p role="status">{issue}</p>:<p>最多 {load?.total} 次请求，含 {load?.preheat} 次预热。失败即停，独立计量。</p>}
+    {!approved&&<button disabled={disabled} className="secondary-button">预览测试计划</button>}
+    {approved&&<div className="suite-review"><strong>{machine} · {config}</strong><p>{approved.note}</p>
+      <button type="button" className="secondary-button" onClick={()=>review(undefined)}>取消</button>
+      <button type="button" className="primary-button" disabled={disabled} onClick={()=>void submit(true)}>确认执行</button></div>}
+    {error&&<p role="alert" className="eval-error">{error}</p>}
+  </form>
+}

@@ -1,0 +1,57 @@
+---
+name: llm-serving-perf
+description: 用户说性能摸高、最大达标并发、SLA 压测、TTFT、TPOT、前缀缓存命中率、边界复测或提供 ModelArts 模型服务 URL 做性能测试时优先使用。支持 DeepSeek 等已部署模型。
+version: 1.4.0
+---
+
+# llm-serving-perf 的 DSH 适配版
+
+按用户提供的 1.4.0 跑测流程，通过 run_ascend_evaluation 执行和保留报告。不要再提交第二份任务。仅明确提供的服务 URL 可用于本次直连，不从日志、文件或其他会话推断目标。
+
+## 只在需要决定时弹框
+
+- 先复用本轮已给的信息和有效授权。只有一台可用评测机就直接用于预检和预览。只读检查、零流量预览、复查和查询进度不询问。可推导的默认值写进预览，不逐项确认。
+- 需要用户选择时立即调用宿主的 `ask_user_question`（或等效的 `AskUserQuestion`）弹框。把有依据的推荐方案放在首项并标「推荐」，附一句理由，保留暂缓选项。不要只在正文列建议、要求手打确认口令或重复询问。同一阶段的独立问题合并到一个弹框，已有答案的题目删掉。仅缺少实际路径、版本等值时使用框内自定义输入。
+- 只执行用户明确选择的范围。预选、关闭、超时都不算授权。宿主无交互工具时说明限制，继续可做的只读工作，未获授权的操作保持暂停。
+
+## 给出 ModelArts 服务 URL 时
+
+1. 查 action=options 获取当前会话 sshTargets、catalog.version 和 engines.evalscope.directModelArts。使用已登记的评测机，有多台且目标不明时询问。模型服务地址不是评测机。configured 仅表示 Host 设置了工作目录，modelConfigs 仅约束映射模式。二者缺失也继续预览。如没有 directModelArts 能力，提示重载新版测试插件。
+2. 按下方示例 plan。modelConfig 使用用户给出的服务模型 ID，suite.serviceUrl 原样传入公网 IPv4 的 HTTP(S) 服务根地址或完整聊天接口。只支持无鉴权流式服务，不收密钥。无直连地址时，按[映射模式](../vllm-ascend-test-execution/evalscope-suite.md)执行。
+3. 同时用 action=inspect_environment、location=ssh、target 和 directModel=服务模型 ID 只读检查，不传 modelConfig。预览和检查均不推理。缺依赖按下文准备，仍给出负载预览。只问真正缺失的条件。
+4. 环境就绪且用户要求执行时，一次展示评测机、URL、模型、输入输出、思考开关、缓存场景、阈值、并发档、复测、预热和最坏请求及 token 预算。HTTP 明文传输。弹框让用户核对压测授权和容量，选择「按预览启动」「调整负载」「仅保留预览」。容量存疑时推荐暂缓。明确选择启动后原参数加 planId、confirmed=true 改 action=start。参数变化或计划失效须重新预览并确认。回执报告 runId 和任务中心入口。
+
+## 示例
+
+以下对应 128K 输入、1K 输出、90% 共享、P95 TTFT ≤10 秒、P95 TPOT ≤25 ms、最高 256 并发，首测通过后再复测三次。替换目标、版本、模型和 URL。未指定缓存组数时在预览中明示假设为单前缀，确认后执行。
+
+```json
+{
+  "action":"plan","engine":"evalscope","testType":"performance","dataset":"evalscope_suite",
+  "location":"ssh","target":"当前评测机","catalogVersion":"当前版本","modelConfig":"DeepSeek-V4.1-Flash",
+  "suite":{"serviceUrl":"用户提供的服务 URL","strategy":"sla","source":"gsm8k",
+    "scenario":"single","share":90,"lengths":[131072],"weights":[100],
+    "output":1024,"exact":true,"thinking":false,
+    "levels":[1,2,4,8,16,32,64,128,256],"refine":true,"rounds":4,
+    "ttftStat":"p95","ttft":10000,"tpotStat":"p95","tpot":25,"largeBudget":true}
+}
+```
+
+按实际要求调整。rounds 包含首轮。摸高从 1 逐步翻倍到指定上限，refine=true 首次超限后在相邻档间二分细化。要求明确固定档位时不细化。每档正式量默认并发×4，定长或混长直连默认省略 warmup，每档预热覆盖当前并发、前缀数和长度桶数。用户明确指定固定预热量才传 warmup，须覆盖最高并发。largeBudget 仅用于显式预览超过 536870912 token 的负载，必须展示预算。定长直连随包使用原 Skill 中 GSM8K 前 256 道题的题面拼接，分批生成独立后缀，不需要再下载 GSM8K。
+
+## 环境与结果
+
+默认工作目录为评测账号 ~/.dsh/evalscope，优先使用其 venv/bin/python。若 Host 指定 DSH_EVALSCOPE_CWD，使用该目录和 Host 解释器。定长需匹配服务的快速分词器、配置和聊天模板，放在工作目录 tokenizers/<服务模型 ID>/。核实模型版本和分词器来源，不猜仓库，不下载模型权重。仅使用本地文件，不执行模型自定义代码。服务前缀下 /v1/models 须返回模型 ID 和 max_model_len，至少容纳输入加输出。
+
+按[评测机运维](../vllm-ascend-test-execution/accuracy.md#ssh-评测机运维)核实 maintenance、变更范围和授权。预检的 tokenizer 标志只说明 tokenizer.json 是否存在。定长或混长时先核对已有部署信息和授权可读的本地配置、版本及聊天模板。唯一且已验证匹配的就地复用，不追问来源。不能仅凭同名或相似模型推断匹配。
+
+缺依赖且默认 venv 不存在时，检查 Python ≥3.11、目录和空间，展示随包 [prepare.sh](prepare.sh) 正文及来源。以下两题按缺项在**同一个弹框**中发出，替换为实际机器和路径。
+
+1. 「在〈评测机〉新建独立评测环境吗？」首项「安装并校验（推荐）」说明上传并运行脚本，在 ~/.dsh/evalscope/venv 用评测机 pip 源安装 evalscope[perf]==1.16.0、transformers 及依赖，下载量取决于缓存，不改系统 Python、不下载权重。另选「暂不安装」。已有 venv 或自定义目录时不套用新建脚本，按实际缺项给出修复方案。
+2. 「线上模型的分词器和聊天模板从哪里获取？」优先列出实际发现的候选目录和版本，标明待核实项。无可靠候选时首项「稍后补充（推荐）」说明可先完成已选安装。允许在框内填写已有目录或仓库地址和固定版本。提供来源不授权下载或复制。
+
+用户只同意安装也立即继续该项。一次授权覆盖本次脚本上传、执行和校验，用 poc_ssh_scp 的 body 上传并用 run_poc_script 按返回摘要执行，完成后复查，不逐步再问。未解决的分词器问题只阻塞依赖它的测试，选择稍后补充后不立即追问。安装授权与推理授权分开。
+
+启动后每批发请求前先用本地模板验证每种长度的样本，复用成功样本，不额外发推理。发生对齐错误时报告失败档位、前缀或整条输入、目标和偏差，不擅自缩短输入、放宽精度或重装依赖。独立测量不计用例覆盖。
+
+用 status(runId) 查询。请求失败停止升压，用户确认停止后用 stop(runId,confirmed=true)。只报实测达标档、复测各轮延迟、吞吐与稳定性，缺数据明确说明。共享比例是负载设置，缓存命中率仅按服务上报。未核实卡数不推算单卡值。用户明确要求持续跟踪时按约定频率查询。

@@ -1,8 +1,10 @@
+import {schedule,verifyPoint,suiteNote,suiteSummary} from './domain/evalscope-suite.js'
 import {stabilityLoad,stabilityResult,stabilityProgress,maxRequests} from './domain/stability.js'
 import { bindCases, finishCases, verifiedScore, verifiedSplitLabel } from './case-coverage.js'
 import { createEvaluationLeases } from './domain/evaluation-leases.js'
 import { createAccuracyBatches } from './accuracy-batches.js'
 import { bindPerformanceCases, planPerformanceCases } from './domain/performance-cases.js'
+import { deflateSync } from 'node:zlib'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -151,6 +153,12 @@ function evaluationRunner(sshStream) {
     if(kind==='stability')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',stability:run.stability})
     if(kind==='evalscope')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',dataset:run.dataset})
     if(kind==='aisbench') Object.assign(payload,{datasetConfig:(run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset],verifyExisting:run.verifyExisting === true,lcbImage:run.dataset==='livecodebench'?offlineImage():'',gsm8kTest:process.env.DSH_AISBENCH_GSM8K_TEST || ''})
+    const suite=run.performance?.suite
+    if(kind==='evalscope'&&suite?.serviceUrl&&suite.lengths.length&&suite.source==='gsm8k'){
+      // Keep the SSH command under the Linux argument limit. Only public questions, no answers.
+      const questions=await readFile(new URL('../skills/llm-serving-perf/questions.json',import.meta.url))
+      payload.performance={...run.performance,questions:deflateSync(questions).toString('base64')}
+    }
     const data = Buffer.from(JSON.stringify(payload)).toString('base64')
     const interpreter = interpreterFor(kind)
     if(interpreter!=='python3' && (!interpreter.startsWith('/') || /[\x00-\x1f\x7f]/.test(interpreter))) throw new Error('需要受信 Python 的绝对路径。')
@@ -198,10 +206,86 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const rows = await Promise.all(names.filter(s => s.endsWith('.json')).map(s => get(sessionId, s.slice(0, -5))))
     return rows.filter(Boolean).sort((a,b) => b.createdAt.localeCompare(a.createdAt))
   }
+  class SuiteFailure extends Error {}
+  async function runSuite(sessionId,run,opts,signal){
+    const load=run.performance,rows=[],iter=schedule(load)
+    run.suiteResult={rows}
+    let next=iter.next()
+    while(!next.done){
+      signal.throwIfAborted()
+      const point=next.value
+      run.phase='evaluating'
+      run.suiteProgress=point
+      await store(sessionId,run)
+      if(run.stopRequestedAt)break
+      const child={...run,performance:{suite:load.suite,point,total:load.total,identity:rows[0]?.identity??null}}
+      const result=await executeRun(child,()=>{},signal,sessionId,run.target,opts.sshTargets??[])
+      if(result?.failure){
+        const message={
+          'performance-config':'请核对 EvalScope 1.16.0、模型和工作目录配置。',
+          'direct-environment':'请在评测机核对 Python ≥3.11、evalscope[perf]==1.16.0 与 transformers。可用 ~/.dsh/evalscope/venv。',
+          'direct-model':'请核对服务前缀下 /v1/models 是否无需鉴权可访问、模型 ID 和上下文上限。',
+          'direct-corpus':load.suite.serviceUrl&&load.suite.lengths.length&&load.suite.source==='gsm8k'?'随包 GSM8K 题面解压或校验失败，请检查测试插件安装包。':'评测机缺少有效语料，请检查所选题集。',
+          'suite-transformers':'评测解释器无法导入 transformers.AutoTokenizer，请核对虚拟环境及依赖版本。',
+          'suite-context':'服务上下文上限不足以容纳输入和输出。',
+          'suite-quantity':'自然长度题面数不足以覆盖预热和正式请求。',
+          'direct-tokenizer':'请在评测机 EvalScope 工作目录 tokenizers/<服务模型 ID>/ 准备匹配的快速分词器和聊天模板。',
+          'suite-data':'批次参数或题集读取失败，请核对计划和评测机文件。',
+          'suite-pool':'可用语料不足 32 token，请补充有效题面。',
+          'suite-prefix':'共享前缀无法对齐，请核对共享比例和聊天模板。',
+          'suite-input':'定长输入无法对齐，请检查聊天模板开销和独立后缀空间。',
+          'suite-template':'本地聊天模板渲染或分词失败，请核对模板与 transformers 的兼容性。',
+          'suite-encoding':'本地分词器序列化或语料编解码失败，请核对快速分词器文件。',
+          'suite-lines':'分词器解码后产生多行输入，无法按单行写入题集。',
+          'suite-duplicates':'本批生成了重复输入，已停止以免影响缓存测量。',
+          'suite-identity':'语料、服务、上下文上限或分词器配置与首批不一致，已停止。',
+          'suite-write':'无法写入评测机的 input.txt，请检查产物目录权限和可用空间。',
+          'suite-length':'实测 token 长度与计划不符，请检查聊天模板和输出策略。',
+          'suite-request':'请求未全部成功，已停止升压。',
+          'performance-result':'未取得完整的 EvalScope 请求和指标证据。'
+        }
+        const {failure,sample,target,actual}=result
+        const reason=typeof failure==='string'&&Object.hasOwn(message,failure)?message[failure]:'EvalScope 未完成，请核对评测机目录及环境。'
+        let detail=['suite-prefix','suite-input'].includes(failure)&&[sample,target,actual].every(Number.isSafeInteger)
+          &&sample>0&&sample<=point.count&&target>0&&target<=131072&&actual>=0&&actual<=10000000
+          ?`第 ${sample} 条目标 ${target}，最接近 ${actual}，偏差 ${actual-target} token。`:''
+        if(['suite-context','suite-quantity'].includes(failure)&&[target,actual].every(Number.isSafeInteger)
+          &&actual>=0&&actual<target&&target<=135168){
+          detail=`需要 ${target}，实际 ${actual} ${failure==='suite-context'?'token':'条'}。`
+        }
+        throw new SuiteFailure(`并发 ${point.c} · 第 ${point.round} 轮${point.warm?'预热':'正式'}。${reason}${detail}`)
+      }
+      const row=verifyPoint(load.suite,point,result?.point)
+      if(rows.length&&rows[0].identity!==row.identity)throw new SuiteFailure('评测配置或语料发生变化，无法合并。')
+      rows.push(row)
+      next=iter.next(row)
+      if(run.stopRequestedAt)break
+    }
+    delete run.suiteProgress
+    if(run.stopRequestedAt){
+      run.status='cancelled';run.error='已停止后续阶段，保留已完成的实测记录。';return
+    }
+    const {highest,firstFail}=next.value
+    const summary=suiteSummary(load,rows,next.value)
+    Object.assign(run.suiteResult,{highest,firstFail,summary})
+    run.status='completed';run.exitCode=0
+  }
   async function launch(sessionId,run,opts={},release) {
     try {
     const executeController=new AbortController();controllers.set(run.runId,executeController)
       const signal=AbortSignal.any([lifecycle.signal,executeController.signal])
+    if(run.performance?.mode==='suite'){
+      try{
+        await runSuite(sessionId,run,opts,signal)
+      }catch(error){
+        run.status='incomplete'
+        run.error=error instanceof SuiteFailure?error.message:'EvalScope 阶段中断或证据不完整，已停止后续负载。请核对评测机产物。'
+      }
+      run.finishedAt=iso()
+      run.logs.push(run.error||run.suiteResult.summary)
+      try{await store(sessionId,run)}finally{active.delete(run.runId);activeSessions.delete(sessionId);controllers.delete(run.runId);release?.()}
+      return
+    }
     const result = await executeRun(clone(run), (phase,progress) => {
         if(run.stability&&phase==='evaluating'&&progress){
           const next=stabilityProgress(run.stability,progress,run.progress)
@@ -285,7 +369,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const engine=engineFor(input)
     const stability=engine==='stability'?stabilityLoad(input):undefined
     const performance = stability?null:engine==='evalscope'?promptLoad(input):evaluationLoad(input)
-    if (!stability&&Object.keys(input).some(k => !['engine','location','target','modelConfig','dataset','confirmed','catalogVersion','caseId','caseThreshold','testType','concurrency','numPrompts',...Object.keys(fixedPrefixSchema)].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
+    if (!stability&&Object.keys(input).some(k => !['engine','location','target','modelConfig','dataset','confirmed','catalogVersion','caseId','caseThreshold','testType','concurrency','numPrompts',...(performance?.mode==='suite'?['suite']:[]),...Object.keys(fixedPrefixSchema)].includes(k))) throw new Error('不接受自定义命令、路径或未声明的参数。')
     if (Object.hasOwn(input,'catalogVersion') && (!catalog || input.catalogVersion !== catalog.version)) throw new Error('用例清单版本已变更，请刷新核对后再提交。')
     const {location, target, modelConfig, dataset} = input
     if (!['local','ssh'].includes(location)) throw new Error('评测位置无效。')
@@ -303,7 +387,10 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       if (typeof dataset !== 'string' || !Object.hasOwn(datasetConfigs, dataset)) throw new Error('不支持的精度数据集。')
       if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
     }
-    if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
+    if(performance?.suite?.serviceUrl){
+      if(location!=='ssh'||typeof modelConfig!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/.test(modelConfig))
+        throw Error('ModelArts 直连须选择已登记评测机，modelConfig 填服务模型 ID（字母、数字、点、横线或下划线）。')
+    }else if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     const port = location === 'ssh' ? sshTargets.find(machine => machine.target === target)?.port : undefined
     if(stability){
       const machine=sshTargets.find(row=>row.target===target)
@@ -328,6 +415,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
   function planPrompt(sessionId,input,opts) {
     const request=validatedRequest(sessionId,input,opts)
     if(request.engine!=='evalscope'||'planId' in input||'confirmed' in input) throw Error('请重新预览 EvalScope 负载。')
+    if(request.performance.mode==='suite')return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:suiteNote(request.performance)}
     const source=request.dataset===engines.evalscope.realDataset?`发送锁定版 AIME 2024 前 ${request.performance.numPrompts} 道题面，每题一次，不发送答案`:'重复同一提示词，可能命中缓存'
     return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope ${source}，每次最多输出 ${engines.evalscope.maxTokens} token。仅测性能，不计用例覆盖。`}
   }
@@ -358,6 +446,12 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     if(confirmed!==true)throw Error('停止长稳测试需要明确确认。')
     if(typeof runId!=='string'||!uuid.test(runId))throw Error('运行 ID 无效。')
     const stored=await get(sessionId,runId)
+    if(stored?.performance?.mode==='suite'){
+      const current=active.get(runId)
+      if(!current||current.status!=='running')throw Error('当前任务已结束或正在停止。')
+      current.stopRequestedAt=iso();current.status='stopping'
+      return {accepted:true,run:clone(current),note:'当前预热或正式批次结束后停止，不再提交下一批。'}
+    }
     if(!stored||stored.testType!=='stability')throw Error('当前会话未找到长稳运行。')
     const run=active.get(runId)
     const controller=controllers.get(runId)

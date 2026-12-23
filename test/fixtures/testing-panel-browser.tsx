@@ -1,3 +1,5 @@
+import {suiteLoad} from '../../packages/testing/dsh/domain/evalscope-suite.js'
+let suiteAvailable=true
 import { createRoot } from 'react-dom/client'
 import {contextDraft,type DraftContext} from '../../packages/testing/src/client/dialogue-templates'
 import { DraftLaunch } from '../../packages/testing/src/client/DraftLaunch'
@@ -32,6 +34,7 @@ window.fetch = async (url, init) => {
       {id:'textvqa',data:missingTraining?'missing':'present',template:true,parts:[{name:'train_images',state:missingTraining?'missing':'present'}]}
     ]}]})
     if(body.engine==='evalscope'&&body.action==='plan'){
+      if(body.dataset==='evalscope_suite')return Response.json({...body,executes:false,planId:'suite',performance:suiteLoad(body.suite),note:'测试套件预览'})
       assert(body.dataset==='evalscope_aime2024','wrong EvalScope dataset')
       return Response.json({...body,executes:false,planId:'evalscope-preview',performance:body,note:'AIME 2024 题面预览'})
     }
@@ -57,7 +60,7 @@ window.fetch = async (url, init) => {
     const coverage={modelConfig:q.get('modelConfig'),catalogVersion:version,total:3,applicable:3,automaticSupported:2,automaticCovered:0,covered:record?1:0,passed:record?1:0,failed:0,measured:0,excluded:0,coveredIds:record?['REL-1']:[],rows:managedCases.map(c=>({id:c.id,state:record&&c.id==='REL-1'?'completed':'pending',capability:c.kind==='reliability'?'unsupported':'supported',method:record&&c.id==='REL-1'?'manual':null,verdict:record&&c.id==='REL-1'?'passed':null}))}
     return Response.json({runs,coverage,modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:true,datasets:['gsm8k'],maxConcurrency:64,maxSamples:{gsm8k:1319}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'客户清单',source:'uploaded',version,cases:managedCases},pendingCatalog:staged,plan:[managedCases[2]]})
   }
-  return Response.json({...perfPlan,runs,engines:{evalscope:{configured:true}},modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
+  return Response.json({...perfPlan,runs,engines:{evalscope:{configured:true,...(suiteAvailable&&{suiteDataset:'evalscope_suite'})}},modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
 }
 const wait = (ms=50)=>new Promise(resolve=>setTimeout(resolve,ms))
 function assert(condition:unknown,msg:string){if(!condition)throw Error(msg)}
@@ -122,6 +125,17 @@ async function scenario(){
   assert(matrix.querySelectorAll('ol li').length===5&&button('预览测试计划')&&!posts.length,'mixed template did not expand without traffic')
   button('返回单项性能测试').click();await ready()
   const modeButton=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>('.perf-mode-card')).find(b=>b.textContent?.includes(label))!
+  assert(modeButton('固定并发')?.getAttribute('aria-pressed')==='true','EvalScope should be default')
+  modeButton('SLA 自动摸高').click();await wait()
+  assert(button('预览测试计划').disabled,'missing SLA')
+  await change('TTFT 上限 ms','2000')
+  button('预览测试计划').click()
+  await until(()=>button('确认执行')&&document.body.textContent?.includes('测试套件预览'),'suite preview')
+  await change('TTFT 上限 ms','1800')
+  assert(!button('确认执行')&&!posts.length,'suite grant survived edit')
+  suiteAvailable=false
+  modeButton('真实数据集').click();await wait()
+  await change('请求样本数','2');await ready()
   modeButton('EvalScope').click();await ready()
   await change('EvalScope 输入','evalscope_aime2024')
   button('预览测试计划').click()

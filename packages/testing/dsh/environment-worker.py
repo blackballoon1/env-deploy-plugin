@@ -249,8 +249,24 @@ def inspect(args):
     result = {'engine':engine,'python':'.'.join(map(str, sys.version_info[:3]))}
     if engine == 'evalscope':
         cwd = Path(configured) if configured and Path(configured).is_absolute() else None
-        versions = distributions(('evalscope', 'aiohttp', 'openai'))
+        direct_model = args.get('directModel')
+        python = None
+        if direct_model:
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}', direct_model):
+                raise ValueError('model')
+            if not configured:
+                cwd = Path.home() / '.dsh' / 'evalscope'
+                candidate = cwd / 'venv/bin/python'
+                if candidate.is_file():
+                    python = candidate
+                    meta = small_file(cwd / 'venv/pyvenv.cfg', 65536).decode()
+                    match = re.search(r'^version\s*=\s*(\d+\.\d+\.\d+)', meta, re.M)
+                    if match:
+                        result['python'] = match[1]
+        versions = distributions(('evalscope', 'aiohttp', 'openai', 'transformers', 'tokenizers'), python)
         if cwd:
+            result['suiteFiles'] = dict(gsm8k=regular(cwd / 'gsm8k.jsonl'), custom=regular(cwd / 'prompts.jsonl'),
+                                        tokenizer=regular(cwd / 'tokenizers' / (direct_model or model) / 'tokenizer.json') if direct_model or model else None)
             result['aime2024'] = pinned(cwd / 'aime2024.jsonl', '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507', 12963)
         result.update(version=versions.pop('evalscope'), dependencies=versions, cwd=bool(cwd and cwd.is_dir()), model=mapping(cwd, model))
     elif engine == 'fixed':

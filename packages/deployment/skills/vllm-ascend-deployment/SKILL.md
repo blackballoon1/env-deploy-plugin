@@ -1,6 +1,6 @@
 ---
 name: vllm-ascend-deployment
-description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁盘、Docker、镜像和权重，支持 vLLM Ascend 部署方案、脚本开发、分发、启动与推理验收。也处理「更新部署插件」「更新昇腾插件」及插件版本检查。
+description: 通过 SSH 直接探测 Ascend 机器、核对 NPU、网卡、磁盘、Docker、镜像和权重，支持 vLLM Ascend 部署方案、脚本开发、分发、启动与推理验收。也处理「更新部署插件」「更新昇腾插件」及插件版本检查。 华为云 ModelArts 在线服务部署请使用 huawei-cloud-modelarts-vllm-ascend-model-deploy。
 ---
 
 # vLLM Ascend 部署

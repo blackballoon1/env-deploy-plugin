@@ -4,10 +4,10 @@ import './environment-check.css'
 
 type Props={sessionId:string;location:'local'|'ssh';target?:string;modelConfig?:string;disabled?:boolean;result?:EnvironmentSnapshot;onResult:(result?:EnvironmentSnapshot)=>void}
 const dataLabels={verified:'摘要匹配',mismatch:'摘要或大小不符',present:'仅结构检查',missing:'缺失、链接或不可读',unknown:'未核验'}
-const modeLabels={accuracy:'精度',dataset:'自然长度性能',prompt:'提示词性能',fixed_prefix:'定长前缀',ramp:'SLA 摸高'}
+const modeLabels={suite:'固定并发 / 摸高 / 曲线',accuracy:'精度',dataset:'自然长度性能',prompt:'提示词性能',fixed_prefix:'定长前缀',ramp:'SLA 摸高'}
 type State=keyof typeof dataLabels
 type Dataset={id:string;accuracy:boolean;performance:boolean;template:boolean|null;data:State;revision?:State;train?:State;accuracyData?:State;expectedSamples?:number;parts?:{name:string;state:State}[]}
-type Row={engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
+type Row={suiteFiles?:{gsm8k:boolean|null;custom:boolean|null;tokenizer:boolean|null;transformers:string|null;tokenizers:string|null};engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
 export type EnvironmentSnapshot={checkedAt:string;engines:Row[];note:string}
 export function inspectionWarnings(snapshot:EnvironmentSnapshot){
   return snapshot.engines.filter(row=>row.next.length||row.unverified||
@@ -30,6 +30,7 @@ function Report({row}:{row:Row}) {
     <div className="environment-modes">{row.modes.map(mode=><span key={mode}>{modeLabels[mode]}</span>)}</div>
     <p>{row.recommendation}</p>
     {!row.unverified&&<p>{row.engine==='aisbench'&&`CLI ${flag(row.cli)} · `}工作目录 {flag(row.cwd)} · {row.engine==='evalscope'?'模型映射':'模型文件'} {flag(row.model)}{row.engine==='fixed'&&` · tokenizer 文件 ${flag(row.tokenizer)}`}</p>}
+    {row.suiteFiles&&<p>可选语料 · gsm8k.jsonl {flag(row.suiteFiles.gsm8k)} · prompts.jsonl {flag(row.suiteFiles.custom)}<br/>定长与混长 · tokenizer.json {flag(row.suiteFiles.tokenizer)} · transformers {row.suiteFiles.transformers??'未确认'} · tokenizers {row.suiteFiles.tokenizers??'未确认'}</p>}
     {!!row.dependencies?.length&&<p>依赖元数据：{row.dependencies.map(dep=>`${dep.name} ${dep.version??'未确认'}`).join(' · ')}</p>}
     {row.datasets&&<details><summary>查看 {row.datasets.length} 项数据集与模板</summary>
       <div className="environment-list">{row.datasets.map(item=><div key={item.id}>

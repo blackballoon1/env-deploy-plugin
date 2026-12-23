@@ -7,7 +7,7 @@ import './task-center.css'
 const states:Record<string,string>={running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
 const types:Record<string,string>={accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
 const phases:Record<string,string>={submitted:'已提交',preflight:'环境预检',evaluating:'正在评测',collecting:'结果核验'}
-const datasets:Record<string,string>={fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
+const datasets:Record<string,string>={evalscope_suite:'EvalScope 性能',fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
 const cards=[['','全部任务',ListChecks],['running','执行中',Activity],['completed','已完成',CircleCheck],['attention','需关注',TriangleAlert]] as const
 interface Summary {
   runId:string; status:string; testType:string; modelConfig?:string; dataset?:string; engine?:string
@@ -114,7 +114,8 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
     <header className="tc-head"><h2>任务详情</h2><button aria-label="关闭详情" onClick={close}><X size={19}/></button></header>
     <div className="tc-body"><h3>{model}</h3><Badge status={row.status}/>
     {active&&row.phase&&<p>{phases[row.phase]}</p>}
-    {run&&active&&(run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
+    {run?.suiteResult?.summary&&<p>{run.suiteResult.summary}</p>}
+    {run&&active&&(run.suiteProgress?<p>并发 {run.suiteProgress.c} · {run.suiteProgress.group} · 第 {run.suiteProgress.round} 轮 · {run.suiteProgress.warm?'预热':'正式'} {run.suiteProgress.count} 条，已核验 {run.suiteResult?.rows.length??0} 批</p>:run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
     {run&&!active&&run.progress&&<p>已尝试 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
     {run?.evidence?.valid!=null&&<p>有效样本 {run.evidence.valid} 题{run.evidence.expected!=null&&` · 预期 ${run.evidence.expected} 题`}</p>}
     {run?.performanceEvidence?.successful!=null&&<p>成功请求 {run.performanceEvidence.successful} 次{run.performanceEvidence.failed!=null&&` · 失败 ${run.performanceEvidence.failed} 次`}</p>}
@@ -130,6 +131,7 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
     {missing&&<p role="alert">该任务不在本会话最近记录中，请按运行 ID 查询。</p>}
     </div>
     {run||row.currentSession?<footer className="tc-actions">
+      {run?.dataset==='evalscope_suite'&&run.status==='running'&&<button disabled={!session?.stop} onClick={()=>{close();session?.stop?.(run)}}>当前批次后停止</button>}
       {run?.testType==='stability'&&run.status==='running'&&<button disabled={!session?.stop} onClick={()=>{close();session?.stop?.(run)}}>停止长稳</button>}
       {(run||row.currentSession)&&<button className="primary-button" onClick={()=>{if(!open(row.runId))setMissing(true)}}>{row.status==='completed'?'查看报告':'打开运行记录'}</button>}
     </footer>:<p className="tc-note">其他会话的任务仅供查看，请前往原会话操作。</p>}

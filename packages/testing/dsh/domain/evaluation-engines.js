@@ -1,14 +1,15 @@
+import {suiteLoad} from './evalscope-suite.js'
 // This registry contains capabilities, not environment readiness. Worker paths
-// are always bundled; callers cannot supply a command, URL, or interpreter.
+// are always bundled; callers cannot supply a command or interpreter.
 export const engines = Object.freeze({
   stability:{label:'内置长稳执行器',modes:['stability'],dependencies:[],recommendation:'单并发定频请求，按时间窗口检查异常与延迟变化。'},
   aisbench: {label:'AISBench', modes:['accuracy','dataset'], dependencies:['mmengine','torch','transformers'],
     recommendation:'测答题准确率或真实题目的吞吐和延迟。图文仅支持 TextVQA 性能，最多 32 次请求。'},
   fixed: {label:'内置定长执行器', modes:['fixed_prefix','ramp'], dependencies:[],
     recommendation:'比较无共享、单前缀与多前缀缓存，或按 TTFT / TPOT 门槛逐档摸高。需要本地分词器。'},
-  evalscope: {label:'EvalScope', modes:['prompt','dataset'], dataset:'evalscope_prompt', realDataset:'evalscope_aime2024', maxSamples:256, maxConcurrency:64, maxTokens:128,
+  evalscope: {label:'EvalScope', modes:['prompt','dataset','suite'],suiteDataset:'evalscope_suite',directModelArts:'suite.serviceUrl + modelConfig=服务模型ID，已登记 SSH 评测机，无需预登记模型或配置 CWD，默认 ~/.dsh/evalscope',suiteLimits:{maxConcurrency:256,maxTokens:4096,maxRequests:32768,maxLevels:12},  dataset:'evalscope_prompt', realDataset:'evalscope_aime2024', maxSamples:256, maxConcurrency:64, maxTokens:128,
     dependencies:['aiohttp','openai'], requiredVersion:'1.16.0',
-    recommendation:'测重复提示词或 AIME 2024 真实题面性能。独立计量，不计用例覆盖。'},
+    recommendation:'新文本性能任务优先使用 suite，支持固定并发、曲线、SLA 摸高、混长和前缀对照。独立计量，不计用例覆盖。'},
 })
 export function modelConfigIssue(code,name) {
   const file = name + '.py'
@@ -34,7 +35,7 @@ export function interpreterFor(engine) {
   return (engine==='fixed' ? process.env.DSH_AISBENCH_FIXED_PYTHON : engine==='evalscope' ? process.env.DSH_EVALSCOPE_PYTHON : '') || 'python3'
 }
 export function engineFor(input) {
-  const expected = input.testType==='stability'?'stability':input.performanceMode==='fixed_prefix' ? 'fixed' : [engines.evalscope.dataset,engines.evalscope.realDataset].includes(input.dataset) ? 'evalscope' : 'aisbench'
+  const expected = input.testType==='stability'?'stability':input.performanceMode==='fixed_prefix' ? 'fixed' : [engines.evalscope.dataset,engines.evalscope.realDataset,engines.evalscope.suiteDataset].includes(input.dataset) ? 'evalscope' : 'aisbench'
   if (input.engine===undefined && expected!=='evalscope') return expected
   if (input.engine!==expected) throw Error('评测工具与负载不匹配，不能替换工具执行。')
   return expected
@@ -42,6 +43,10 @@ export function engineFor(input) {
 export function promptLoad(input) {
   const {concurrency,numPrompts}=input
   const allowed=['engine','testType','dataset','concurrency','numPrompts','location','target','modelConfig','catalogVersion','planId','confirmed']
+  if(input.dataset===engines.evalscope.suiteDataset){
+    if(input.testType!=='performance'||Object.keys(input).some(k=>k!=='suite'&&(!allowed.includes(k)||['concurrency','numPrompts'].includes(k))))throw Error('请仅使用 suite 指定 EvalScope 负载。')
+    return suiteLoad(input.suite)
+  }
   if(input.testType!=='performance'||Object.keys(input).some(k=>!allowed.includes(k))) throw Error('EvalScope 仅支持独立性能测试。')
   if(input.dataset===engines.evalscope.realDataset&&numPrompts>30)throw Error('AIME 2024 最多 30 次请求。')
   if(!Number.isSafeInteger(concurrency)||concurrency<1||concurrency>engines.evalscope.maxConcurrency||!Number.isSafeInteger(numPrompts)||numPrompts<concurrency||numPrompts>engines.evalscope.maxSamples) throw Error('EvalScope 并发为 1–64，请求数不少于并发且不超过 256。')
