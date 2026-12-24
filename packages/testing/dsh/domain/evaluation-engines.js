@@ -7,7 +7,7 @@ export const engines = Object.freeze({
     recommendation:'测答题准确率或真实题目的吞吐和延迟。图文仅支持 TextVQA 性能，最多 32 次请求。'},
   fixed: {label:'内置定长执行器', modes:['fixed_prefix','ramp'], dependencies:[],
     recommendation:'比较无共享、单前缀与多前缀缓存，或按 TTFT / TPOT 门槛逐档摸高。需要本地分词器。'},
-  evalscope: {label:'EvalScope', modes:['prompt','dataset','suite'],suiteDataset:'evalscope_suite',directModelArts:'suite.serviceUrl + modelConfig=服务模型ID，已登记 SSH 评测机，无需预登记模型或配置 CWD，默认 ~/.dsh/evalscope',suiteLimits, dataset:'evalscope_prompt', realDataset:'evalscope_aime2024', maxSamples:256, maxConcurrency:64, maxTokens:128,
+  evalscope: {label:'EvalScope', modes:['prompt','dataset','suite'],suiteDataset:'evalscope_suite',directModelArts:'suite.serviceUrl + modelConfig=服务模型ID，已登记 SSH 评测机，无需预登记模型或配置 CWD，默认 ~/.dsh/evalscope',directOpenAI:true,suiteLimits, dataset:'evalscope_prompt', realDataset:'evalscope_aime2024', maxSamples:256, maxConcurrency:64, maxTokens:128,
     batchSuites:true, dependencies:['aiohttp','openai'], requiredVersion:'1.16.0',
     recommendation:'新文本性能任务优先使用 suite，支持固定并发、曲线、SLA 摸高、混长和前缀对照。独立计量，不计用例覆盖。'},
 })

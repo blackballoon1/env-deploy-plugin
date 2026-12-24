@@ -16,6 +16,16 @@ export interface BatchRecord extends Omit<QueueScope,'sessionId'> {
   budget?:{numPrompts:number;preheat:number;total:number;tokens:number}
   items:{dataset:string;caseIds?:string[];load?:MixedLoad|{engine:'evalscope';testType:'performance';dataset:'evalscope_suite';suite:Record<string,unknown>};reused?:boolean;status:'queued'|'running'|'completed'|'failed'|'incomplete'|'skipped'|'interrupted';runId?:string;error?:string}[]
 }
+export function batchProgress(batch:BatchRecord){
+  const {items,status}=batch
+  const index=status==='running'||status==='stopping'?items.findIndex(i=>i.status==='running'):-1
+  const current=index<0?undefined:items[index]
+  const done=items.filter(i=>i.status==='completed').length
+  const waiting=items.filter(i=>i.status==='queued').length
+  const position=current?`正在执行第 ${index+1}/${items.length} 项`:
+    status==='running'?(waiting?'准备下一项':'正在汇总结果'):''
+  return {current,done,waiting,position}
+}
 export function batchKind(batch:BatchRecord){
   const evalscope=isSuiteBatch(batch)
   const performance=evalscope||batch.items.some(i=>i.load?.testType==='performance'||i.dataset==='fixed_prefix')

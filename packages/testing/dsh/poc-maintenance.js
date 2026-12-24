@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
 import {execCommand,execStream} from './infrastructure/ssh/ssh2-exec-channel.js'
 import {transferFile} from './infrastructure/ssh/poc-transfer.js'
@@ -47,10 +48,24 @@ export function createMaintenance(ssh,connection){
       return {...job,stdout:clean(job.stdout),stderr:clean(job.stderr)}
     }
     if(action!=='start'||confirmed!==true||typeof path!=='string'||!path.startsWith('/')||!path.endsWith('.sh')||path.length>1024||/[\x00-\x1f\x7f]/.test(path)||typeof sha256!=='string'||!/^[a-f0-9]{64}$/.test(sha256))throw Error('启动需确认远端 .sh 绝对路径、SHA-256 和 confirmed:true。')
+    return launch(path,`bash -c ${quote(runner)} poc ${quote(path)} ${sha256}`,sha256)
+  }
+  function prepareEvalScope({confirmed,runId},signal){
+    scoped(signal)
+    if(runId!==undefined){
+      const job=jobs.get(runId)
+      if(!job||job.path!=='builtin:evalscope')throw Error('安装记录不存在。')
+      return {runId,status:job.status}
+    }
+    if(confirmed!==true||process.env.DSH_EVALSCOPE_CWD)throw Error('需要确认在默认目录新建独立环境。')
+    const bundled=readFileSync(new URL('../skills/llm-serving-perf/prepare.sh',import.meta.url),'utf8').replaceAll('\r\n','\n')
+    return launch('builtin:evalscope','bash -c '+quote(bundled))
+  }
+  function launch(path,command,sha256){
     if([...jobs.values()].some(j=>j.status==='running'))throw Error('该评测机有环境脚本正在执行，请先查询原任务。')
     if(jobs.size>=32)jobs.delete(jobs.keys().next().value)
     const job={runId:randomUUID(),path,sha256,status:'running',startedAt:new Date().toISOString(),stdout:'',stderr:'',truncated:false}
-    const handle=execStream(acquire,`bash -c ${quote(runner)} poc ${quote(path)} ${sha256}`,{signal:grant.signal})
+    const handle=execStream(acquire,command,{signal:grant.signal})
     jobs.set(job.runId,job)
     for(const key of ['stdout','stderr'])handle[key].setEncoding('utf8').on('data',chunk=>{
       job.truncated ||= job[key].length+chunk.length>4096
@@ -67,5 +82,5 @@ export function createMaintenance(ssh,connection){
     })
     return {runId:job.runId,status:job.status}
   }
-  return {exec,script,transfer:(args,workspace,signal)=>transferFile(acquire,args,{workspace,signal:scoped(signal)}),close(){grant.abort();jobs.clear()}}
+  return {exec,script,prepareEvalScope,transfer:(args,workspace,signal)=>transferFile(acquire,args,{workspace,signal:scoped(signal)}),close(){grant.abort();jobs.clear()}}
 }

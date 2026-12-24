@@ -1,7 +1,7 @@
 import {Fragment,useEffect,useRef,useState,type ReactNode} from 'react'
 import {Activity, CircleCheck, ListChecks, Plus, RefreshCw, Search, TriangleAlert, X} from 'lucide-react'
 import type {Run} from './TestingPanel'
-import {batchKind,isBatchActive,type BatchRecord} from './accuracy-queue'
+import {batchProgress,batchKind,isBatchActive,type BatchRecord} from './accuracy-queue'
 import {groups} from './suite-tables'
 import {reportRows,suiteItem} from './report-model'
 import './task-center.css'
@@ -92,23 +92,22 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
       {visible.map(r=>{
         const batch=parents.get(r.runId)
         if(batch){
-          const done=batch.items.filter(i=>i.status==='completed').length
+          const {done,current,position}=batchProgress(batch)
           const cases=new Set(batch.items.flatMap(i=>i.caseIds??[])).size
           const show=()=>session?.openBatch?.(batch.batchId)
           const {evalscope,label}=batchKind(batch)
-          const current=batch.items.find(i=>i.status==='running')
           const title=evalscope?suiteItem(current??batch.items[0])?.title:undefined
           const concurrency=current&&suiteItem(current)?.plan.concurrency
           const shown=expanded===r.runId
           return <Fragment key={r.runId}><div className="tc-grid tc-row">
             <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong>{shown?'▾':'▸'} {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
-            <span>{label}</span><div><Badge status={r.status}/>{concurrency&&<small>当前并发 {concurrency}</small>}</div>
+            <span>{label}</span><div><Badge status={r.status}/>{position&&<small>{position}</small>}{concurrency&&<small>当前并发 {concurrency}</small>}</div>
             <time dateTime={r.createdAt}>{shortDate(r.createdAt)}</time>
             <div className="tc-actions"><button onClick={show}>汇总报告</button></div>
           </div>{shown&&session?.batchView(r.runId)}</Fragment>
         }
         const run=local.get(r.runId)
-        const info=[dataset(r,run),r.engine,run?.performance&&`${run.performance.concurrency} 并发`,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
+        const info=[dataset(r,run),r.engine,run?.performance&&`${run.suiteProgress?.c??run.performance.concurrency} 并发`,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
         return <div key={r.runId} className="tc-grid tc-row">
           <button className="tc-name" onClick={()=>setSelected(r.runId)}><strong title={model(r)}>{model(r)}</strong><small title={info}>{info}</small></button>
           <span>{types[r.testType]??r.testType}</span>

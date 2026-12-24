@@ -19,7 +19,7 @@ async function setup(t,hook=()=>{}){
   const service=createEvaluationService({rootDir,executeRun:async run=>{
     assert.equal(running,false);running=true
     const {point:p,suite:s}=run.performance
-    sent.push([p.c,p.count,p.warm]);await hook(p);running=false
+    sent.push([p.c,p.count,p.warmupNum]);await hook(p);running=false
     const stats={avg:6,p50:5,p90:8,p95:10,p99:12},input=s.lengths[0]
     return {point:{ttft:stats,tpot:stats,e2e:stats,identity:'a'.repeat(64),count:p.count,concurrency:p.c,success:p.count,input,buckets:[{tokens:input,n:p.count,ttft:stats,tpot:stats}],output:s.output,rps:4,throughput:400,totalRate:1424,cache:null}}
   }})
@@ -33,8 +33,28 @@ async function setup(t,hook=()=>{}){
     await t.waitFor(async()=>{const {batches}=await call({action:'batch_list'});assert.ok(batches.length&&batches.every(b=>b.finishedAt))},{timeout:5000,interval:10})
     return (await call({action:'batch_list'})).batches
   }
-  return {api,tool,sent,call,plan,start,finish}
+  return {api,service,tool,sent,call,plan,start,finish}
 }
+
+test('workbench reconciles a history read spanning a serial child handoff',async t=>{
+  const gate=Promise.withResolvers()
+  const {api,service,plan,start,finish,sent}=await setup(t,p=>p.c===128?gate.promise:undefined)
+  const suites=[short],preview=await plan(suites)
+  const {batches:[batch]}=await start(suites,preview.planId)
+  try{
+    await t.waitFor(()=>assert.ok(sent.some(([c])=>c===128)))
+    const first=(await service.list('one')).find(r=>r.status==='completed')
+    t.mock.method(service,'list',async()=>[{...first,status:'running',suiteResult:undefined}])
+    const report=await (await api.resource(new Request(`http://localhost/evaluations?sessionId=one&reportBatch=${batch.batchId}`))).json()
+    const [a,b]=report.batches[0].items
+    for(const rows of [report.runs,report.batchRuns]){
+      assert.equal(rows.length,2)
+      assert.equal(rows.find(r=>r.runId===a.runId)?.status,'completed')
+      assert.equal(rows.find(r=>r.runId===b.runId)?.status,'running')
+    }
+    assert.ok(batchRows(report.batches[0],report.batchRuns,'one')[0].verified)
+  }finally{gate.resolve();await finish()}
+})
 
 test('two EvalScope scenarios, one grant, ten serial children with exact budgets',async t=>{
   const {tool,sent,plan,start,finish}=await setup(t)
@@ -52,7 +72,7 @@ test('two EvalScope scenarios, one grant, ten serial children with exact budgets
   assert.equal(batches.length,2)
   assert.deepEqual(batches.map(b=>[b.scenarioIndex,b.scenarioCount,b.items.length]),[[1,2,6],[2,2,4]])
   assert.ok(batches.every(b=>b.status==='completed'&&b.items.every(i=>i.status==='completed'&&i.runId)))
-  assert.deepEqual(sent,preview.items.flatMap(({load:{suite:s}})=>[[s.levels[0],s.levels[0],true],[s.levels[0],s.count,false]]))
+  assert.deepEqual(sent,preview.items.flatMap(({load:{suite:s}})=>[[s.levels[0],s.count,s.levels[0]]]))
   await assert.rejects(start(suites,preview.planId))
 })
 
@@ -92,9 +112,12 @@ test('reuses only matching completed standalone results without mutating or runn
   const doc=reportDocument(restored)
   assert.doesNotMatch(JSON.stringify(doc),/AISBench|缺少匹配记录|独立测量|11111111-/)
   const table=doc.sections.find(s=>s.heading==='EvalScope 并发档位汇总').tables[0]
-  assert.deepEqual(table.rows.map(r=>Number(r[1])),short.levels)
+  assert.deepEqual(table.rows.map(r=>Number(r[0])),short.levels)
   assert.equal(table.rows[0][table.headers.indexOf('E2E 吞吐 (tok/s)')],'1424')
-  assert.equal(sent.length,20)
+  assert.equal(table.headers.length,8)
+  assert.deepEqual(table.rows[0],['64','192','512','20','400','1424','6','6'])
+  assert.ok(reportDocument(restored,[],new Date(),true).sections[1].tables[0].headers.includes('TTFT P95 (ms)'))
+  assert.equal(sent.length,10)
   await assert.rejects(plan(suites))
 })
 
@@ -119,5 +142,5 @@ test('stopping a queued scenario does not interrupt the preceding one',async t=>
   const done=await finish()
   assert.equal(done.find(b=>b.batchId===batches[0].batchId).status,'completed')
   assert.equal(done.find(b=>b.batchId===batches[1].batchId).status,'stopped')
-  assert.equal(sent.length,12)
+  assert.equal(sent.length,6)
 })

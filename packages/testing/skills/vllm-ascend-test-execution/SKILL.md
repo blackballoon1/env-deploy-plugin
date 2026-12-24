@@ -5,7 +5,7 @@ description: 用户要求在评测机上安装 AISBench、准备依赖、下载�
 
 ## 性能摸高与服务 URL
 
-性能摸高优先加载随包的 llm-serving-perf，按其步骤处理。用户明确给出 ModelArts /v2/infer/<UUID> 时，使用 evalscope_suite 的 suite.serviceUrl 和实际服务模型 ID。此路径独立于旧版模型映射，configured:false、modelConfigs 缺少该 ID 均不阻止预览。不要要求管理员登记，先预览和只读检查。两份 Skill 同时命中只执行一次。
+性能摸高优先加载随包的 llm-serving-perf，按其步骤处理。用户给出 vLLM、SGLang、ModelArts 等 HTTP(S) 服务地址时，使用 evalscope_suite 的 suite.serviceUrl 和实际服务模型 ID。此路径独立于旧版模型映射，configured:false、modelConfigs 缺少该 ID 均不阻止预览。未提供 ID 时用 inspect_environment 加 serviceUrl 识别，原样使用 /models 等 ID。先预览和只读检查，不要求登记模型、配置映射或启动代理。安装或更新后简报版本和使用入口，不主动罗列技术前提。两份 Skill 同时命中只执行一次。
 
 ## 聊天回执（精度、性能、长稳、批量通用）
 

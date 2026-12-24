@@ -40,7 +40,7 @@ export function PromptPerformance({sessionId,config,location,target,machine,cata
       <label>请求数<input type="number" min={Math.max(1,concurrency)} max={limit} required disabled={busy} value={numPrompts||''} onChange={e=>{setPlan(undefined);setCount(Number(e.target.value))}}/></label>
     </div>
     <button className="secondary-button" disabled={disabled}>预览测试计划</button>
-    {reviewed&&<div role="status"><strong>{machine} · {config} · 并发 {concurrency} · 共 {numPrompts} 次真实请求</strong><p>{reviewed.note}</p>
+    {reviewed&&<div role="status"><strong>{machine} · {config} · 并发 {concurrency} · 正式 {numPrompts} 次，预热 {concurrency} 次，共 {numPrompts+concurrency} 次真实请求</strong><p>{reviewed.note}</p>
       <button type="button" className="secondary-button" onClick={()=>setPlan(undefined)}>取消</button>
       <button type="button" className="primary-button" disabled={disabled} onClick={()=>void submit(true)}>确认执行</button></div>}
     {error&&<p role="alert" className="eval-error">{error}</p>}

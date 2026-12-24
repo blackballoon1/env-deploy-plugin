@@ -31,6 +31,7 @@ async function fixture(t,interrupt){
         const stats={avg:6,p50:5,p90:8,p95:10,p99:12}
         const point={ttft:stats,tpot:stats,e2e:stats,identity:'a'.repeat(64),count:p.count,concurrency:p.c,success:p.count,
           input:512,buckets:[{tokens:512,n:p.count,ttft:stats,tpot:stats}],output:20,rps:4,throughput:400,totalRate:1424,cache:null}
+        child.stdout.write(JSON.stringify({phase:'evaluating',progress:{maxPromptLength:700+p.index,thinkingKey:'enable_thinking',extra:'ignored'}})+'\n')
         child.stdout.write(JSON.stringify({result:{point}})+'\n')
         child.emit('close',0)
       })
@@ -50,16 +51,16 @@ async function fixture(t,interrupt){
 
 test('SSH disconnect attaches to the same point, then continues serially',async t=>{
   const {first,calls,finish}=await fixture(t,(child,n)=>{
-    if(n===2){child.stdout.write('{"res');child.emit('close',null);return true}
+    if(n===1){child.stdout.write('{"res');child.emit('close',null);return true}
   })
   await finish(first)
-  assert.deepEqual(calls.map(c=>c.slice(0,3)),[['start',64,true],['start',64,false],['attach',64,false],['start',128,true],['start',128,false]])
-  assert.equal(calls[1][3],calls[2][3])
+  assert.deepEqual(calls.map(c=>c.slice(0,3)),[['start',64,false],['attach',64,false],['start',128,false]])
+  assert.equal(calls[0][3],calls[1][3])
 })
 
-for(const stop of [false,true])test('Host restart after warmup preserves evidence and stop='+stop,async t=>{
+for(const stop of [false,true])test('Host restart during native warmup and measurement preserves evidence and stop='+stop,async t=>{
   const entered=Promise.withResolvers()
-  const {first,open,calls,opts,batch,finish}=await fixture(t,(_,n)=>{if(n===2){entered.resolve();return true}})
+  const {first,open,calls,opts,batch,finish}=await fixture(t,(_,n)=>{if(n===1){entered.resolve();return true}})
   await entered.promise
   if(stop)await first.batch('s',{action:'batch_stop',batchId:batch.batchId,confirmed:true},opts)
   await first.dispose()
@@ -67,12 +68,14 @@ for(const stop of [false,true])test('Host restart after warmup preserves evidenc
   opts.sshTargets[0].bindingId='fresh'
   await next.recover('s',{...opts,projectKey:'other'})
   await next.recover('s',{...opts,sshTargets:[{...machine,port:2222}]})
-  assert.equal(calls.length,2)
+  assert.equal(calls.length,1)
   await Promise.all([next.recover('s',opts),next.recover('s',opts)])
   await finish(next,stop?'stopped':'completed')
-  assert.deepEqual(calls[2],['attach',64,false,calls[1][3]])
-  assert.equal(calls.length,stop?3:5)
-  assert.equal((await next.get('s',calls[1][3])).suiteResult.rows.length,2)
+  assert.deepEqual(calls[1],['attach',64,false,calls[0][3]])
+  assert.equal(calls.length,stop?2:3)
+  const saved=await next.get('s',calls[1][3])
+  assert.equal(saved.suiteResult.rows.length,1)
+  assert.deepEqual(saved.commandInputs,{'0':{maxPromptLength:700,thinkingKey:'enable_thinking'}})
 })
 
 test('missing remote receipt stops the batch without replay',async t=>{

@@ -118,7 +118,10 @@ test('Word and Excel keep verified SLA tables, first-round curves and missing ca
   }
   const run={sessionId:'s',runId:'PRIVATE',modelConfig:'PRIVATE',location:'local',testType:'performance',engine:'evalscope',
     dataset:'evalscope_suite',performance:load,suiteResult:{rows},status:'completed',exitCode:0,createdAt:'2026-01-01'}
-  const doc=reportDocument(reportRows([run],'s'))
+  const compact=reportDocument(reportRows([run],'s'))
+  assert.equal(compact.sections[1].tables[0].headers.length,8)
+  assert.doesNotMatch(JSON.stringify(compact),/端到端 ms p99|缓存 %|实际占比 %/)
+  const doc=reportDocument(reportRows([run],'s'),[],new Date(),true)
   assert.equal(doc.sections[1].charts.length,12)
   for(const [dir,make] of [['word',makeDocx],['xl',makeXlsx]]){
     const files=await parts(make(doc)),xml=Object.values(files).join('')

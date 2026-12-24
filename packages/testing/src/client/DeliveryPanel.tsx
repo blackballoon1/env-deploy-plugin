@@ -19,15 +19,16 @@ export async function archive(report:ReportDocument){
   }
   return storeZip({...files,'SHA256SUMS':hashes.join('\n')+'\n'})
 }
-export function DeliveryPanel({rows,stability,batch,selected}:{batch?:boolean;selected?:boolean;rows:ReportRow[];stability:StabilityResult[]}){
+export function DeliveryPanel({rows,stability,batch,selected,expanded}:{expanded?:boolean;batch?:boolean;selected?:boolean;rows:ReportRow[];stability:StabilityResult[]}){
   const [include,setInclude]=useState(false),[message,setMessage]=useState(''),[busy,setBusy]=useState(false)
+  const [detailed,setDetailed]=useState(false)
   const lock=useRef(false)
   async function save(format:Format){
     if(lock.current)return
     lock.current=true;setBusy(true);setMessage('正在本地生成文件…')
     let downloading=false
     try{
-      const report=reportDocument(rows,include?stability:[])
+      const report=reportDocument(rows,include?stability:[],new Date(),expanded??detailed)
       const bytes=format==='xlsx'?makeXlsx(report):format==='docx'?makeDocx(report):format==='pdf'?await makePdf(report):await archive(report)
       downloading=true
       const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:mime[format]}))
@@ -40,6 +41,7 @@ export function DeliveryPanel({rows,stability,batch,selected}:{batch?:boolean;se
   }
   return <details className="prefix-insight" open={batch}><summary>客户交付 · Excel、Word、PDF 与脱敏证据包</summary>
     <p>{batch?'主任务':selected?'已勾选':'当前筛选'} {rows.length} 轮，合并为一份报告，Excel 使用一个页签。仅导出脱敏统计与指标，按运行计次，不含原始日志。PDF 为图片版；证据包包含 Excel、Word、PDF、结构化摘要与 SHA-256 清单。</p>
+    {expanded===undefined&&rows.some(r=>r.mode.includes('性能')||r.suite||r.samples)&&<label><input type="checkbox" checked={detailed} onChange={e=>setDetailed(e.target.checked)}/>导出详细指标</label>}
     {stability.length>0&&<label><input type="checkbox" checked={include} disabled={busy} onChange={e=>setInclude(e.target.checked)}/>另附{selected?'勾选的':'本会话全部'}长稳观测（{stability.length} 轮）</label>}
     <div className="rc-bar">{(Object.keys(formats) as Format[]).map(format=><button className="secondary-button" key={format} type="button" disabled={busy||(!rows.length&&!(include&&stability.length))} onClick={()=>void save(format)}>{formats[format]}</button>)}</div>
     {message&&<p role="status">{message}</p>}

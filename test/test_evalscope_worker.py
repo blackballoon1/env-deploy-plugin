@@ -47,7 +47,7 @@ class EvalScopeTest(unittest.TestCase):
         args = worker['configuration'](self.payload)
         self.assertEqual((args['parallel'], args['number'], args['max_tokens']), ([1], [2], 128))
         self.assertTrue(args['stream'] and args['apply_chat_template'] and args['no_test_connection'])
-        self.assertEqual(args['warmup_num'], 0)
+        self.assertEqual(args['warmup_num'], 1)
         self.assertFalse(args['prompt'].startswith('@'))
         self.assertNotIn('api_key', args)
 

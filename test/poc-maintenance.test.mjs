@@ -108,3 +108,22 @@ test('real Bash checks digest and quoted paths before running reviewed bytes',{s
     assert.equal((await call('run_poc_script',{action:'status',runId})).status,valid?'succeeded':'failed')
   }
 })
+
+test('EvalScope setup requires current maintenance grant and explicit confirmation, runs only the bundled installer',async t=>{
+  const {evaluator,target,toggle,calls}=await setup(t)
+  const {bindingId}=evaluator.targets.get('s')[0]
+  const prepare=input=>evaluator.maintenance('s',target,bindingId).prepareEvalScope(input)
+  assert.throws(()=>prepare({confirmed:true}),/运维/)
+  toggle(true)
+  assert.throws(()=>evaluator.maintenance('s',target,'stale'),/变更/)
+  assert.throws(()=>prepare({}),/确认/)
+  const next=once(calls,'command')
+  const {runId}=prepare({confirmed:true,command:'unexpected-input'})
+  const [command,ch]=await next
+  assert.match(command,/evalscope\[perf\]==1\.16\.0/)
+  assert.doesNotMatch(command,/unexpected-input/)
+  assert.throws(()=>prepare({confirmed:true}),/正在执行/)
+  ch.write('private install logs')
+  ch.emit('close',0)
+  assert.deepEqual(prepare({runId}),{runId,status:'succeeded'})
+})

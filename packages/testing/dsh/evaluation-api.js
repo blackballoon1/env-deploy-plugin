@@ -74,6 +74,28 @@ export function sameOriginWrite(request,url,writeToken) {
   return fetchSite==='same-origin'||proven
 }
 
+// A serial batch can advance between the history and queue reads. Keep the
+// queue order and fetch evidence only for children that crossed that boundary.
+async function reconcileRuns(service,owner,history,batches){
+  const byId=new Map(history.map(run=>[run.runId,run]))
+  const changed=[]
+  for(const batch of batches){
+    for(const item of batch.items){
+      if(!item.runId||item.reused)continue
+      const prior=byId.get(item.runId)
+      const finished=prior&&['running','stopping'].includes(prior.status)&&item.status!=='running'
+      const started=!prior&&(item.status==='running'||item.status==='completed')
+      if(finished||started)changed.push({batchId:batch.batchId,runId:item.runId})
+    }
+  }
+  if(!changed.length)return history
+  await Promise.all(changed.map(async({batchId,runId})=>{
+    const run=await service.get(owner,runId)
+    if(run?.sessionId===owner&&run.batchId===batchId&&run.runId===runId)byId.set(runId,run)
+  }))
+  return [...byId.values()].sort((a,b)=>b.createdAt.localeCompare(a.createdAt))
+}
+
 export function evaluationBindings(service,targets,{catalogs,projects,templatePath,records,evaluator,writeToken}={}) {
   const options = (owner,agent) => {
     const sshTargets=targets.get(agent?.session?.id??owner)??[]
@@ -150,7 +172,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
       await service.recover(owner,{...await currentOptions(),currentOptions})
     },
     tool(ctx) {return ctx.tools.register({name,description:evaluationDescription,
-      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{directModel:{type:'string',maxLength:120,description:'仅 inspect_environment，按 ModelArts 服务模型 ID 只读检查 EvalScope，无需模型映射。'},suite:suiteSchema,suites:suitesSchema,...stabilitySchema,...fixedPrefixSchema,loads:loadsSchema,cursor:{type:'string',maxLength:36},datasets:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',enum:Object.keys(datasetConfigs)}},batchId:{type:'string',maxLength:36},engine:{type:'string',enum:Object.keys(engines),description:'新性能任务优先 engine=evalscope、dataset=evalscope_suite 和 suite，兼容 evalscope_prompt 或 evalscope_aime2024、testType=performance，先 plan，再以原参数及 planId 确认 start。'},action:{type:'string',enum:[...extraActions,'options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','stop','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance','stability']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},columnMapping:{type:'array',minItems:8,maxItems:8,items:{type:'integer',minimum:-1,maximum:5001},description:'仅 import_preview。依次为 Excel 表头行号（从 1 起）、模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间的列索引（A=0，B=1，未选=-1）。测试验证项必选。'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:[...evaluationDatasetIds,engines.evalscope.dataset,engines.evalscope.realDataset,engines.evalscope.suiteDataset]},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:renderEvaluation},
+      parameters:{type:'object',required:['action'],additionalProperties:false,properties:{serviceUrl:{type:'string',maxLength:512,description:'仅 inspect_environment，读取用户指定服务的 /v1/models，不发推理。'},fixedInput:{type:'boolean',description:'仅 directModel 检查，定长或混长时为 true。'},directModel:{type:'string',maxLength:120,description:'仅 inspect_environment，按服务模型 ID 只读检查 EvalScope。'},suite:suiteSchema,suites:suitesSchema,...stabilitySchema,...fixedPrefixSchema,loads:loadsSchema,cursor:{type:'string',maxLength:36},datasets:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',enum:Object.keys(datasetConfigs)}},batchId:{type:'string',maxLength:36},engine:{type:'string',enum:Object.keys(engines),description:'新性能任务优先 engine=evalscope、dataset=evalscope_suite 和 suite，兼容 evalscope_prompt 或 evalscope_aime2024、testType=performance，先 plan，再以原参数及 planId 确认 start。'},action:{type:'string',enum:[...extraActions,'options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','stop','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance','stability']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},columnMapping:{type:'array',minItems:8,maxItems:8,items:{type:'integer',minimum:-1,maximum:5001},description:'仅 import_preview。依次为 Excel 表头行号（从 1 起）、模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间的列索引（A=0，B=1，未选=-1）。测试验证项必选。'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:[...evaluationDatasetIds,engines.evalscope.dataset,engines.evalscope.realDataset,engines.evalscope.suiteDataset]},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:renderEvaluation},
       async execute({action,runId,file,...input},{agent,signal}) {
         signal?.throwIfAborted(); const owner=ownerId(agent?.session?.id)
         if(action==='stop'){
@@ -200,7 +222,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
         if(request.method==='GET'){
           const owner=ownerId(q.get('sessionId')), c=await context(owner)
           if(q.get('view')==='template' && templatePath)return new Response(await readFile(templatePath),{headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','content-disposition':'attachment; filename="poc-offline-v2.xlsx"','cache-control':'no-store'}})
-          const opts=options(owner,{session:c.project?.session}),cfg=q.get('modelConfig')||opts.modelConfigs[0]||projectScope, dataset=q.get('dataset')||'gsm8k',runs=await service.list(owner)
+          const opts=options(owner,{session:c.project?.session}),cfg=q.get('modelConfig')||opts.modelConfigs[0]||projectScope, dataset=q.get('dataset')||'gsm8k',history=await service.list(owner)
           let performancePlan
           if(c.catalog && q.get('testType')==='performance' && q.has('concurrency') && q.has('numPrompts')){
             const input={testType:'performance',dataset,modelConfig:cfg,concurrency:Number(q.get('concurrency')),numPrompts:Number(q.get('numPrompts'))}
@@ -208,6 +230,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
             try {evaluationLoad(input);performancePlan=planPerformanceCases(c.catalog,input)}catch{performancePlan=null}
           }
           const queue=service.batch&&c.catalog?await workbenchAction(owner,c,{session:c.project.session},{action:'batch_list'}):{batches:[]}
+          const runs=await reconcileRuns(service,owner,history,queue.batches)
           // Only expand a batch that belongs to this session, including items older than the recent list.
           const batch=queue.batches.find(b=>b.batchId===q.get('reportBatch'))
           const members=new Map(batch?.items.filter(item=>item.runId).map(item=>[item.runId,item]))

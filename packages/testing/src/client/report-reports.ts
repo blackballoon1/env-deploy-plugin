@@ -1,4 +1,4 @@
-import {cells,headers,suiteCurves,suiteTables,groups} from './suite-tables'
+import {coreHeaders,suiteTable,cells,headers,suiteCurves,suiteTables,groups} from './suite-tables'
 import {groupNames,type ReportRow} from './report-model'
 import type {StabilityResult} from './stability-plan'
 
@@ -32,9 +32,10 @@ function curve(title:string,points:Curve['points']):Curve[]{
   return points.length>1&&peak>0?[{title:title+' · 峰值 '+display(peak),points}]:[]
 }
 
-function suiteSection({config,rows,highest}:NonNullable<ReportRow['suite']>,heading:string,summary:string):Section{
+function suiteSection({config,rows,highest}:NonNullable<ReportRow['suite']>,heading:string,summary:string,expanded:boolean):Section{
   const detail=suiteTables(config,rows,highest)
-  const charts=suiteCurves(config,rows)
+  const charts=suiteCurves(config,rows,expanded)
+  if(!expanded)return {heading,notes:[summary,...detail.config.slice(0,3)],charts,tables:[suiteTable(rows)]}
   const variation=detail.variation.tables[0]
   const notes=[summary,...detail.config,'逐档明细含边界复测，不含预热。曲线按首轮实测顺序绘制，横轴为并发。']
   if(variation.rows.length)notes.push(...detail.variation.notes)
@@ -46,26 +47,27 @@ function suiteSection({config,rows,highest}:NonNullable<ReportRow['suite']>,head
   return {heading,notes,charts,tables:[variation,table,detail.byLength].filter(t=>t.rows.length)}
 }
 
-export function suiteBatchTable(rows:ReportRow[]){
+export function suiteBatchTable(rows:ReportRow[],expanded=false){
   const entries=rows.flatMap(r=>r.taskIndex&&r.verified&&r.suite?r.suite.rows.map(point=>({index:r.taskIndex,point})):[])
   const formal=entries.map(e=>e.point)
   if(!formal.length)return
+  if(!expanded)return {...suiteTable(formal),charts:suiteCurves({},formal)}
   return {headers:['运行序号','并发','场景','正式请求','结论','E2E 吞吐 (tok/s)','E2E P95 (ms)','TTFT P95 (ms)','TPOT P95 (ms/token)','输出 tok/s','请求/s','缓存命中率 %'],
     rows:entries.map(({index,point:r})=>[String(index),String(r.c),groups[r.group],String(r.count),r.pass===null?'测量':r.pass?'达标':'超限',display(r.totalRate),display(r.e2e.p95),display(r.ttft.p95),display(r.tpot?.p95),display(r.throughput),display(r.rps),display(r.cache)]),
-    charts:suiteCurves({ttftStat:'p95',tpotStat:'p95'},formal)}
+    charts:suiteCurves({ttftStat:'p95',tpotStat:'p95'},formal,true)}
 }
 
-export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date()):ReportDocument{
+export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date(),expanded=false):ReportDocument{
   if(!rows.length&&!stability.length)throw Error('没有可导出的测试记录。')
   const modelIds=new Map([...new Set(rows.map(r=>r.model))].map((model,i)=>[model,`M${i+1}`]))
   const sections:Section[]=[]
   if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集 / 运行条件','状态','实测结果','绑定用例 / 来源'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,[r.dataset,r.load].filter(Boolean).join(' · '),r.state,r.summary===r.state?'—':r.summary||'—',r.suite?(r.reused?'复用历史运行':'场景测量'):[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'—'])}]})
   const batch=rows.some(r=>r.taskIndex!=null)
   // Independently selected runs can have different loads. List them together without drawing a shared curve.
-  const suiteTable=batch?suiteBatchTable(rows):rows.filter(r=>r.suite).length>1?
-    suiteBatchTable(rows.map((r,i)=>({...r,taskIndex:i+1}))):undefined
-  if(suiteTable)sections.push({heading:'EvalScope 并发档位汇总',notes:['每个场景和并发档单独列出，仅统计已核验的正式请求。E2E 吞吐包含输入与输出，缓存命中率取自服务上报。'],
-    tables:[{headers:suiteTable.headers,rows:suiteTable.rows}],charts:batch?suiteTable.charts:undefined})
+  const summaryTable=batch?suiteBatchTable(rows,expanded):rows.filter(r=>r.suite).length>1?
+    suiteBatchTable(rows.map((r,i)=>({...r,taskIndex:i+1})),expanded):undefined
+  if(summaryTable)sections.push({heading:'EvalScope 并发档位汇总',notes:['每个场景和并发档单独列出，仅统计已核验的正式请求。E2E 吞吐包含输入与输出。'],
+    tables:[{headers:summaryTable.headers,rows:summaryTable.rows}],charts:batch?summaryTable.charts:undefined})
   const caseNames=new Map<string,string>()
   const cases=rows.flatMap((r,i)=>r.caseResults?.map(c=>{
     if(!caseNames.has(c.id))caseNames.set(c.id,'C'+(caseNames.size+1))
@@ -93,10 +95,17 @@ export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],n
     else{
       const heading=`性能测试 ${++perf} · ${r.dataset} · ${ref}`
       if(r.suite){
-        sections.push(suiteSection(r.suite,heading,r.summary))
+        if(expanded||!batch)sections.push(suiteSection(r.suite,heading,r.summary,expanded))
         continue
       }
       const samples=r.samples??[]
+      if(!expanded){
+        const data=samples.length?samples.map(s=>[s.concurrency+' / '+groupNames[s.scenario],
+          ...[s.success,s.input,s.output,s.values.outputTokensPerSecond,s.values.logicalTokensPerSecond,s.values.ttftMeanMs,s.values.tpotMeanMs].map(display)]):
+          [[String(r.criteria.并发),String(r.criteria.请求数),'—','—',display(r.metrics.find(m=>m.label==='输出吞吐')?.value),'—','—','—']]
+        sections.push({heading,notes:[r.load,r.summary],tables:[{headers:[samples.length?'并发 / 场景':'并发',...coreHeaders],rows:data}]})
+        continue
+      }
       const charts=r.limits?Object.entries(groupNames).flatMap(([key,name])=>{
         const points=samples.filter(s=>s.scenario===key)
         return (['ttftMeanMs','tpotMeanMs','outputTokensPerSecond','cacheHitRate'] as const).flatMap((metric,i)=>

@@ -3,7 +3,7 @@ import {useLayoutEffect,useRef,useState} from 'react'
 import {batchDuration,checkedBatchLoad,initialSelection,isBatchActive,previewAccuracy,reusableDatasets,reusableLoads,startAccuracy,stopAccuracy,type BatchRecord,type BatchRequest,type QueuePlan,type QueueScope,type ReuseMode} from './accuracy-queue'
 import './accuracy-batch.css'
 import {accuracyBoard} from './accuracy-board'
-import {batchBudget,batchKind} from './accuracy-queue'
+import {batchProgress,batchBudget,batchKind} from './accuracy-queue'
 import {suiteItem} from './report-model'
 import type {Catalog,Coverage} from './CaseCatalogPanel'
 export {isBatchActive,reusableLoads,type BatchRecord,type MixedLoad,type ReuseMode} from './accuracy-queue'
@@ -157,9 +157,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
       const {items,status}=batch
       const mixed=batch.mode==='mixed'
       const {evalscope,label:kind}=batchKind(batch)
-      const waiting=items.filter(i=>i.status==='queued').length
-      const done=items.filter(i=>i.status==='completed').length
-      const current=items.find(i=>i.status==='running')
+      const {waiting,done,current,position}=batchProgress(batch)
       function labelFor(item:BatchRecord['items'][number]){
         if(evalscope)return (suiteItem(item)?.label??'负载信息不完整或不支持')+(item.reused?' · 复用历史运行':'')
         const name=labels[item.dataset]??(item.dataset==='textvqa'?'TextVQA':item.dataset)
@@ -186,7 +184,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
           {evalscope&&batch.budget&&<span>{batchBudget(batch)}</span>}
           {batch.error&&<p className="eval-error">{batch.error}</p>}
           {status==='interrupted'&&<p>跟踪中断不代表远端已停止。请在原会话重新登记原评测机，查看能否恢复。无法恢复时请核实原运行记录，避免重复提交。</p>}
-          {items.map((i,index)=><div key={index} className="batch-item"><span>{index+1}. {labelFor(i)}{i.runId&&<small>运行 ID：{i.runId}</small>}{i.error&&<small className="eval-error">{i.error}</small>}{i.runId&&missing===i.runId&&<small role="alert">当前记录未找到该运行，请刷新或按运行 ID 查询。</small>}</span><span>{statusLabels[i.status]}</span>
+          {items.map((i,index)=><div key={index} className="batch-item" aria-current={i===current?'step':undefined}><span>{index+1}. {labelFor(i)}{i.runId&&<small>运行 ID：{i.runId}</small>}{i.error&&<small className="eval-error">{i.error}</small>}{i.runId&&missing===i.runId&&<small role="alert">当前记录未找到该运行，请刷新或按运行 ID 查询。</small>}</span><span>{statusLabels[i.status]}</span>
             {onOpenRun&&i.runId&&<button type="button" className="secondary-button" onClick={()=>setMissing(onOpenRun(i.runId!)?'':i.runId!)}>查看运行</button>}
           </div>)}
           {actions()}
@@ -194,7 +192,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
       if(props.embedded)return <div key={batch.batchId} className="batch-record">{body}</div>
       return <details className="batch-record" key={batch.batchId} open={status==='running'}>
         <summary><strong>{modelLabel(batch.modelConfig)}</strong>　<b className="tc-badge" data-state={status}>{statusLabels[status]}</b>
-          <span>{kind} · 已完成 {done}/{items.length} · 等待 {waiting}{current?` · ${labelFor(current)}`:evalscope&&` · ${suiteItem(items[0])?.title??'负载信息不完整'}`}</span>
+          <span>{kind} · 已完成 {done}/{items.length} · 等待 {waiting}{position&&` · ${position}`}{current?` · ${labelFor(current)}`:evalscope&&` · ${suiteItem(items[0])?.title??'负载信息不完整'}`}</span>
           <span>{batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
           <progress value={done} max={items.length||1} aria-label={`已完成${kind}项目`}/>
         </summary>

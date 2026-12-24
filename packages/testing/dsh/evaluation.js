@@ -1,4 +1,5 @@
-import {schedule,verifyPoint,suiteNote,suiteSummary,suiteLimits} from './domain/evalscope-suite.js'
+import {commandInputs,datasetConfigs} from './domain/evaluation-command.js'
+import {suiteLoad,validServiceModel,schedule,verifyPoint,suiteNote,suiteSummary,suiteLimits} from './domain/evalscope-suite.js'
 import {stabilityLoad,stabilityResult,stabilityProgress,maxRequests} from './domain/stability.js'
 import { bindCases, finishCases, verifiedScore, verifiedSplitLabel } from './case-coverage.js'
 import { createEvaluationLeases } from './domain/evaluation-leases.js'
@@ -17,12 +18,7 @@ import { fixedPrefixSchema, fixedPrefixResult, fixedBudget, rampResult } from '.
 import { validateTarget } from './domain/ssh-target.js'
 import {engineFor, engines, interpreterFor, modelConfigIssue, promptLoad, workerFiles} from './domain/evaluation-engines.js'
 
-export const datasetConfigs = Object.freeze({
-  gsm8k: 'gsm8k_gen_0_shot_cot_chat_prompt', aime2024: 'aime2024_gen_0_shot_chat_prompt',
-  aime2026: 'aime2026_gen_0_shot_chat_prompt', livecodebench: 'livecodebench_0_shot_chat_v4_v5_v6',
-  ceval: 'ceval_gen_0_shot_cot_chat_prompt', mmlu: 'mmlu_gen_0_shot_cot_chat_prompt',
-  gpqa: 'gpqa_gen_0_shot_str', math500: 'math500_gen_0_shot_cot_chat_prompt',
-})
+export {datasetConfigs}
 // Performance-only datasets. TextVQA is image+text, so it is never part of the
 // accuracy map above, `service.datasets()`, or `bindCases`: the accuracy path
 // must keep rejecting it. The config name must stay identical to the perf table
@@ -156,7 +152,7 @@ function evaluationRunner(sshStream) {
     if(kind==='evalscope')Object.assign(payload,{cwd:process.env.DSH_EVALSCOPE_CWD||'',dataset:run.dataset})
     if(kind==='aisbench') Object.assign(payload,{datasetConfig:(run.performance ? performanceDatasetConfigs : datasetConfigs)[run.dataset],verifyExisting:run.verifyExisting === true,lcbImage:run.dataset==='livecodebench'?offlineImage():'',gsm8kTest:process.env.DSH_AISBENCH_GSM8K_TEST || ''})
     const suite=run.performance?.suite
-    if(kind==='evalscope'&&suite?.serviceUrl&&suite.lengths.length&&suite.source==='gsm8k'){
+    if(kind==='evalscope'&&suite?.serviceUrl&&(suite.lengths.length||run.performance.total<=256)&&suite.source==='gsm8k'){
       // Keep the SSH command under the Linux argument limit. Only public questions, no answers.
       const questions=await readFile(new URL('../skills/llm-serving-perf/questions.json',import.meta.url))
       payload.performance={...run.performance,questions:deflateSync(questions).toString('base64')}
@@ -213,13 +209,20 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const dir = folder(sessionId)
     if (typeof runId !== 'string' || !uuid.test(runId)) return null
     try {
+      // A final rename can retire the live entry while the old file is open.
+      const beforeRead=active.get(runId)
       const run = JSON.parse(await readFile(join(dir, `${runId}.json`), 'utf8'))
       if (raw===true||!['running','stopping'].includes(run.status)) return run
-      const current = active.get(runId)
-      return current ? clone(current) : finishCases({...run,status:'incomplete',stopReason:'interrupted',error:'Host 已失去本次执行跟踪；停止信号或远端状态均无法确认。请核对评测机，不自动重跑。'})
+      const current = active.get(runId)??beforeRead
+      return current?.sessionId===sessionId ? clone(current) : finishCases({...run,status:'incomplete',stopReason:'interrupted',error:'Host 已失去本次执行跟踪；停止信号或远端状态均无法确认。请核对评测机，不自动重跑。'})
     } catch (e) { if (e.code === 'ENOENT') return null; throw e }
   }
-  const get=(sessionId,runId)=>readRun(sessionId,runId)
+  const get=(sessionId,runId)=>{
+    // The queue publishes the child ID just before its first file is written.
+    const current=active.get(runId)
+    if(current?.sessionId===sessionId&&current.batchId&&current.phase==='submitted')return Promise.resolve(clone(current))
+    return readRun(sessionId,runId)
+  }
   async function list(sessionId) {
     let names
     try { names = await readdir(folder(sessionId)) } catch (e) { if (e.code === 'ENOENT') return []; throw e }
@@ -248,19 +251,24 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       await store(sessionId,run)
       if(run.stopRequestedAt&&!attach)break
       const child={...run,performance:{suite:load.suite,point,total:load.total,identity:rows[0]?.identity??null}}
-      const result=await executeRun(child,()=>{},signal,sessionId,run.target,opts.sshTargets??[],{attach})
+      const result=await executeRun(child,(phase,progress)=>{
+        if(phase==='evaluating'&&progress){
+          run.commandInputs??={}
+          run.commandInputs[point.index]=commandInputs(progress,!!load.suite.serviceUrl)
+        }
+      },signal,sessionId,run.target,opts.sshTargets??[],{attach})
       attach=false
       if(result?.failure){
         const message={
           'performance-config':'请核对 EvalScope 1.16.0、模型和工作目录配置。',
-          'direct-environment':'请在评测机核对 Python ≥3.11、evalscope[perf]==1.16.0 与 transformers。可用 ~/.dsh/evalscope/venv。',
-          'direct-model':'请核对服务前缀下 /v1/models 是否无需鉴权可访问、模型 ID 和上下文上限。',
+          'direct-environment':'评测环境尚未就绪，请让助手检查并准备评测环境。',
+          'direct-model':'请核对服务地址和模型 ID。',
           'direct-corpus':load.suite.serviceUrl&&load.suite.lengths.length&&load.suite.source==='gsm8k'?'随包 GSM8K 题面解压或校验失败，请检查测试插件安装包。':'评测机缺少有效语料，请检查所选题集。',
           'suite-transformers':'评测解释器无法导入 transformers.AutoTokenizer，请核对虚拟环境及依赖版本。',
           'suite-context':'服务上下文上限不足以容纳输入和输出。',
           'suite-quantity':'自然长度题面数不足以覆盖预热和正式请求。',
           'suite-fds':'评测进程可用文件描述符不足，请核对评测机的 ulimit -n。',
-          'direct-tokenizer':'请在评测机 EvalScope 工作目录 tokenizers/<服务模型 ID>/ 准备匹配的快速分词器和聊天模板。',
+          'direct-tokenizer':'定长测试需要匹配的分词器和聊天模板，请让助手检查评测机上的文件。',
           'suite-data':'批次参数或题集读取失败，请核对计划和评测机文件。',
           'suite-pool':'可用语料不足 32 token，请补充有效题面。',
           'suite-prefix':'共享前缀无法对齐，请核对共享比例和聊天模板。',
@@ -322,6 +330,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       return
     }
     const result = await executeRun(clone(run), (phase,progress) => {
+        if(run.engine==='evalscope'&&phase==='evaluating'&&progress)run.commandInputs={0:commandInputs(progress)}
         if(run.stability&&phase==='evaluating'&&progress){
           const next=stabilityProgress(run.stability,progress,run.progress)
           if(next)run.progress=next
@@ -427,8 +436,8 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       if (!availableDatasets().includes(dataset)) throw new Error('LiveCodeBench 尚未配置受信离线评分镜像。')
     }
     if(performance?.suite?.serviceUrl){
-      if(location!=='ssh'||typeof modelConfig!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/.test(modelConfig))
-        throw Error('ModelArts 直连须选择已登记评测机，modelConfig 填服务模型 ID（字母、数字、点、横线或下划线）。')
+      if(location!=='ssh'||!validServiceModel(modelConfig))
+        throw Error('请选择评测机并填写服务实际模型 ID，例如 /models。')
     }else if (!listEvaluationModelConfigs(rootDir).includes(modelConfig)) throw new Error('模型配置未获管理员授权（DSH_AISBENCH_MODEL_CONFIGS 或允许清单文件）。')
     const port = location === 'ssh' ? sshTargets.find(machine => machine.target === target)?.port : undefined
     if(stability){
@@ -455,8 +464,8 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const request=validatedRequest(sessionId,input,opts)
     if(request.engine!=='evalscope'||'planId' in input||'confirmed' in input) throw Error('请重新预览 EvalScope 负载。')
     if(request.performance.mode==='suite')return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:suiteNote(request.performance)}
-    const source=request.dataset===engines.evalscope.realDataset?`发送锁定版 AIME 2024 前 ${request.performance.numPrompts} 道题面，每题一次，不发送答案`:'重复同一提示词，可能命中缓存'
-    return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope ${source}，每次最多输出 ${engines.evalscope.maxTokens} token。仅测性能，不计用例覆盖。`}
+    const source=request.dataset===engines.evalscope.realDataset?`发送锁定版 AIME 2024 前 ${request.performance.numPrompts} 道题面，正式测试每题一次，预热复用开头题面，不发送答案`:'重复同一提示词，可能命中缓存'
+    return {...request,executes:false,testType:'performance',planId:grantPreview(sessionId,request),cases:[],note:`EvalScope ${source}，另预热 ${request.performance.concurrency} 次，每次最多输出 ${engines.evalscope.maxTokens} token。仅测性能，不计用例覆盖。`}
   }
   function planFixed(sessionId,input,opts) {
     const request=validatedRequest(sessionId,input,opts)
@@ -537,7 +546,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       const saved=await readRun(sessionId,queue.resumeId,true)
       if(!saved||saved.runId!==queue.resumeId||saved.sessionId!==sessionId||saved.batchId!==queue.batchId||
         ['projectKey','location','target','port','engine','modelConfig','dataset'].some(k=>saved[k]!==request[k])||
-        JSON.stringify(saved.performance)!==JSON.stringify(performance??undefined))throw Error('原运行与计划不匹配。')
+        JSON.stringify(saved.performance)!==JSON.stringify(performance?.mode==='suite'&&!saved.performance?.nativeWarmup?suiteLoad(input.suite,false):performance??undefined))throw Error('原运行与计划不匹配。')
       if(!['running','stopping'].includes(saved.status))return saved
       if(activeSessions.has(sessionId)||active.size>=8)throw Error('当前无法恢复跟踪。')
       active.set(saved.runId,saved);activeSessions.add(sessionId)

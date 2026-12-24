@@ -15,7 +15,7 @@ export const suiteSchema={type:'object',additionalProperties:false,required:['st
   scenario:choice('natural','none','single','multi','three'),prefixes:int(2,256),share:int(1,99),
   lengths:{...levels,minItems:0,maxItems:6,items:int(64,131072)},weights:{...levels,minItems:0,maxItems:6,items:int(1,100)},
   output:int(1,suiteLimits.maxTokens),exact:{type:'boolean'},thinking:{type:'boolean'},count:int(1,suiteLimits.maxCount),warmup:int(0,suiteLimits.maxWarmup),
-  serviceUrl:{type:'string',maxLength:128,description:'公网 IPv4 ModelArts /v2/infer/<UUID>，modelConfig 填服务模型 ID，无需映射。'},
+  serviceUrl:{type:'string',maxLength:512,description:'OpenAI 兼容服务地址，支持 IP、域名、端口、/v1、完整聊天接口或 ModelArts 地址。'},
   refine:{type:'boolean'},largeBudget:{type:'boolean',description:'允许预览超过 536870912 token 的负载，仍须确认总预算。'},
   rounds:int(1,4),ttftStat:stat,tpotStat:stat,ttft:{type:'number',minimum:0.001,maximum:3600000},
   tpot:{type:'number',minimum:0.001,maximum:3600000},cards:int(1,4096),decodeCards:int(1,4096),
@@ -28,6 +28,27 @@ function valid(value,rule){
   if(rule.type==='boolean')return typeof value==='boolean'
   if(rule.type==='array')return Array.isArray(value)&&value.length>=rule.minItems&&value.length<=rule.maxItems&&value.every(x=>valid(x,rule.items))
   return (rule.type==='integer'?Number.isSafeInteger(value):Number.isFinite(value))&&value>=rule.minimum&&value<=rule.maximum
+}
+export function validServiceModel(id){
+  return typeof id==='string'&&id.length<=120&&/^\/?[A-Za-z0-9_][A-Za-z0-9_.:+-]*(?:\/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)*$/.test(id)
+}
+export function serviceEndpoint(value){
+  check(typeof value==='string'&&value.length<=512,'请填写服务地址。')
+  if(value.includes('/v2/infer/'))return modelArtsUrl(value)
+  const match=/^(https?):\/\/([a-zA-Z0-9.-]+)(?::([1-9]\d{0,4}))?(?:\/v1(?:\/chat\/completions)?)?\/?$/.exec(value)
+  check(match,'请填写 HTTP(S) 服务地址，例如 http://192.168.1.10:8000，不含密钥或参数。')
+  const host=match[2].toLowerCase(),port=match[3]
+  check(!port||Number(port)<=65535,'服务端口须为 1–65535。')
+  if(/^[0-9.]+$/.test(host)){
+    const parts=host.split('.').map(Number),[a,b,c]=parts
+    check(parts.length===4&&parts.join('.')===host&&parts.every(x=>x<=255)&&a>0&&a<224&&a!==127&&
+      !(a===169&&b===254)&&!(a===100&&b>=64&&b<=127)&&!(a===198&&(b===18||b===19||b===51&&c===100))&&
+      !(a===192&&(b===0&&[0,2].includes(c)||b===88&&c===99))&&!(a===203&&b===0&&c===113),'请使用可访问的服务 IP。')
+  }else{
+    check(host.length<=253&&host.includes('.')&&!host.endsWith('.localhost')&&/\.[a-z][a-z0-9-]*$/.test(host)&&
+      host.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)),'请填写有效的服务域名。')
+  }
+  return match[1]+'://'+host+(port?':'+port:'')+'/v1/chat/completions'
 }
 function modelArtsUrl(value){
   const match=/^(https?):\/\/([0-9.]+)(\/v2\/infer\/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})(?:\/v1\/chat\/completions)?\/?$/.exec(value)
@@ -43,7 +64,7 @@ function modelArtsUrl(value){
 function warmupCount(s,c){
   return s.warmup??Math.max(c,['multi','three'].includes(s.scenario)?s.prefixes:0,s.lengths.length)
 }
-export function suiteLoad(raw){
+export function suiteLoad(raw,nativeWarmup=true){
   check(raw&&typeof raw==='object'&&!Array.isArray(raw))
   const fields=suiteSchema.properties
   for(const [k,v] of Object.entries(raw))check(Object.hasOwn(fields,k)&&valid(v,fields[k]),'EvalScope 字段无效：'+k)
@@ -59,9 +80,11 @@ export function suiteLoad(raw){
   check(scenario==='natural'?!lengths.length:lengths.length>0&&['gsm8k','custom'].includes(source),'定长或混长需要 GSM8K 或自定义真实文本。')
   check(!['single','multi','three'].includes(scenario)||lengths.every(n=>n*(100-share)>=1600),'请为每条独立后缀至少留出 16 token。')
   const groups=scenario==='three'?['none','single','multi']:[scenario]
-  const warmup=raw.warmup??Math.max(concurrency,multi?prefixes:0,lengths.length)
-  check(warmup>=lengths.length,'预热样本须覆盖全部长度桶。')
-  check(warmup===0?scenario==='natural'&&strategy==='fixed':warmup>=Math.max(concurrency,multi?prefixes:0),'预热须覆盖最高并发和前缀数量，仅自然长度固定并发可关闭预热。')
+  const warmup=raw.warmup??(nativeWarmup?concurrency:Math.max(concurrency,multi?prefixes:0,lengths.length))
+  if(!nativeWarmup||raw.warmup!==undefined){
+    if(!nativeWarmup)check(warmup>=lengths.length,'预热样本须覆盖全部长度桶。')
+    check(warmup===0?scenario==='natural'&&strategy==='fixed':warmup>=(nativeWarmup?concurrency:Math.max(concurrency,multi?prefixes:0)),'预热须覆盖最高并发，仅自然长度固定并发可关闭预热。')
+  }
   const counts=levels.map(c=>raw.count??Math.max(c*4,multi?prefixes:1,lengths.length))
   check(counts.every((n,i)=>n>=Math.max(levels[i],multi?prefixes:1,lengths.length)),'每档正式请求数须覆盖并发、前缀和长度桶。')
   check(!raw.refine||strategy==='sla'&&levels[0]===1,'细化摸高须从并发 1 开始。')
@@ -70,23 +93,23 @@ export function suiteLoad(raw){
   const extra=raw.refine&&gap>1?(Math.ceil(Math.log2(gap))+rounds-1)*groups.length:0
   const factor=rounds*groups.length,numPrompts=counts.reduce((a,b)=>a+b,0)*factor+extra*counts.at(-1)
   // Keep explicit counts (including historical plans) fixed. Reserve the largest warmup for refinement.
-  const adaptive=raw.serviceUrl!==undefined&&lengths.length>0&&raw.warmup===undefined
-  const warmups=levels.map(c=>adaptive?warmupCount({scenario,prefixes,lengths},c):warmup)
+  const adaptive=(nativeWarmup||raw.serviceUrl!==undefined&&lengths.length>0)&&raw.warmup===undefined
+  const warmups=levels.map(c=>adaptive?(nativeWarmup?c:warmupCount({scenario,prefixes,lengths},c)):warmup)
   const preheat=warmups.reduce((a,b)=>a+b,0)*factor+warmup*extra,total=numPrompts+preheat
   const tokens=total*(output+(lengths.length?Math.max(...lengths):0))
   check(total<=suiteLimits.maxRequests,`最坏请求数 ${total} 超过 ${suiteLimits.maxRequests}，请缩小规模。`)
   check(tokens<=536870912||raw.largeBudget===true,'最坏预算超过 536870912 token。大负载须另传 largeBudget:true 预览并确认总预算。')
   check(source!=='aime'||total<=30,'AIME 2024 只有 30 题，预热和所有复测也占用题目，请缩小负载。')
   const suite={strategy,source,levels,scenario,prefixes,share,lengths,weights,output,exact,thinking,rounds,ttftStat,tpotStat,timeout,seed,...(adaptive?{}:{warmup})}
-  if(raw.serviceUrl!==undefined)suite.serviceUrl=modelArtsUrl(raw.serviceUrl)
+  if(raw.serviceUrl!==undefined)suite.serviceUrl=serviceEndpoint(raw.serviceUrl)
   if(raw.refine)suite.refine=true
   if(raw.largeBudget)suite.largeBudget=true
   for(const k of ['count','ttft','tpot','cards','decodeCards','variationPct'])if(raw[k]!=null)suite[k]=raw[k]
-  return {mode:'suite',suite,groups,counts,concurrency,numPrompts,preheat,total,tokens}
+  return {mode:'suite',...(nativeWarmup&&{nativeWarmup:true}),suite,groups,counts,concurrency,numPrompts,preheat,total,tokens}
 }
 export function suiteNote(p){
   const s=p.suite
-  return (s.serviceUrl?s.serviceUrl+' · 仅本次直连，无鉴权。':'')+(s.refine?'首次超限后二分细化到相邻并发，细化档复测失败回退至原计划达标档。':'')+`EvalScope 1.16.0 · ${s.source} · ${p.groups.join('/')} · 并发 ${s.levels.join(' → ')}。输出${s.exact?'目标':'上限'} ${s.output}，思考请求${s.thinking?'开':'关'}。TTFT ${s.ttftStat} ${s.ttft?'≤ '+s.ttft+' ms':'不限'}，TPOT ${s.tpotStat} ${s.tpot?'≤ '+s.tpot+' ms/token':'不限'}。每场景每轮各档预热 ${s.levels.map(c=>warmupCount(s,c)).join('/')}，各档正式 ${p.counts.join('/')}，最多 ${s.rounds} 轮。最坏正式 ${p.numPrompts} + 预热 ${p.preheat} = ${p.total} 次，${s.lengths.length?'输入及输出':'仅输出（自然输入长度未知）'}预算 ${p.tokens} token。成功率须为 100%，${s.strategy==='sla'?`首次超限回退。${s.rounds>1?'复测偏差须小于 '+(s.variationPct??10)+'%，稳定性单独判定。':'单轮不判稳定性。'}`:'请求失败即停。'}仅测性能，不计用例覆盖。`
+  return (s.serviceUrl?s.serviceUrl+' · 仅本次直连，无鉴权。':'')+(s.refine?'首次超限后二分细化到相邻并发，细化档复测失败回退至原计划达标档。':'')+`EvalScope 1.16.0 · ${s.source} · ${p.groups.join('/')} · 并发 ${s.levels.join(' → ')}。输出${s.exact?'目标':'上限'} ${s.output}，思考请求${s.thinking?'开':'关'}。TTFT ${s.ttftStat} ${s.ttft?'≤ '+s.ttft+' ms':'不限'}，TPOT ${s.tpotStat} ${s.tpot?'≤ '+s.tpot+' ms/token':'不限'}。每场景每轮各档预热 ${s.levels.map(c=>p.nativeWarmup?s.warmup??c:warmupCount(s,c)).join('/')}，各档正式 ${p.counts.join('/')}，最多 ${s.rounds} 轮。最坏正式 ${p.numPrompts} + 预热 ${p.preheat} = ${p.total} 次，${s.lengths.length?'输入及输出':'仅输出（自然输入长度未知）'}预算 ${p.tokens} token。成功率须为 100%，${s.strategy==='sla'?`首次超限回退。${s.rounds>1?'复测偏差须小于 '+(s.variationPct??10)+'%，稳定性单独判定。':'单轮不判稳定性。'}`:'请求失败即停。'}仅测性能，不计用例覆盖。`
 }
 const numeric=x=>Number.isFinite(x)&&x>0
 function verifyStats(x){
@@ -122,6 +145,14 @@ export function* schedule(p){
     const measured=i===null?s.count??Math.max(4*c,['multi','three'].includes(s.scenario)?s.prefixes:1,s.lengths.length):p.counts[i]
     let ok=true
     for(const group of p.groups){
+      // Existing journals have separate preheat stages. Never repeat those on attach.
+      if(p.nativeWarmup){
+        const warmupNum=s.warmup??c
+        const row=yield {index:index++,c,count:measured,group,round,warm:false,cursor,warmupNum}
+        cursor+=warmupNum+measured
+        if(row.pass===false)ok=false
+        continue
+      }
       const preheat=warmupCount(s,c)
       for(const warm of preheat?[true,false]:[false]){
         const count=warm?preheat:measured
@@ -197,7 +228,7 @@ export function sameSuitePlan(a,b){
 }
 
 export function replaySuite(p,rows){
-  const load=suiteLoad(p.suite)
+  const load=suiteLoad(p.suite,p.nativeWarmup===true)
   check(sameSuitePlan(load,p))
   const iter=schedule(load),clean=[]
   let next=iter.next()

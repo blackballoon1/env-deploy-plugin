@@ -11,7 +11,7 @@ import sys
 from contextlib import closing
 from importlib.metadata import version
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 
@@ -50,9 +50,46 @@ def questions(payload):
     return prompts[:payload['performance']['numPrompts']]
 
 
+def valid_model(model):
+    return isinstance(model, str) and len(model) <= 120 and bool(re.fullmatch(
+        r'/?[A-Za-z0-9_][A-Za-z0-9_.:+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)*', model))
+
+
+def allowed_address(value):
+    from ipaddress import ip_address, ip_network
+    ip = ip_address(value)
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local or ip.is_unspecified) and (
+        ip.is_global or any(ip in ip_network(net) for net in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7')))
+
+
+def guard_connections(endpoint):
+    # Check actual socket destinations too, including DNS answers at connect time.
+    parsed = urlsplit(endpoint)
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+
+    def guard(event, args):
+        if event == 'socket.connect' and isinstance(args[1], tuple):
+            address = args[1]
+            require(address[1] == port and allowed_address(address[0]))
+
+    sys.addaudithook(guard)
+
+
 def direct_endpoint(model, url):
     from ipaddress import IPv4Address
-    require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}', model))
+    require(valid_model(model))
+    simple = re.fullmatch(r'https?://([a-z0-9.-]+)(?::([1-9]\d{0,4}))?/v1/chat/completions', url)
+    if simple:
+        host, port = simple.groups()
+        require(not port or int(port) <= 65535)
+        if re.fullmatch(r'[0-9.]+', host):
+            require(str(IPv4Address(host)) == host and allowed_address(host))
+        else:
+            require(len(host) <= 253 and not host.endswith('.localhost') and re.search(r'\.[a-z][a-z0-9-]*$', host))
+            require(all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in host.split('.')))
+        return dict(model=model, url=url)
     match = re.fullmatch(r'https?://([0-9.]+)/v2/infer/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}/v1/chat/completions', url)
     require(match)
     ip = IPv4Address(match[1])
@@ -95,7 +132,7 @@ def configuration(payload, service_url=None):
         require(isinstance(models, dict) and isinstance(payload['modelConfig'], str) and payload['modelConfig'])
         config = models[payload['modelConfig']]
         require(isinstance(config, dict) and set(config) == {'model', 'url'})
-        require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', config['model']))
+        require(re.fullmatch(r'/?[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', config['model']))
         url = config['url']
         # Direct, trusted endpoints only. No URL credentials, API keys, custom
         # headers or token-bearing paths: EvalScope persists its arguments.
@@ -106,7 +143,7 @@ def configuration(payload, service_url=None):
                 **({'prompt': PROMPT} if dataset == DATASET else {'dataset': 'custom'}),
                 parallel=[parallel], number=[number], max_tokens=MAX_TOKENS,
                 stream=True, apply_chat_template=True, temperature=0.0,
-                warmup_num=0, no_test_connection=True, open_loop=False,
+                warmup_num=parallel, no_test_connection=True, open_loop=False,
                 connect_timeout=15, total_timeout=300, no_timestamp=True,
                 name='raw', data_source='local')
 
@@ -229,6 +266,9 @@ def fixed_texts(tokenizer, corpus, s, point, salt, options=None):
     from random import Random
     lengths = length_buckets(s, point['count'])
     Random(s['seed'] + point['cursor']).shuffle(lengths)
+    # Preserve the exact measured mix even if concurrency is below the bucket count.
+    warmup = point.get('warmupNum', 0)
+    lengths = [lengths[i % len(lengths)] for i in range(warmup)] + lengths
     prefixes = s['prefixes'] if point['group'] == 'multi' else int(point['group'] == 'single')
     pool = tokenizer.encode(' '.join(corpus)[:2000000], add_special_tokens=False)
     if len(pool) < 32:
@@ -305,7 +345,7 @@ def fixed_texts(tokenizer, corpus, s, point, salt, options=None):
     return prompts, lengths
 
 
-def context_limit(args, required):
+def service_models(args):
     import http.client
     url = urlsplit(args['url'])
     connection = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
@@ -313,17 +353,31 @@ def context_limit(args, required):
     try:
         client.request('GET', url.path.removesuffix('/chat/completions') + '/models')
         with client.getresponse() as response:
+            if response.status in (404, 405, 501):
+                return []
             require(response.status == 200)
             raw = response.read(1048577)
         require(len(raw) <= 1048576)
-        model, = [m for m in json.loads(raw, object_pairs_hook=unique)['data'] if m['id'] == args['model']]
-        limit = model['max_model_len']
-        require(type(limit) is int and limit > 0)
-        if limit < required:
-            raise DirectError('suite-context', target=required, actual=limit)
-        return limit
+        rows = json.loads(raw, object_pairs_hook=unique)['data']
+        require(isinstance(rows, list))
+        return [m for m in rows if isinstance(m, dict) and isinstance(m.get('id'), str)]
     finally:
         client.close()
+
+
+def context_limit(args, required):
+    # OpenAI-compatible endpoints need not publish a context size.
+    rows = service_models(args)
+    if not rows:
+        return None
+    model, = [m for m in rows if m['id'] == args['model']]
+    limit = model.get('max_model_len')
+    if limit is None:
+        return None
+    require(type(limit) is int and limit > 0)
+    if limit < required:
+        raise DirectError('suite-context', target=required, actual=limit)
+    return limit
 
 
 def check_socket_capacity(concurrency):
@@ -348,14 +402,16 @@ def suite_inputs(payload, args):
     load = payload['performance']
     s, point = load['suite'], load['point']
     n, start = point['count'], point['cursor']
+    warmup = point.get('warmupNum', 0)
+    require(type(warmup) is int and 0 <= warmup <= SUITE_WARMUP and not (warmup and point.get('warm')))
     limit = SUITE_WARMUP if point.get('warm') else SUITE_COUNT
     require(all(type(x) is int for x in (point['c'], n, start, load['total'], s['output'])))
     require(1 <= point['c'] <= SUITE_CONCURRENCY and point['c'] <= n <= limit and
-            0 <= start < start + n <= load['total'] <= SUITE_TOTAL and 1 <= s['output'] <= 4096)
+            0 <= start < start + n + warmup <= load['total'] <= SUITE_TOTAL and 1 <= s['output'] <= 4096)
     check_socket_capacity(point['c'])
     cwd = Path(payload['cwd'])
     try:
-        if s.get('serviceUrl') and s['lengths'] and s['source'] == 'gsm8k':
+        if s.get('serviceUrl') and 'questions' in load and s['source'] == 'gsm8k':
             import zlib
             corpus = json.loads(zlib.decompress(base64.b64decode(load['questions'], validate=True)))
             require(len(corpus) == len(set(corpus)) == 256 and all(isinstance(x, str) and x for x in corpus))
@@ -373,7 +429,7 @@ def suite_inputs(payload, args):
             problem = 'suite-transformers'
             from transformers import AutoTokenizer
             problem = 'direct-tokenizer'
-            folder = cwd / 'tokenizers' / payload['modelConfig']
+            folder = cwd / 'tokenizers' / quote(payload['modelConfig'], safe='')
             require(folder.resolve() == folder and folder.is_dir() and folder.parent == cwd / 'tokenizers')
             tokenizer = AutoTokenizer.from_pretrained(str(folder), local_files_only=True, trust_remote_code=False)
             require(tokenizer.is_fast and tokenizer.chat_template)
@@ -392,11 +448,11 @@ def suite_inputs(payload, args):
         except Exception as exc:
             raise DirectError('suite-encoding') from exc
     elif s['source'] == 'repeat':
-        prompts = corpus * n
+        prompts = corpus * (n + warmup)
     else:
         if len(corpus) < load['total']:
             raise DirectError('suite-quantity', target=load['total'], actual=len(corpus))
-        prompts = corpus[start:start+n]
+        prompts = corpus[start:start+n+warmup]
     if load['identity'] not in (None, digest.hexdigest()):
         raise DirectError('suite-identity')
     return prompts, lengths, digest.hexdigest()
@@ -463,6 +519,29 @@ class DirectError(ValueError):
         self.result = dict(failure=code, **details)
 
 
+def command_inputs(args):
+    # Only publish the runtime choices that cannot be derived from the plan.
+    # Never send the arguments dict, headers, credentials or prompt text.
+    info = dict(model=args['model'], url=args['url'])
+    if 'warmup_num' in args:
+        info['warmupNum'] = args['warmup_num']
+    if 'max_prompt_length' in args:
+        info['maxPromptLength'] = args['max_prompt_length']
+        info['thinkingKey'] = next(iter(args['extra_args']['chat_template_kwargs']))
+    return info
+
+
+def benchmark_stage(benchmark, root, args, load, prompts, lengths, identity, emit):
+    warmup = load['point'].get('warmupNum', 0)
+    require(len(prompts) == warmup + load['point']['count'])
+    args.update(outputs_dir=str(root), warmup_num=warmup)
+    emit(phase='evaluating', progress=command_inputs(args))
+    results = benchmark(args)
+    emit(phase='collecting')
+    # EvalScope excludes the leading warmup rows from its metrics and DB.
+    return suite_collect(root, results, load, prompts[warmup:], lengths[warmup:] if lengths else None, identity)
+
+
 def run_stage(payload, emit):
     failure = 'performance-config'
     try:
@@ -488,6 +567,7 @@ def run_stage(payload, emit):
                 del os.environ[k]
         os.environ.update(NETRC=os.devnull, HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1', MODELSCOPE_OFFLINE='1')
         if direct:
+            guard_connections(args['url'])
             restrict_transport(args['url'])
         failure = 'suite-data'
         prompts, lengths, identity = suite_inputs(payload, args)
@@ -506,10 +586,7 @@ def run_stage(payload, emit):
                     seed=s['seed'], total_timeout=s['timeout'], read_timeout=s['timeout'])
         failure = 'performance-result'
         from evalscope.perf.main import run_perf_benchmark
-        emit(phase='evaluating')
-        results = run_perf_benchmark(dict(args, outputs_dir=str(root)))
-        emit(phase='collecting')
-        emit(result=suite_collect(root, results, load, prompts, lengths, identity))
+        emit(result=benchmark_stage(run_perf_benchmark, root, args, load, prompts, lengths, identity, emit))
     except DirectError as exc:
         emit(result=exc.result)
     except (Exception, SystemExit):
@@ -529,6 +606,12 @@ def main():
     failure = 'performance-config'
     try:
         payload = json.loads(base64.b64decode(sys.argv[1], validate=True), object_pairs_hook=unique)
+        if set(payload) == {'discoverModels'}:
+            endpoint = payload['discoverModels']
+            args = direct_endpoint('discovery', endpoint)
+            guard_connections(endpoint)
+            ids = dict.fromkeys(m['id'] for m in service_models(args) if valid_model(m['id']))
+            return emit(result={'models': list(ids)[:100]})
         if payload.get('dataset') == 'evalscope_suite' and payload['performance']['suite'].get('serviceUrl'):
             failure = 'direct-environment'
             if not payload['cwd']:
@@ -539,6 +622,8 @@ def main():
                     require('-c' in sys.orig_argv and '-I' in sys.orig_argv)
                     os.dup2(protocol.fileno(), 1)
                     os.execv(str(python), [str(python), *sys.orig_argv[1:]])
+                if not Path(payload['cwd']).is_dir():
+                    Path(payload['cwd']).mkdir(mode=0o700, parents=True, exist_ok=True)
             if not Path(payload['cwd']).is_dir():
                 return emit(result={'failure': failure})
         emit(phase='preflight')
@@ -555,7 +640,7 @@ def main():
         if payload.get('dataset') == AIME:
             prompts = questions(payload)
             source = root / 'questions.txt'
-            source.write_text('\n'.join(prompts) + '\n', encoding='utf-8')
+            source.write_text('\n'.join(prompts[:args['warmup_num']] + prompts) + '\n', encoding='utf-8')
             args['dataset_path'] = str(source)
         os.chdir(root)
         for key in list(os.environ):
@@ -564,7 +649,7 @@ def main():
         os.environ.update(NETRC=os.devnull, HF_HUB_OFFLINE='1', HF_DATASETS_OFFLINE='1', MODELSCOPE_OFFLINE='1')
         from evalscope.perf.main import run_perf_benchmark
         failure = 'performance-result'
-        emit(phase='evaluating')
+        emit(phase='evaluating', progress=command_inputs(args))
         results = run_perf_benchmark(dict(args, outputs_dir=str(root)))
         emit(phase='collecting')
         emit(result=collect(root, payload, results, prompts))

@@ -10,5 +10,6 @@
 .batch-record summary span { display:block; color:var(--soft); margin:5px 0; }
 .batch-record summary progress { display:block; height:6px; width:100%; accent-color:var(--blue); }
 .batch-record[open] summary { background:var(--raised); }
+.batch-record .batch-item[aria-current="step"] { background:color-mix(in srgb,var(--blue) 8%,transparent); box-shadow:inset 3px 0 var(--blue); padding-inline:10px }
 .batch-record .batch-actions { margin-top:10px; }
 .batch-record .batch-item { font-size:.87rem; display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--border); }

@@ -14,7 +14,7 @@ export const groupNames = {none:'无共享',single:'单前缀',multi:'多前缀'
 export const fixedNames = {outputTokensPerSecond:'输出吞吐',ttftMeanMs:'平均 TTFT',ttftP95Ms:'TTFT P95',tpotMeanMs:'平均 TPOT',tpotP95Ms:'TPOT P95',requestsPerSecond:'请求吞吐',logicalTokensPerSecond:'逻辑吞吐',outputTokensPerSecondPerCard:'单卡输出吞吐',cacheHitRate:'缓存命中率'}
 export type Scenario=keyof typeof groupNames
 export type FixedMetric=keyof typeof fixedNames
-export type Sample={scenario:Scenario;concurrency:number;values:Record<FixedMetric,number|null>;exceeded:FixedMetric[]}
+export type Sample={success:number;input:number;output:number;scenario:Scenario;concurrency:number;values:Record<FixedMetric,number|null>;exceeded:FixedMetric[]}
 const states = new Map(Object.entries({completed:'已完成',running:'执行中',incomplete:'证据不完整',failed:'执行失败',cancelled:'已取消',queued:'等待中'}))
 type Metric = {label:string;unit:string;value:number}
 type Acceptance = {passed:number;failed:number;measured:number;unverified:number}
@@ -99,7 +99,7 @@ function normalize(r:Raw):ReportRow {
       base.suite={config:p.suite,rows,highest:checked.highest}
       summary=suiteSummary(p,checked.rows,checked)
       if(rows.length===1)summary+=' E2E 吞吐 '+Number(rows[0].totalRate.toFixed(3))+' token/s'
-      Object.assign(criteria,{计划:JSON.stringify(suiteLoad(p.suite).suite),配置摘要:rows[0].identity})
+      Object.assign(criteria,{计划:JSON.stringify(suiteLoad(p.suite,p.nativeWarmup===true).suite),原生预热:p.nativeWarmup===true,配置摘要:rows[0].identity})
       for(const row of rows){
         const label=`${row.group} C${row.c} R${row.round}`
         metrics.push({label:label+' E2E 吞吐',value:row.totalRate,unit:'token/s'},{label:label+' E2E P95',value:row.e2e.p95,unit:'ms'},{label:label+' 输出吞吐',value:row.throughput,unit:'token/s'},{label:label+' TTFT '+p.suite.ttftStat,value:row.ttft[p.suite.ttftStat],unit:'ms'})
@@ -124,7 +124,7 @@ function normalize(r:Raw):ReportRow {
           const limit=base.limits?.[k]
           if(limit!==undefined&&g[k]>limit)exceeded.push(k)
         }
-        return {scenario:g.scenario,concurrency,values,exceeded}
+        return {scenario:g.scenario,concurrency,values,exceeded,success:g.successful,input:g.promptTokens/g.successful,output:g.completionTokens/g.successful}
       }))
       if(result.ramp){
         base.rampDetails=levels.flatMap(({groups,concurrency}:Raw)=>groups.map((g:Raw)=>({
@@ -351,11 +351,11 @@ export function analysisDraft(rows:ReportRow[],label:string){
   return `请只分析以下已脱敏的 POC 实测结果，不调用工具或启动测试。按时间从早到晚，结合验收结论解释变化和下一步排查建议。缺测不作零值；不推断未测并发、模型版本或瓶颈原因。\n${anchor.mode} · ${anchor.dataset} · ${anchor.load}\n${JSON.stringify(series)}`
 }
 
-export function suiteItem(item?:BatchRecord['items'][number]){
+export function suiteItem(item?:BatchRecord['items'][number],nativeWarmup=true){
   const load=item?.load
   if(item?.dataset!=='evalscope_suite'||!load||!('engine' in load)||load.engine!=='evalscope'||load.dataset!==item.dataset||load.testType!=='performance'||load.suite?.strategy!=='fixed')return
   try{
-    const plan=suiteLoad(load.suite),s=plan.suite
+    const plan=suiteLoad(load.suite,nativeWarmup),s=plan.suite
     const scenario=({natural:'自然长度',none:'无共享',single:'单前缀',multi:`${s.prefixes} 前缀`,three:'三组对照'} as Record<string,string>)[s.scenario]
     const share=['single','multi','three'].includes(s.scenario)?` · 目标共享 ${s.share}%`:''
     const title=`${s.lengths.join('/')||'自然'} → ${s.output} token · ${scenario}${share}`
@@ -386,7 +386,7 @@ export function batchRows(batch:BatchRecord,runs:readonly unknown[],sessionId:st
     if(item.runId)used.add(item.runId)
     const load=item.load,performance=load?.testType==='performance'
     const fixed=performance&&'performanceMode' in load
-    const evalscope=isSuiteBatch(batch),suite=evalscope?suiteItem(item):undefined
+    const evalscope=isSuiteBatch(batch),suite=evalscope?suiteItem(item,r?.performance?.nativeWarmup===true):undefined
     const matches=r&&r.testType===(load?.testType??'accuracy')&&(evalscope?
       suite&&r.dataset===item.dataset&&r.engine==='evalscope'&&r.catalogVersion===batch.catalogVersion&&
         (item.reused===true?r.batchId==null:r.batchId===batch.batchId)&&

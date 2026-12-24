@@ -1,4 +1,5 @@
-import {suiteLoad} from '../../packages/testing/dsh/domain/evalscope-suite.js'
+import {SuiteReport} from '../../packages/testing/src/client/SuiteReport'
+import {suiteLoad,schedule} from '../../packages/testing/dsh/domain/evalscope-suite.js'
 let suiteAvailable=true
 import { createRoot } from 'react-dom/client'
 import {contextDraft,type DraftContext} from '../../packages/testing/src/client/dialogue-templates'
@@ -30,6 +31,8 @@ window.fetch = async (url, init) => {
       return Response.json({name:'客户表.xlsx',version:'xlsx-mapped',source:'uploaded',cases:managedCases,importInfo:{...importInfo,columns:[0,1,-1,-1,-1,-1,-1]}})
     }
     const body = JSON.parse(String(init.body))
+    if(body.action==='inspect_environment'&&body.serviceUrl)return Response.json({executes:false,models:['/models']})
+    if(body.action==='inspect_environment'&&body.directModel)return Response.json({executes:false,engines:[{engine:'evalscope',next:[]}]})
     if(body.action==='inspect_environment')return Response.json({...body,executes:false,checkedAt:new Date().toISOString(),engines:[{engine:'aisbench',label:'AISBench',modes:['accuracy'],next:[],datasets:[
       {id:'gsm8k',expectedSamples:1319,accuracyData:'verified',train:missingTraining?'missing':'verified',template:true},
       {id:'textvqa',data:missingTraining?'missing':'present',template:true,parts:[{name:'train_images',state:missingTraining?'missing':'present'}]}
@@ -118,13 +121,19 @@ async function scenario(){
   button('下一条').click();await wait();document.querySelector<HTMLButtonElement>('.poc-manager-body>button')!.click();await wait()
   document.querySelector<HTMLButtonElement>('.poc-draft-panel tbody button')!.click();await wait();const pending=document.querySelector('.poc-draft-panel .case-inspector')?.textContent;
   assert(['待确认规则','自然输入长度','并发 2','30 个请求','模型配置：winch_glm53_chat','ttft_p95 (ms)','request_throughput (req/s)','ttft_p95 <= 80 ms'].every(v=>pending?.includes(v)),'pending rule incomplete');button('收起预览').click();await wait();assert(document.querySelector('.case-active .case-inspector')!.textContent!.includes('要求固定输入长度'),'fixed-length limitation missing');button('测试执行').click();await ready();await change('数据集','mmlu');await ready()
-  button('性能测试').click();await ready()
+  button('性能测试').click();await wait()
+  assert(button('识别模型')&&!document.querySelector('#environment-fields'),'expected direct service form')
+  await change('服务地址','http://10.1.2.3:8000')
+  button('识别模型').click();await ready()
+  assert(field('模型 ID').value==='/models','did not preserve served model ID')
   assert(gets.at(-1)?.get('testType')==='performance','performance GET missing testType')
   button('批量性能与混合队列').click();await wait()
   const matrix=document.querySelector<HTMLElement>('.load-matrix')!
   button('短长文对照').click();await wait();await change('前置精度','gsm8k')
   assert(matrix.querySelectorAll('ol li').length===5&&button('预览测试计划')&&!posts.length,'mixed template did not expand without traffic')
-  button('返回单项性能测试').click();await ready()
+  button('返回单项性能测试').click();await wait()
+  await change('服务地址','http://10.1.2.3:8000/v1')
+  await change('模型 ID','/models');await ready()
   const modeButton=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>('.perf-mode-card')).find(b=>b.textContent?.includes(label))!
   assert(modeButton('固定并发')?.getAttribute('aria-pressed')==='true','EvalScope should be default')
   await change('并发数','768')
@@ -170,7 +179,7 @@ async function scenario(){
   const report=document.querySelector('article')!.textContent!;assert(['成功请求数28','失败请求数2','并发数2','计划样本数30','请求吞吐','1.32 req/s','输出吞吐','120.15 token/s','首 token 延迟 P50','797.2 ms','首 token 延迟 P95','8475 ms','端到端延迟 P50','1750.8 ms','端到端延迟 P95','9776.6 ms','已覆盖 1 条','PERF-MATCH','指标证据已核验'].every(s=>report.includes(s)) && !report.includes('准确率'),'incorrect performance evidence')
   const perfRows=Array.from(document.querySelectorAll('[aria-label="性能实测指标"] dt')).map(el=>el.textContent??'');assert(perfRows.slice(0,6).every((text,i)=>text.startsWith(['请求吞吐','输出吞吐','首 token 延迟 P50','首 token 延迟 P95','端到端延迟 P50','端到端延迟 P95'][i])),'performance metrics not ordered by throughput then latency')
   button('返回任务中心').click();await wait();button('新建测试').click();await ready()
-  assert(button('真实数据集').getAttribute('aria-pressed')==='true','natural mode selection missing');button('定长上下文与前缀缓存').click();await wait();assert(button('定长上下文与前缀缓存').getAttribute('aria-pressed')==='true'&&button('真实数据集').getAttribute('aria-pressed')==='false','mode switch not announced');assert(document.querySelectorAll('.eval-form button[type=submit]').length===1&&document.querySelector('.prefix-load-form button[type=submit]')&&!button('确认执行'),'unreviewed fixed load enabled');button('预览测试计划').click();await until(()=>button('确认执行'),'fixed preview missing');await change('目标输出','512');assert(contextDraft('fixedPrefix',draftContext).includes('目标输出 512 token') && contextDraft('performance',draftContext).includes('AIME 2024 真实数据集'),'form edits did not reach independent performance drafts');assert(!button('确认执行'),'stale fixed preview retained');button('预览测试计划').click();await until(()=>button('确认执行'),'revised preview missing');button('确认执行').click();await submittedReport('fixed-1');await until(()=>document.querySelector('article table'),'fixed result missing');assert(posts.at(-1).outputTokens===512&&!('dataset' in posts.at(-1))&&document.querySelector('article table')!.textContent!.includes('未采集'),'fixed result / payload incorrect');
+  assert(button('真实数据集').getAttribute('aria-pressed')==='true','natural mode selection missing');button('定长上下文与前缀缓存').click();await wait();assert(button('定长上下文与前缀缓存').getAttribute('aria-pressed')==='true'&&button('真实数据集').getAttribute('aria-pressed')==='false','mode switch not announced');assert(document.querySelectorAll('.eval-form button[type=submit]').length===1&&document.querySelector('.prefix-load-form button[type=submit]')&&!button('确认执行'),'unreviewed fixed load enabled');button('预览测试计划').click();await until(()=>button('确认执行'),'fixed preview missing');await change('目标输出','512');assert(contextDraft('fixedPrefix',draftContext).includes('目标输出 512 token') && contextDraft('performance',draftContext).includes('AIME 2024 真实数据集'),'form edits did not reach independent performance drafts');assert(!button('确认执行'),'stale fixed preview retained');button('预览测试计划').click();await until(()=>button('确认执行'),'revised preview missing');button('确认执行').click();await submittedReport('fixed-1');await until(()=>document.querySelector('article table'),'fixed result missing');assert(posts.at(-1).outputTokens===512&&!('dataset' in posts.at(-1))&&document.querySelectorAll('article .suite-table thead th').length===8&&document.querySelector('article details table')!.textContent!.includes('未采集'),'fixed result / payload incorrect');
   button('测试执行').click();await wait()
   assert(!document.querySelector('.prefix-load-form input[type=checkbox]') && !('ramp' in posts.at(-1)) && !('slaTtftMs' in posts.at(-1)),'legacy host exposed ramp')
   allowRamp=true;button('刷新').click();await until(()=>document.querySelector('.prefix-load-form input[type=checkbox]'),'ramp toggle missing');field('SLA 并发爬升').click();await wait()
@@ -179,7 +188,7 @@ async function scenario(){
   button('预览测试计划').click();await until(()=>button('确认执行'),'ramp preview unavailable');await change('平均 TTFT','750');assert(!button('确认执行'),'stale SLA confirmation retained');button('预览测试计划').click();await until(()=>button('确认执行'),'new ramp preview unavailable')
   const rampPreview=document.querySelector('.prefix-load-form [role=status]')!.textContent!;assert(['1 → 2 → 4 → 6','全程预算上限','192 条正式请求','36 条前缀预热','平均 TTFT ≤ 750 ms','零失败'].every(s=>rampPreview.includes(s)),'ramp confirmation did not account for all levels')
   button('确认执行').click();await submittedReport('ramp-1');await until(()=>document.querySelector('article')?.parentElement?.textContent?.includes('三组均通过的最高已测档位：1'),'ramp result unavailable');const rampReport=Array.from(document.querySelectorAll('article')).find(a=>a.textContent?.includes('三组均通过的最高已测档位'))!
-  assert(['最高已测档位：2','首个违约档已测完','并发 1 · 通过','并发 2 · 违约','单前缀 2','多前缀 1'].every(s=>rampReport.textContent?.includes(s)) && rampReport.querySelectorAll('table').length===2,'incomplete ramp evidence display');assert(posts.at(-1).ramp===true && posts.at(-1).concurrency===6 && posts.at(-1).slaTpotMs===12.5 && posts.at(-1).slaTtftMs===750 && posts.at(-1).numPrompts===16 && !('dataset' in posts.at(-1)),'ramp start payload invalid')
+  assert(['最高已测档位：2','首个违约档已测完','并发 1 · 通过','并发 2 · 违约','单前缀 2','多前缀 1'].every(s=>rampReport.textContent?.includes(s)) && rampReport.querySelectorAll('.suite-table table').length===2,'incomplete ramp evidence display');assert(posts.at(-1).ramp===true && posts.at(-1).concurrency===6 && posts.at(-1).slaTpotMs===12.5 && posts.at(-1).slaTtftMs===750 && posts.at(-1).numPrompts===16 && !('dataset' in posts.at(-1)),'ramp start payload invalid')
   button('测试执行').click();await wait();field('SLA 并发爬升').click();await wait();assert(!contextDraft('fixedPrefix',draftContext).includes('SLA'),'stale SLA in single-level draft');button('预览测试计划').click();await until(()=>button('确认执行'),'single-level mode lost');assert(!('slaTpotMs' in posts.at(-1))&&!('ramp' in posts.at(-1)),'single-level plan leaked SLA fields')
   button('检查评测环境').click()
   await until(()=>button('重新检查评测环境'),'missing planning inspection')
@@ -267,10 +276,50 @@ async function scenario(){
   const scene=Array.from(list.querySelectorAll('.tc-row')).find(row=>row.textContent?.includes('性能场景 1/2'))!
   scene.querySelector<HTMLButtonElement>('.tc-name')!.click();await wait()
   assert(list.querySelectorAll('.batch-item').length===2&&list.textContent?.includes('并发 128')&&button('停止后续项目'),'missing child controls')
+  items[0].status='completed'
+  Object.assign(items[1],{status:'running',runId:'child-128'})
+  await until(()=>list.textContent?.includes('当前并发 128'),'automatic child handoff missing')
+  assert(!list.textContent?.includes('当前并发 64')&&scene.textContent?.includes('已完成 1/2')&&scene.textContent.includes('正在执行第 2/2 项'),'stale parent progress')
+  const children=list.querySelectorAll('.batch-item')
+  assert(children[0].textContent?.includes('已完成')&&!children[0].hasAttribute('aria-current')&&children[1].getAttribute('aria-current')==='step'&&children[1].textContent?.includes('执行中'),'wrong active child')
   button('停止后续项目').click();await wait()
   assert(document.querySelector('dialog[open]')?.textContent?.includes('之后的场景'),'missing stop scope')
   button('取消').click();await wait()
   await filter('测试类型','accuracy')
   assert(list.textContent?.includes('精度批次')&&!list.textContent.includes('性能场景')&&!list.textContent.includes('性能批次'),'incorrect accuracy filter')
+  await filter('测试类型','performance')
+  batchRuns.push(...items.map(item=>({...runs[0],batchId:'scenario',runId:item.runId,status:item.status})))
+  button('查看运行').click()
+  await until(()=>button('查看当前运行')&&document.querySelector('#report-detail')?.textContent?.includes('child-64'),'previous child lost')
+  button('查看当前运行').click()
+  await until(()=>!button('查看当前运行')&&document.querySelector('#report-detail')?.textContent?.includes('child-128'),'cannot open active child')
+  items[1].status='completed'
+  batches.find(b=>b.batchId==='scenario').status='completed'
+  batchRuns.at(-1).status='completed'
+  await until(()=>!document.querySelector('#report-detail')?.textContent?.includes('正在执行第'),'stale progress after completion')
 }
-scenario().then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})
+async function checkCommand(){
+  const host=document.createElement('div')
+  document.body.appendChild(host)
+  const performance=suiteLoad({strategy:'fixed',source:'gsm8k',levels:[64],serviceUrl:'http://10.1.2.3:8000'},false)
+  const iter=schedule(performance),stats={avg:6,p50:5,p90:8,p95:10,p99:12}
+  const rows=[iter.next().value,iter.next().value].map(p=>({...p,ttft:stats,tpot:stats,e2e:stats,identity:'a'.repeat(64),
+    concurrency:p.c,success:p.count,input:256,output:100,rps:4,throughput:400,totalRate:1424,cache:null,buckets:[]}))
+  const run:any={runId:'5d60ea1d-ba38-40ed-b052-57a22c748c2b',dataset:'evalscope_suite',modelConfig:'/models',engine:'evalscope',
+    status:'completed',performance,suiteResult:{rows},commandInputs:{0:{maxPromptLength:800},1:{maxPromptLength:900}}}
+  let copied=''
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async(text:string)=>{copied=text}},configurable:true})
+  createRoot(host).render(<SuiteReport run={run}/>)
+  await until(()=>host.querySelector('pre')?.textContent?.includes('--number 256'),'formal command missing')
+  assert(host.querySelectorAll('thead th').length===8&&host.textContent?.includes('Avg TPOT'),'default metrics missing')
+  const toggle=Array.from(host.querySelectorAll('button')).find(b=>b.textContent==='显示详细指标')!
+  toggle.click();await wait()
+  assert(host.querySelectorAll('thead th').length>8&&host.textContent?.includes('TTFT ms p95'),'detailed metrics missing')
+  toggle.click();await wait()
+  const stage=host.querySelector('select')!
+  stage.value='0';stage.dispatchEvent(new Event('change',{bubbles:true}));await wait()
+  host.querySelector('button')!.click();await wait()
+  assert(copied===host.querySelector('code')?.textContent&&copied.includes('stage-000/input.txt')&&copied.includes('--number 64'),'copied command is not the selected stage')
+  assert(!host.querySelector('details')?.open&&host.querySelector('summary')?.textContent==='测试配置','configuration should be collapsed')
+}
+scenario().then(checkCommand).then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})

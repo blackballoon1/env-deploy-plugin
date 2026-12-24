@@ -175,3 +175,30 @@ test('direct service inspection checks EvalScope without mapping or inference',a
   assert.deepEqual(inspected.engines[0].next,[])
   await assert.rejects(inspectEnvironment({location,target,directModel:'../escape'},opts,{sessionId}))
 })
+
+test('service discovery only requests the supplied chat service model list and filters the response',async()=>{
+  let calls=0
+  const io={sessionId,sshStream(t,s,p,o){
+    calls++
+    assert.equal(t,target)
+    assert.equal(o.kind,'evalscope')
+    assert.deepEqual(p,{discoverModels:'http://192.168.10.10:8000/v1/chat/completions'})
+    return reply({models:['/models','org/demo','/models','../escape','bad message',null],secret:'ignored'})
+  }}
+  const args={location,target,serviceUrl:'http://192.168.10.10:8000'}
+  const result=await inspectEnvironment(args,opts,io)
+  assert.deepEqual(result.models,['/models','org/demo'])
+  assert.equal(result.executes,false)
+  await assert.rejects(inspectEnvironment({...args,target:'other'},opts,io))
+  await assert.rejects(inspectEnvironment({...args,serviceUrl:'http://127.0.0.1'},opts,io))
+  assert.equal(calls,1)
+})
+
+test('only fixed inputs prompt for a tokenizer',async()=>{
+  for(const fixedInput of [false,true]){
+    const result=await inspectEnvironment({location,target,directModel:'/models',fixedInput},opts,{sessionId,sshStream(){
+      return reply({engine:'evalscope',python:'3.11.2',version:'1.16.0',cwd:true,dependencies:{aiohttp:'3.9.0',openai:'2.0.0'}})
+    }})
+    assert.equal(result.engines[0].next.length,Number(fixedInput))
+  }
+})

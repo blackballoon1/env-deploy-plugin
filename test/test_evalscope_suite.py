@@ -96,8 +96,8 @@ class SuiteTests(unittest.TestCase):
         auto.from_pretrained.return_value = tokenizer
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory).resolve()
-            model = 'DeepSeek-V4.1-Flash'
-            (cwd / 'tokenizers' / model).mkdir(parents=True)
+            model = '/models'
+            (cwd / 'tokenizers' / '%2Fmodels').mkdir(parents=True)
             payload = dict(runId='test', modelConfig=model, performance=load, cwd=cwd)
             with patch.dict(sys.modules, transformers=SimpleNamespace(AutoTokenizer=auto)), \
                  patch.dict(worker['suite_inputs'].__globals__, context_limit=lambda *_: 140000):
@@ -148,6 +148,35 @@ class SuiteTests(unittest.TestCase):
                                   dict(c=1, count=1, cursor=0, group='none', round=1), 'salt')
         self.assertEqual(caught.exception.result, {'failure':'suite-template'})
 
+    def test_native_warmup_runs_once_and_only_formal_prompts_are_verified(self):
+        from unittest.mock import Mock
+        benchmark = Mock(return_value={})
+        stage = worker['benchmark_stage']
+        load = dict(point=dict(warmupNum=2, count=3))
+        with patch.dict(stage.__globals__, suite_collect=Mock()) as scope:
+            stage(benchmark, Path('out'), dict(number=[3], parallel=[2], model='m', url='u'), load,
+                  ['a', 'b', 'c', 'd', 'e'], [1, 2, 3, 4, 5], 'identity', Mock())
+            benchmark.assert_called_once_with(dict(number=[3], parallel=[2], model='m', url='u', outputs_dir='out', warmup_num=2))
+            scope['suite_collect'].assert_called_once_with(Path('out'), {}, load, ['c', 'd', 'e'], [3, 4, 5], 'identity')
+
+    def test_command_inputs_keep_only_runtime_fields(self):
+        args = dict(model='/models', url='http://10.1.2.3:8000/v1/chat/completions',
+                    max_prompt_length=901, extra_args={'chat_template_kwargs': {'enable_thinking':False}},
+                    api_key='not-for-display', prompt='private')
+        self.assertEqual(worker['command_inputs'](args), dict(
+            model='/models', url=args['url'], maxPromptLength=901, thinkingKey='enable_thinking'))
+
+    def test_openai_direct_model_and_optional_context(self):
+        url = 'http://10.1.2.3:8000/v1/chat/completions'
+        args = worker['direct_endpoint']('/models', url)
+        self.assertEqual(args['model'], '/models')
+        for host in ['127.0.0.1', '169.254.169.254', 'localhost', 'user@host', '224.0.0.1']:
+            with self.assertRaises(ValueError):
+                worker['direct_endpoint']('/models', url.replace('10.1.2.3', host))
+        for rows in [[], [{'id':'/models'}]]:
+            with patch.dict(worker['context_limit'].__globals__, service_models=lambda _: rows):
+                self.assertIsNone(worker['context_limit'](args, 2048))
+
     def test_modelarts_route(self):
         from unittest.mock import MagicMock
         url = 'http://113.46.2.168/v2/infer/11111111-2222-3333-4444-555555555555/v1/chat/completions'
@@ -171,6 +200,9 @@ class SuiteTests(unittest.TestCase):
         def prompts(**changes):
             return worker['fixed_texts'](CharTokenizer(), ['abcde'*20], s, {**point, **changes}, 'salt')
         first, sizes = prompts()
+        native, mixed = prompts(warmupNum=1)
+        self.assertEqual(len(set(native)), 6)
+        self.assertEqual(mixed[1:], sizes)
         formal, _ = prompts(cursor=5)
         self.assertEqual(sorted(sizes), [200]*3+[400]*2)
         self.assertEqual([len(x)+4 for x in first], sizes)

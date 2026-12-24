@@ -55,9 +55,10 @@ export function createTestEvaluator({createClient,onRegistered} = {}) {
     return {...binding.record,maintenance:enabled}
   }
 
-  function maintenance(sessionId,target) {
+  function maintenance(sessionId,target,bindingId) {
     const binding=sessions.get(sessionId)?.get(target)
     if(!binding) throw Error('请先在当前会话登记该 POC 评测机。')
+    if(bindingId!==undefined&&binding.record.bindingId!==bindingId)throw Error('评测机绑定已变更。')
     if(!binding.maintenance) throw Error('请由用户在「POC 测试 → 评测机」为该机器开启运维，无需接入部署工作台。')
     return binding.maintenance
   }

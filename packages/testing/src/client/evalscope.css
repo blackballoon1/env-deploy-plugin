@@ -13,3 +13,9 @@
 .suite-charts{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
 .suite-charts figure{padding:10px;border:1px solid var(--border);border-radius:10px;margin:0}
 .suite-charts svg{width:100%;display:block;font-size:10px;fill:currentColor}
+.execution-command {display:grid;gap:8px;min-width:0;margin-bottom:10px}
+.command-tools {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.command-tools select {min-width:0;max-width:100%;padding:5px;color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:6px;font:inherit}
+.command-tools button {margin-left:auto}
+.execution-command pre {margin:0;padding:12px 14px;max-height:360px;border:1px solid var(--border);border-radius:8px;background:var(--canvas);line-height:1.65;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
+.execution-command code {font:inherit;font-family:Consolas,monospace;color:inherit;background:transparent;padding:0}

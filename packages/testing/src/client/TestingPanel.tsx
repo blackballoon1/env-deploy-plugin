@@ -1,6 +1,6 @@
 import {StabilityForm,StabilityReport,type StabilityResult} from './Stability'
 import {LoadMatrix} from './LoadMatrix'
-import {reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
+import {batchProgress,reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
 import {ProjectTasks} from './ProjectTasks'
 import {StabilityProgress,TaskCenter} from './TaskCenter'
 import {Rates} from './CaseOverview'
@@ -9,6 +9,7 @@ import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './Per
 import {FixedPrefixForm, PrefixReport, type PrefixEvidence, type RampResult} from './FixedPrefixPerformance'
 import {PerformanceModePicker,selectPrefixMode} from './PerformanceModePicker'
 import {EvalScopeForm} from './EvalScopeForm'
+import {ExecutionCommand} from './ExecutionCommand'
 import {SuiteReport,type Stage,type SuiteRow} from './SuiteReport'
 import {PromptPerformance} from './PromptPerformance'
 import {AccuracyBatch,BatchCenter,isBatchActive,type BatchRecord} from './AccuracyBatch'
@@ -33,6 +34,7 @@ const phases = { submitted: '已提交', preflight: '检查评测环境', evalua
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
 export interface Run {
+  commandInputs?:Record<number,{model?:string;url?:string;warmupNum?:number;maxPromptLength?:number;thinkingKey?:string}>
   sessionId?:string;batchId?:string;catalogVersion?:string;performanceMode?:string
   suiteResult?:{rows:SuiteRow[];summary?:string};suiteProgress?:Stage; caseCoverage?:RunCases;engine?:string
   runId: string; testType: TestType; status: keyof typeof statuses|'stopping'; location: 'local' | 'ssh'; target?: string; port?: number
@@ -65,7 +67,8 @@ function PerformanceMetrics({metrics,status,evidence}:{metrics:Run['metrics'];st
   if (!metrics.length) return <p>{status === 'running' ? '评测进行中，完成后在此显示吞吐与延迟指标。' : status === 'failed' ? '本次执行失败，没有可用的性能指标。' : `尚无实测指标${evidence?.successful ? `（已成功 ${evidence.successful} 个请求，但未读到吞吐/延迟产物）` : ''}。`}</p>
   const ordered = performanceMetrics.flatMap(row => metrics.filter(m => m.metric === row.metric))
   const rest = metrics.filter(m => !performanceLabels.has(m.metric))
-  return <dl className="test-metrics perf-metrics" aria-label="性能实测指标">{[...ordered,...rest].map((m,i) => <div key={`${m.metric}-${i}`}><dt>{performanceLabels.get(m.metric) ?? m.metric}<small>{m.metric}</small></dt><dd><strong>{metricText(m.value)}</strong> {m.unit}</dd></div>)}</dl>
+  const output=metrics.find(m=>m.metric==='output_throughput')
+  return <>{output&&<p>输出吞吐 {metricText(output.value)} {output.unit}</p>}<details><summary>详细指标</summary><dl className="test-metrics perf-metrics" aria-label="性能实测指标">{[...ordered,...rest].map((m,i) => <div key={`${m.metric}-${i}`}><dt>{performanceLabels.get(m.metric) ?? m.metric}<small>{m.metric}</small></dt><dd><strong>{metricText(m.value)}</strong> {m.unit}</dd></div>)}</dl></details></>
 }
 
 async function request(url: string, init: RequestInit) {
@@ -101,6 +104,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
     {run.testType !== 'stability' && run.dataset !== 'evalscope_suite' && <CaseResults value={run.caseCoverage}/>}
     {onVerify && <button type="button" className="secondary-button" disabled={verifying} onClick={onVerify}>{verifying?"正在复核…":"复核原产物并关联 ACC-AIME2024（不重跑）"}</button>}
     {run.error && <p className="eval-error">{run.error}</p>}
+    {run.dataset!=='evalscope_suite'&&<ExecutionCommand key={run.runId} run={run}/>}
     {run.dataset==='evalscope_suite'?<SuiteReport run={run}/>:run.testType==='stability'?run.stabilityResult?<StabilityReport result={run.stabilityResult}/>:run.status==='running'||run.status==='stopping'?<StabilityProgress run={run}/>:<p>尚无已核验的时间窗口。</p>:fixed && fixed.inputTokens && fixed.outputTokens && fixed.multiPrefixes ? <PrefixReport load={{...fixed,inputTokens:fixed.inputTokens,outputTokens:fixed.outputTokens,multiPrefixes:fixed.multiPrefixes}} result={run.fixedPrefixResult} rampResult={run.rampResult}/> : run.testType === 'performance'
       ? <PerformanceMetrics metrics={run.metrics ?? []} status={run.status} evidence={run.performanceEvidence}/>
       : run.metrics?.length > 0 ? <dl className="test-metrics">{run.metrics.map((m,i) => <div key={i}><dt>{m.dataset ? `${m.dataset} · ` : ''}{m.metric}<small>{m.source}</small></dt><dd>{m.value} {m.unit}</dd></div>)}</dl> : <p>尚无实测指标。</p>}
@@ -111,7 +115,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
 
 export function TestingPanel({ sessionId, machines = [], machineSettings, onContext, refreshKey=0 }: {sessionId?: string; machines?: TargetMachine[]; machineSettings?:React.ReactNode; onContext?:(session:string|undefined,c:DraftContext)=>void; refreshKey?:string|number}) {
   const [kind, setKind] = useState<TestType|'home'|'overview'|'reports'|'tasks'>('home')
-  const [lastTest,setLastTest]=useState<TestType>('accuracy')
+  const [chosenTest,setLastTest]=useState<TestType>()
   const executing=kind==='accuracy'||kind==='performance'||kind==='stability'
   const [batches,setBatches]=useState<BatchRecord[]>([])
   const [matrix,setMatrix]=useState(false)
@@ -135,6 +139,8 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const [parallelism, setParallelism] = useState('1'), [samples, setSamples] = useState('1')
   const isPerformance = kind === 'performance'
   const prompt=isPerformance&&(promptMode??suiteAvailable)
+  const [useSavedService,setUseSavedService]=useState(false)
+  const directSuite=prompt&&suiteAvailable&&!matrix&&!(useSavedService&&promptConfigured&&configs.length)
   const PromptForm=suiteAvailable?EvalScopeForm:PromptPerformance
   const fixedMode = isPerformance && prefixMode && !!performance?.fixedPrefix
   const dataset = isPerformance ? performanceDataset : accuracyDataset
@@ -157,7 +163,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const running = !!activeRun||batches.some(isBatchActive)
   const visible = runs?.filter(r => (r.testType ?? 'accuracy') === kind)
   const [services, setServices] = useState<{name:string; modelId?:string; modelVersion?:string; quantization?:string; endpoint?:string}[]>([])
-  const [sshRows, setSshRows] = useState<{target:string; hostname?:string; username?:string; port?:number}[]>([])
+  const [sshRows, setSshRows] = useState<{target:string; hostname?:string; username?:string; port?:number;bindingId?:string;maintenance?:boolean}[]>([])
   function modelLabel(key:string) {
     const id=services.find(row=>row.name===key)?.modelId
     return id&&id!==key?`${id}（${key}）`:key
@@ -190,6 +196,8 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const [reportBatch,setReportBatch]=useState('')
   const [batchData,setBatchData]=useState<{id:string;runs:Run[]}>()
   const parent=batches.find(b=>b.batchId===reportBatch&&(!b.sessionId||b.sessionId===sessionId))
+  const progress=parent&&batchProgress(parent)
+  const currentChildId=progress?.current?.runId
   const members=batchData?.id===reportBatch?batchData.runs:undefined
   const [openRun,setOpenRun]=useState(""), [verifying,setVerifying]=useState(""), [verifyMessage,setVerifyMessage]=useState("")
   const [stopRun,setStopRun]=useState<Run>()
@@ -228,7 +236,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   useEffect(() => {
     if (!sessionId) return
     const controller = new AbortController()
-    let timer: number
+    let timer: number,delay=4000
     async function load() {
       try {
         const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,...(reportBatch&&{reportBatch}),dataset,modelConfig:requestModel,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
@@ -238,6 +246,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
           setPromptConfigured(data.engines?.evalscope?.configured)
           enableSuite(data.engines?.evalscope?.suiteDataset==='evalscope_suite')
           setCatalog(data.catalog);setPendingCatalog(data.pendingCatalog);setCoverage(data.coverage);setPlan(isPerformance ? [] : data.plan??[]);setPlanFor(!isPerformance || (validPerformance && config) ? planKey : '');
+          delay=Array.isArray(data.batches)&&data.batches.some(isBatchActive)?1500:4000
           setBatchData(reportBatch&&Array.isArray(data.batchRuns)?{id:reportBatch,runs:data.batchRuns}:undefined)
           setRuns(data.runs);setBatches(Array.isArray(data.batches)?data.batches:[]);setConfigs(data.modelConfigs); setLoadError('')
           const enabled = Array.isArray(data.datasets) ? data.datasets.filter((id: unknown) => typeof id === 'string' && Object.hasOwn(accuracyDatasets, id)) : Object.keys(accuracyDatasets).filter(id => id !== 'aime2026' && id !== 'livecodebench')
@@ -262,7 +271,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       } catch (error) {
         if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : '无法读取评测记录')
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(load, 4000)
+        if (!controller.signal.aborted) timer = window.setTimeout(load, delay)
       }
     }
     void load()
@@ -365,7 +374,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const [probe,setProbe]=useState<{key:string;result?:EnvironmentSnapshot}>()
   const snapshot=probe?.key===probeKey?probe.result:undefined
   useEffect(()=>{setProbe(undefined);setFolded('')},[probeKey])
-  const issue=unavailable?'原模型配置已失效，请重新选择。':!config?(configs.length?'请选择待测模型服务。':'请先配置受信模型服务。'):!draftMachine?'请在页首登记评测机并选择目标。':''
+  const issue=unavailable?'原模型配置已失效，请重新选择。':!config?(configs.length?'请选择待测模型服务。':'此模式需要已配置的模型。测试服务性能可直接填写地址。'):!draftMachine?'请在页首登记评测机并选择目标。':''
   const warnings=snapshot?inspectionWarnings(snapshot):0
   const [folded,setFolded]=useState('')
   const expanded=!!issue||!!loadError||folded!==probeKey
@@ -392,6 +401,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       </div>
     </section>
   const current=coverage?.modelConfig===requestModel&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
+  const lastTest=chosenTest??(suiteAvailable&&!configs.length?'performance':'accuracy')
   const sections=[['home','测试总览',LayoutDashboard],['overview','用例管理',ListChecks],[lastTest,'测试执行',Play],['tasks','任务中心',ListTodo],['reports','测试报告',FileChartColumnIncreasing]] as const
   const batchProps={onOpenBatch:openBatch,onReuseMixed:reuseMixed,sessionId,onOpenRun:openReport,batches,request,labels:accuracyDatasets,catalogVersion:catalog?.version,
     refresh:()=>setRefresh(i=>i+1),machineLabel,modelLabel,blocked:!!loadError||!!activeRun}
@@ -420,7 +430,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       <section className="surface overview-card"><header className="card-header"><div className="card-title"><Play size={16}/><h2>本会话任务</h2></div><button className="text-button" onClick={()=>changeKind('tasks')}>查看任务中心 →</button></header>
         {activeRun?runList([activeRun]):running?'批次进行中':runs?'当前没有运行中的任务。':null}
       </section>
-      {(()=>{const failed=runs?.filter(r=>r.status==='failed'||r.status==='incomplete').length??0;const items=[pendingCatalog&&'有待确认的清单版本，请在用例管理中核对。',runs&&!configs.length&&'尚未配置受信模型服务。',runs&&!localAvailable&&!targets.length&&'本地评测不可用，请先登记远程评测机。',failed>0&&`最近记录中有 ${failed} 次运行失败或证据不完整。`].filter(Boolean) as string[];return items.length>0&&<section className="surface overview-card overview-pending"><header className="card-header"><div className="card-title"><span className="overview-alert-dot"/><h2>待处理事项</h2><small>{items.length}</small></div></header><ul>{items.map(item=><li key={item}>{item}</li>)}</ul></section>})()}
+      {(()=>{const failed=runs?.filter(r=>r.status==='failed'||r.status==='incomplete').length??0;const items=[pendingCatalog&&'有待确认的清单版本，请在用例管理中核对。',runs&&!localAvailable&&!targets.length&&'本地评测不可用，请先登记远程评测机。',failed>0&&`最近记录中有 ${failed} 次运行失败或证据不完整。`].filter(Boolean) as string[];return items.length>0&&<section className="surface overview-card overview-pending"><header className="card-header"><div className="card-title"><span className="overview-alert-dot"/><h2>待处理事项</h2><small>{items.length}</small></div></header><ul>{items.map(item=><li key={item}>{item}</li>)}</ul></section>})()}
     </>:kind==='tasks'?sessionId&&<TaskCenter openBatch={openBatch} submission={submission} key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
       modelLabel={modelLabel} machineLabel={machineLabel} refresh={batchProps.refresh} create={()=>changeKind(lastTest)} open={openReport}
       stop={loadError||batchBusy||stopBusy?undefined:setStopRun} batchView={id=><BatchCenter key={id} {...batchProps} history embedded={id}/>}
@@ -429,6 +439,10 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       {openRun&&<section id="report-detail" className="surface">
         <header className="card-header"><h2>运行详情</h2><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>setOpenRun('')}>{reportBatch?'返回汇总报告':'全部报告'}</button></header>
         {verifyMessage&&<p role="status">{verifyMessage}</p>}
+        {parent&&progress?.position&&<p role="status" className="prefix-insight">
+          批次已完成 {progress.done}/{parent.items.length} · {progress.position}
+          {currentChildId&&currentChildId!==openRun&&<button type="button" className="text-button" onClick={()=>setOpenRun(currentChildId)}>查看当前运行</button>}
+        </p>}
         {detail?renderRun(detail):<p role="status">{reportBatch&&!members?'正在读取子任务…':'未找到该任务，请刷新或按运行 ID 查询。'}</p>}
       </section>}
       {!openRun&&reportBatch&&sessionId&&<>
@@ -445,7 +459,17 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel inspection={statsModel===config&&draftMachine&&!loadError&&snapshot?{snapshot,machine:draftMachine}:undefined} memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {!sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>
-      {environment}
+      {prompt&&suiteAvailable&&!matrix&&promptConfigured&&configs.length>0&&<label>服务来源
+        <select value={directSuite?'direct':'saved'} onChange={e=>setUseSavedService(e.target.value==='saved')}>
+          <option value="direct">填写服务地址</option><option value="saved">使用已配置的服务</option>
+        </select>
+      </label>}
+      {directSuite?<div className="eval-form execution-target">
+        <label>评测机<select disabled={batchBusy} value={target} onChange={e=>setTarget(e.target.value)}>
+          <option value="">{targets.length?'请选择评测机':'请在页首「评测机」登记'}</option>
+          {targets.map(t=><option key={t} value={t}>{machineLabel(t)}</option>)}
+        </select></label>
+      </div>:environment}
       {running&&<p role="status" className="prefix-insight">本会话正在执行{activeRun?types[activeRun.testType??'accuracy']:'测试批次'}，完成后可提交下一项。<button type="button" className="text-button" onClick={()=>changeKind('tasks')}>查看任务进度</button></p>}
 
         {activeRun?.dataset==='evalscope_suite'&&activeRun.status==='running'&&<button type="button" className="secondary-button" onClick={()=>setStopRun(activeRun)}>当前批次后停止</button>}
@@ -480,7 +504,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       </div>
       {!prompt&&<>{isPerformance && !fixedMode && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
       {isPerformance && !fixedMode && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
-      {runs && !loadError && !configs.length && <p>请管理员在 DSH Host 设置 DSH_AISBENCH_MODEL_CONFIGS 并确保配置在评测端可用。</p>}
+
       {batch&&catalog&&<AccuracyBatch onSubmitted={id=>submitted(id,true)} key={probeKey}
         environment={snapshot} catalog={catalog} coverage={current} runs={runs??[]} port={sshRows.find(row=>row.target===target)?.port}
         scope={{sessionId,modelConfig:config,location,...(location==='ssh'?{target}:{}),catalogVersion:catalog.version}}
@@ -493,7 +517,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       </>}
       </>}
     </form>
-    {prompt&&<PromptForm onSubmitted={id=>submitted(id,false)} key={probeKey} sessionId={sessionId} config={config} location={location} target={target} machine={draftMachine??'请选择评测机'} catalogVersion={catalog?.version} configured={!!promptConfigured} ready={!!runs&&!loadError&&!running&&configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}
+    {prompt&&<PromptForm evaluator={sshRows.find(row=>row.target===target)} direct={directSuite} onSubmitted={id=>submitted(id,false)} key={directSuite?JSON.stringify([sessionId,target,sshRows.find(row=>row.target===target)?.bindingId]):probeKey} sessionId={sessionId} config={config} location={directSuite?'ssh':location} target={target} machine={directSuite&&target?machineLabel(target):draftMachine??'请选择评测机'} catalogVersion={catalog?.version} configured={!!promptConfigured} ready={!!runs&&!loadError&&!running&&(directSuite?targets.includes(target):configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target)))} refresh={()=>setRefresh(i=>i+1)}/>}
     {fixedMode && <FixedPrefixForm onSubmitted={id=>submitted(id,false)} allowRamp={performance?.fixedPrefixRamp===true} key={probeKey+String(!!fixedPrefix?.ramp)} catalogVersion={catalog?.version} requestedCards={selectedCase?.cards} initialLoad={fixedPrefix} onLoadChange={capturePrefix} sessionId={sessionId} config={config} location={location} target={target} ready={(!selectedCase||selectedCase.version===catalog?.version) && !!runs && !loadError && !running && configs.includes(config) && (location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}</>}</>}</>}</section>
     {sessionId && <section className="surface"><header className="card-header"><div className="card-title"><ClipboardCheck size={18}/><h2>{types[kind]} · 本会话记录</h2></div><button className="secondary-button" onClick={() => setRefresh(i => i+1)}>刷新</button></header>
       {loadError && <p role="status" className="slot-empty eval-error">无法刷新：{loadError}{runs && '（保留上次读取的记录）'}</p>}

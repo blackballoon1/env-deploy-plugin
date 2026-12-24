@@ -245,7 +245,10 @@ test('built-in ramp delivery keeps per-scenario SLA breaches and request evidenc
   const run=fixed(true)
   run.performance.concurrency=run.rampResult.evidence.concurrency=4
   run.rampResult.levels[1].groups[1].ttftMeanMs=3
-  const section=reportDocument([row(run)]).sections.find(s=>s.heading.startsWith('性能测试'))
+  const compact=reportDocument([row(run)]).sections.find(s=>s.heading.startsWith('性能测试'))
+  assert.equal(compact.tables[0].headers.length,8)
+  assert.equal(compact.tables[0].rows[4][6],'3')
+  const section=reportDocument([row(run)],[],new Date(),true).sections.find(s=>s.heading.startsWith('性能测试'))
   assert.ok(section.notes.join(' ').includes('TTFT ≤ 2 ms'))
   assert.deepEqual(section.tables[0].rows[4].slice(0,4),['2 / 单前缀','TTFT 超限','3','2'])
   assert.equal(section.tables[2].rows[4][2],'4 / 0')

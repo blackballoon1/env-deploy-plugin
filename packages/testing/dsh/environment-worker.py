@@ -161,7 +161,7 @@ def mapping(cwd, model):
     try:
         entry = json.loads(small_file(cwd / 'evalscope-models.json', 1048576).decode('utf8'), object_pairs_hook=unique)[model]
         url = entry['url']
-        return bool(set(entry) == {'model', 'url'} and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', entry['model'])
+        return bool(set(entry) == {'model', 'url'} and re.fullmatch(r'/?[A-Za-z0-9][A-Za-z0-9_./:+-]{0,199}', entry['model'])
                     and re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?/v1/chat/completions', url)
                     and urlsplit(url).hostname and urlsplit(url).port != 0)
     except (OSError, KeyError, TypeError, ValueError, RecursionError):
@@ -243,6 +243,7 @@ def dataset_files(key, root, gsm, parts):
 
 
 def inspect(args):
+    from urllib.parse import quote
     engine, model, configured = args['engine'], args.get('modelConfig'), args.get('cwd')
     if model is not None and not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,119}', model):
         raise ValueError('model')
@@ -252,10 +253,11 @@ def inspect(args):
         direct_model = args.get('directModel')
         python = None
         if direct_model:
-            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}', direct_model):
+            if len(direct_model) > 120 or not re.fullmatch(r'/?[A-Za-z0-9_][A-Za-z0-9_.:+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)*', direct_model):
                 raise ValueError('model')
             if not configured:
                 cwd = Path.home() / '.dsh' / 'evalscope'
+                result['canCreateVenv'] = not (cwd / 'venv').exists()
                 candidate = cwd / 'venv/bin/python'
                 if candidate.is_file():
                     python = candidate
@@ -266,7 +268,7 @@ def inspect(args):
         versions = distributions(('evalscope', 'aiohttp', 'openai', 'transformers', 'tokenizers'), python)
         if cwd:
             result['suiteFiles'] = dict(gsm8k=regular(cwd / 'gsm8k.jsonl'), custom=regular(cwd / 'prompts.jsonl'),
-                                        tokenizer=regular(cwd / 'tokenizers' / (direct_model or model) / 'tokenizer.json') if direct_model or model else None)
+                                        tokenizer=regular(cwd / 'tokenizers' / quote(direct_model or model, safe='') / 'tokenizer.json') if direct_model or model else None)
             result['aime2024'] = pinned(cwd / 'aime2024.jsonl', '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507', 12963)
         result.update(version=versions.pop('evalscope'), dependencies=versions, cwd=bool(cwd and cwd.is_dir()), model=mapping(cwd, model))
     elif engine == 'fixed':

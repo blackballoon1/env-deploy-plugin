@@ -1,3 +1,4 @@
+import {coreHeaders,fmt} from './suite-tables'
 import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
 import {defaultPrefixLoad, type PrefixDraft, type PrefixLoad} from './dialogue-templates'
 import {useEffect, useRef, useState} from 'react'
@@ -10,7 +11,13 @@ type Group = {scenario:'none'|'single'|'multi'; prefixCount:number; prefixTokens
 export type PrefixEvidence = {groups:Group[];source?:string;cardCount?:number|null;cardCountSource?:string|null}
 const labels = {none:'无共享长前缀',single:'单前缀',multi:'多前缀'}
 function num(n:number|null|undefined,percent=false){return n==null || !Number.isFinite(n)?'未采集':(percent?n*100:n).toLocaleString('zh-CN',{maximumFractionDigits:3})+(percent?'%':'')}
-function GroupTable({result}:{result:PrefixEvidence}){
+function GroupTable({result,concurrency}:{result:PrefixEvidence;concurrency:number}){
+  return <><div className="suite-table"><table><thead><tr><th>并发 / 场景</th>{coreHeaders.map(h=><th key={h}>{h}</th>)}</tr></thead>
+    <tbody>{result.groups.map(g=><tr key={g.scenario}><td>{concurrency} / {labels[g.scenario]}</td>
+      {[g.successful,g.successful?g.promptTokens/g.successful:null,g.successful?g.completionTokens/g.successful:null,g.outputTokensPerSecond,g.logicalTokensPerSecond,g.ttftMeanMs,g.tpotMeanMs].map((n,i)=><td key={i}>{fmt(n)}</td>)}</tr>)}</tbody>
+  </table></div><details><summary>详细指标</summary><DetailedGroups result={result}/></details></>
+}
+function DetailedGroups({result}:{result:PrefixEvidence}){
   return <div style={{overflowX:'auto'}}><table><caption>正式测量（不含预热；配置共享比例不是实测命中率）</caption><thead><tr><th>指标</th>{result.groups.map(g=><th key={g.scenario}>{labels[g.scenario]}（{g.prefixCount}）</th>)}</tr></thead><tbody>{([
     ['共享前缀 token',(g:Group)=>num(g.prefixTokens)],['成功 / 失败',(g:Group)=>`${g.successful} / ${g.failed}`],['实际输入范围（token/条）',(g:Group)=>`${num(g.minInputTokens)} – ${num(g.maxInputTokens)}`],['实际输出范围（token/条）',(g:Group)=>`${num(g.minOutputTokens)} – ${num(g.maxOutputTokens)}`],['实际输入 / 输出 token 总数',(g:Group)=>`${num(g.promptTokens)} / ${num(g.completionTokens)}`],['输入长度匹配 / 输出达到目标',(g:Group)=>`${num(g.inputMatchRatio,true)} / ${num(g.outputMatchRatio,true)}`],['实测缓存命中率',(g:Group)=>`${num(g.cacheHitRate,true)}${g.cacheSource ? ' · '+g.cacheSource : ''}`],['TTFT 均值 / P95（ms）',(g:Group)=>`${num(g.ttftMeanMs)} / ${num(g.ttftP95Ms)}`],['TPOT 均值 / P95（ms/token）',(g:Group)=>`${num(g.tpotMeanMs)} / ${num(g.tpotP95Ms)}`],['输出吞吐（token/s）',(g:Group)=>num(g.outputTokensPerSecond)],['逻辑总吞吐（token/s）',(g:Group)=>num(g.logicalTokensPerSecond)],['QPS（req/s）',(g:Group)=>num(g.requestsPerSecond)],['单卡输出吞吐（token/s/卡）',(g:Group)=>num(g.outputTokensPerSecondPerCard)]
   ] as const).map(([name,render])=><tr key={name}><th scope="row">{name}</th>{result.groups.map(g=><td key={g.scenario}>{render(g)}</td>)}</tr>)}</tbody></table></div>
@@ -52,8 +59,8 @@ export function PrefixReport({load,result,rampResult}:{load:Load;result?:PrefixE
       <p>最高已测档位：{rampResult.levels.length?Math.max(...rampResult.levels.map(l=>l.concurrency)):'暂无'} · 三组均通过的最高已测档位：{rampResult.highestPassingConcurrency??'无'}。停止原因：{stopReasons[rampResult.stopReason]??rampResult.stopReason}。</p>
       <RampInsight result={rampResult} load={load}/>
       {rampResult.highestPassingByScenario && <p>各组满足 SLA 的最高已测档位：{(['none','single','multi'] as const).map(s=>`${labels[s]} ${rampResult.highestPassingByScenario![s]??'无'}`).join(' · ')}。</p>}
-      {rampResult.levels.map(l=><details key={l.concurrency}><summary>并发 {l.concurrency} · {l.passed?'通过':rampResult.stopReason==='incomplete_evidence'?'未确认通过':'违约'}</summary><GroupTable result={l}/></details>)}
-    </>:<p>暂无经核验的爬升结果。</p>}</> : result?.groups?.length ? <><Comparison groups={result.groups} count={load.numPrompts}/><GroupTable result={result}/></> : <p>暂无经核验的分组结果。</p>}
+      {rampResult.levels.map(l=><details key={l.concurrency}><summary>并发 {l.concurrency} · {l.passed?'通过':rampResult.stopReason==='incomplete_evidence'?'未确认通过':'违约'}</summary><GroupTable result={l} concurrency={l.concurrency}/></details>)}
+    </>:<p>暂无经核验的爬升结果。</p>}</> : result?.groups?.length ? <><Comparison groups={result.groups} count={load.numPrompts}/><GroupTable result={result} concurrency={load.concurrency}/></> : <p>暂无经核验的分组结果。</p>}
     {(result||rampResult) && <p>{cards ? `折算物理卡数：${cards}（${result?.cardCountSource??load.cardCountSource}）`:'未提供核实的物理卡数，不折算单卡吞吐。'} 缺缓存证据、无足够输出 token 或无法折算时，对应指标显示「未采集」。{result?.source && `来源：${result.source}`}</p>}</div>
 }
 const fields = [['inputTokens','每条输入（token）',16,262144],['outputTokens','目标输出（token）',1,4096],['multiPrefixes','多前缀组的前缀数',2,32],['concurrency','每组并发上限',1,32],['numPrompts','每组正式请求数',1,256]] as const

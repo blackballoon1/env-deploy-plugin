@@ -50,7 +50,7 @@ function TestMachines({sessionId,onMachines}:{sessionId:string;onMachines:(m:Tar
       const r=await workbenchFetch(url,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
       await machineResponse(r,target?'remove':'bind')
       if(!target){setSecret('');setForm(false)}
-      setStatus(target?'已解除绑定。':'已登记，默认仅评测。如需安装 AISBench 或准备数据集，请展开「评测机」开启运维。');await load()
+      setStatus(target?'已解除绑定。':'已登记。测性能时可直接填写服务地址。');await load()
     }catch(e){setStatus(e instanceof Error?e.message:'更新评测机失败。')}finally{setBusy(false)}
   }
   return <>

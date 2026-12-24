@@ -16,7 +16,7 @@
 
 ## EvalScope 性能
 
-新建任务见[执行手册](evalscope-suite.md)。在 DSH_EVALSCOPE_CWD 准备 gsm8k.jsonl（每行 question）或 prompts.jsonl（每行 prompt），使用 UTF-8，每行一个 JSON 对象，题面去重，文件最大 64 MiB。自然长度需要覆盖最坏请求总量。定长和混长另需 transformers、tokenizers、tokenizers/<受信模型配置名>/ 下完整的本地快速分词器与聊天模板。模型服务的 /v1/models 需返回匹配的 id 和足够的 max_model_len。预览不读取远端文件，确认执行后按批检查。
+新建任务见[执行手册](evalscope-suite.md)。直连定长、混长和最多 256 次请求的自然长度 GSM8K 自带题面。其他需要本地题库的场景在评测工作目录准备 gsm8k.jsonl（每行 question）或 prompts.jsonl（每行 prompt），使用 UTF-8，每行一个 JSON 对象，题面去重，文件最大 64 MiB。自然长度需要覆盖最坏请求总量。定长和混长另需 transformers、tokenizers、tokenizers/<受信模型配置名>/ 下完整的本地快速分词器与聊天模板。模型服务提供模型列表时核对 ID，提供 max_model_len 时检查容量。预览不读取远端文件，确认执行后按批检查。
 
 单建 Python ≥3.11 的虚拟环境，安装 `evalscope[perf]==1.16.0`，复查 aiohttp 和 openai。设置 `DSH_EVALSCOPE_PYTHON` 与 `DSH_EVALSCOPE_CWD`，按[主手册](SKILL.md)在工作目录配置 evalscope-models.json。仅使用可信网络内的无鉴权直连服务。重复提示词无需题集。真实题面性能使用工作目录下的 `aime2024.jsonl`，与 AISBench 的 AIME 2024 锁定版内容一致。文件须为普通文件，SHA-256 为 `9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507`。仅发送题面，按文件顺序选前 N 题并将题内换行转为空格。缺件或摘要不符时停止，禁止自动改用重复提示词。
 
