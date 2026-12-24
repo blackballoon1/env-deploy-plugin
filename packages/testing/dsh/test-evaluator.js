@@ -1,3 +1,4 @@
+import {trackedWorker} from './infrastructure/ssh/tracked-worker.js'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import {validateSshCredential, validateSshEndpoint, validateTarget} from './domain/ssh-target.js'
@@ -9,7 +10,7 @@ import {createMaintenance} from './poc-maintenance.js'
 
 // The public ID matches historical runs. Each authentication gets its own pool
 // generation. Neither credentials nor session grants survive a Host restart.
-export function createTestEvaluator({createClient} = {}) {
+export function createTestEvaluator({createClient,onRegistered} = {}) {
   const ssh = createSsh2Backend({createClient, quota:{maxChannels:4,maxLogChannels:1,maxQueued:8,maxLogQueued:2}})
   const sessions = new Map(), pending = new Set()
   let disposed = false
@@ -26,7 +27,7 @@ export function createTestEvaluator({createClient} = {}) {
     const connection = {hostname:endpoint.hostname,port:endpoint.port,user:endpoint.username,connectionId:randomUUID(),readCredential:()=>credential}
     pending.add(key)
     try {
-      return await ssh.enroll(connection,credential,{signal,commit() {
+      const record=await ssh.enroll(connection,credential,{signal,commit() {
         if (disposed) throw Error('测试插件已停用。')
         const rows = sessions.get(sessionId) ?? new Map()
         const record = {target,...endpoint,bindingId:randomUUID()}
@@ -34,6 +35,8 @@ export function createTestEvaluator({createClient} = {}) {
         sessions.set(sessionId,rows)
         return {record:{...record,status:'ready'},connection}
       }})
+      if(onRegistered)await onRegistered(sessionId).catch(()=>{})
+      return record
     } finally { pending.delete(key) }
   }
 
@@ -68,12 +71,13 @@ export function createTestEvaluator({createClient} = {}) {
     ssh.revoke(binding.connection)
   }
 
-  async function run(target,script,payload,{sessionId,port,signal,kind,interpreter='python3'} = {}) {
+  async function run(target,script,payload,{sessionId,port,signal,kind,tracking,bindingId,interpreter='python3'} = {}) {
     const binding = sessions.get(sessionId)?.get(validateTarget(target))
-    if (!binding || binding.record.port !== port) throw Error('当前会话未授权该评测机或端口。')
+    if (!binding || binding.record.port !== port || (bindingId && bindingId!==binding.record.bindingId)) throw Error('当前会话未授权该评测机或端口。')
     const python = interpreterFor(kind)
     if (interpreter!==python || !Object.hasOwn(workers,kind) || script!==await readFile(workers[kind],'utf8')) throw Error('仅允许内置评测 worker 和受信解释器。')
     if (sessions.get(sessionId)?.get(target)!==binding) throw Error('评测机授权已变更。')
+    if(tracking)script=trackedWorker(script,payload,tracking)
     return ssh.runWorker(binding.connection,{script,payload,interpreter,inspectOnly:kind.startsWith('inspect_')},{signal})
   }
   return {targets,register,remove,run,requestStabilityStop,setMaintenance,maintenance,dispose(){

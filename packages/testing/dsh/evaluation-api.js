@@ -96,6 +96,10 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
     const manual=await records?.list(scope(c,modelConfig))??[]
     return managedCoverage(c.catalog,all,modelConfig,manual)
   }
+  const currentOptionsFor=owner=>async()=>{
+    const current=await context(owner)
+    return {...options(owner),catalog:current.catalog,projectKey:current.project?.key}
+  }
   async function workbenchAction(owner,c,agent,input,signal) {
     const {action,...payload}=input,opts=options(owner,agent)
     if(action==='project_tasks'){
@@ -111,10 +115,7 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
     }
     if(!batchActions.includes(action)||!service.batch)throw Error('当前服务不支持该批量操作。')
     if(action==='batch_start'&&input.confirmed===true&&c.project)await projects.remember(c.project.key,owner)
-    const currentOptions=async()=>{
-      const current=await context(owner)
-      return {...options(owner),catalog:current.catalog,projectKey:current.project?.key}
-    }
+    const currentOptions=currentOptionsFor(owner)
     return service.batch(owner,input,{...opts,catalog:c.catalog,projectKey:c.project?.key,currentOptions})
   }
   async function caseAction(owner,c,input) {
@@ -144,6 +145,10 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
     return service.verifyExisting(owner,runId,{...options(owner,agent),catalog:c.catalog,projectKey:c.project.key})
   }
   return {
+    async recover(owner){
+      const currentOptions=currentOptionsFor(owner)
+      await service.recover(owner,{...await currentOptions(),currentOptions})
+    },
     tool(ctx) {return ctx.tools.register({name,description:evaluationDescription,
       parameters:{type:'object',required:['action'],additionalProperties:false,properties:{directModel:{type:'string',maxLength:120,description:'仅 inspect_environment，按 ModelArts 服务模型 ID 只读检查 EvalScope，无需模型映射。'},suite:suiteSchema,suites:suitesSchema,...stabilitySchema,...fixedPrefixSchema,loads:loadsSchema,cursor:{type:'string',maxLength:36},datasets:{type:'array',minItems:1,maxItems:8,uniqueItems:true,items:{type:'string',enum:Object.keys(datasetConfigs)}},batchId:{type:'string',maxLength:36},engine:{type:'string',enum:Object.keys(engines),description:'新性能任务优先 engine=evalscope、dataset=evalscope_suite 和 suite，兼容 evalscope_prompt 或 evalscope_aime2024、testType=performance，先 plan，再以原参数及 planId 确认 start。'},action:{type:'string',enum:[...extraActions,'options','catalog','plan','import_preview','rule_preview','accuracy_rules_preview','activate','coverage','record_case','case_history','start','stop','status','verify_existing']},testType:{type:'string',enum:['accuracy','performance','stability']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319},caseId:{type:'string',maxLength:96},caseThreshold:{type:'number',minimum:0,maximum:100},accuracyRules:accuracyRulesSchema,record:recordSchema,performanceRule:{oneOf:[performanceRuleSchema,fixedPerformanceRuleSchema]},file:{type:'string'},columnMapping:{type:'array',minItems:8,maxItems:8,items:{type:'integer',minimum:-1,maximum:5001},description:'仅 import_preview。依次为 Excel 表头行号（从 1 起）、模块、测试验证项、预置条件、测试步骤、预期结果、测试结果、执行时间的列索引（A=0，B=1，未选=-1）。测试验证项必选。'},catalogVersion:{type:'string'},confirmed:{type:'boolean'},location:{type:'string',enum:['local','ssh']},target:{type:'string'},modelConfig:{type:'string'},dataset:{type:'string',enum:[...evaluationDatasetIds,engines.evalscope.dataset,engines.evalscope.realDataset,engines.evalscope.suiteDataset]},runId:{type:'string'}}},output:{schema:{type:'object',additionalProperties:true},render:renderEvaluation},
       async execute({action,runId,file,...input},{agent,signal}) {

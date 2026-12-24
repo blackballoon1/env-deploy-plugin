@@ -105,6 +105,8 @@ export function execStream(acquire, command, { signal, openTimeout, closeTimeout
   }, {
     signal: openingSignal, openTimeout, closeTimeout,
     describeError: (error) => `下达命令失败：${error.message}`,
+    // A lost transport may never emit a close on an already-open channel.
+    onLost: error => finish(null, null, error),
     onChannel(ch, close) {
       closeChannel = close
       const onError = (error) => {

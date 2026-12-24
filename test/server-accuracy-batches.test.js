@@ -124,3 +124,32 @@ for(const [status,result] of [['failed',{failure:'cli-exit'}],['incomplete',{met
   const row=await terminal()
   assert.equal(row.status,'failed');assert.equal(runs.length,1);assert.equal(row.items[0].status,status);assert.equal(row.items[1].status,'skipped')
 })
+
+test('SSH accuracy resumes the original run and verifies coverage before the next dataset',async t=>{
+  const rootDir=await mkdtemp(join(tmpdir(),'accuracy-resume-'))
+  t.after(()=>rm(rootDir,{recursive:true,force:true,maxRetries:5}))
+  await writeFile(join(rootDir,'allowed-model-configs.json'),'["demo"]')
+  const entered=Promise.withResolvers(),seen=[]
+  const opts={projectKey:'p',catalog:{version:'v1',source:'builtin',cases:[{kind:'accuracy',scope:'full',id:'A',dataset:'gsm8k',threshold:90}]},
+    sshTargets:[{target:'eval',port:22}],currentOptions:async()=>opts}
+  const first=createEvaluationService({rootDir,executeRun(run,progress,signal){
+    entered.resolve(run.runId)
+    return new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}))
+  }})
+  const input={...plan,location:'ssh',target:'eval'}
+  const {planId}=await first.batch('s',input,opts)
+  await first.batch('s',start(planId,input),opts)
+  const runId=await entered.promise
+  await first.dispose()
+  const next=createEvaluationService({rootDir,executeRun(run,progress,signal,id,target,machines,{attach}){
+    seen.push([run.dataset,attach,run.runId])
+    return verified(run)
+  }})
+  try{
+    await next.recover('s',opts)
+    await t.waitFor(async()=>assert.equal((await next.batch('s',list)).batches[0].status,'completed'),{interval:10,timeout:3000})
+    assert.deepEqual(seen[0],['gsm8k',true,runId])
+    assert.deepEqual(seen[1].slice(0,2),['aime2024',false])
+    assert.equal((await next.get('s',runId)).caseCoverage.covered,1)
+  }finally{await next.dispose()}
+})

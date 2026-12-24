@@ -82,7 +82,7 @@ function useApproval({request,refresh,labels,onSubmitted}:Shared,lock?:Props['lo
           {approval.plan.items.some(i=>!autoVerified.has(i.dataset))&&<VerificationHint/>}
           <ol>{approval.plan.items.map(item=><li key={item.dataset}>{labels[item.dataset]??item.dataset} · {item.cases.length?item.cases.map(c=>`${c.id}（${c.threshold==null?'仅记录':`≥ ${c.threshold}%`}）`).join('、'):'独立评测，不计入覆盖'}</li>)}</ol>
           {approval.warning&&<p role="alert" className="eval-error">{approval.warning}</p>}
-          <p>每项均消耗真实推理资源。服务端将按以上顺序自动提交，关闭页面不影响已确认批次。失败、证据不完整或跟踪中断时停止后续项目。</p>
+          <p>每项均消耗真实推理资源。服务端将按以上顺序自动提交，关闭页面不影响已确认批次。SSH 断线后自动接回原任务，核验成功才继续。Host 重启后需在原会话重新登记评测机。</p>
         </>}
         {approval?.kind==='stop'&&<><h2>停止后续项目？</h2><p>批次 {approval.batch.batchId} · {approval.batch.modelConfig}</p><p>已提交的任务仍会继续运行；停止生效后不再启动等待中的项目。{approval.batch.mode==='evalscope'&&'同次提交中排在此批次之后的场景也会停止。'}</p></>}
         {!canConfirm&&<p role="alert">当前条件已变化，请取消并重新核对。</p>}
@@ -185,7 +185,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
           <small>批次 {batch.batchId} · 用例版本 {batch.catalogVersion}</small>
           {evalscope&&batch.budget&&<span>{batchBudget(batch)}</span>}
           {batch.error&&<p className="eval-error">{batch.error}</p>}
-          {status==='interrupted'&&<p>跟踪中断不代表远端已停止。请核实原运行记录和评测机状态。</p>}
+          {status==='interrupted'&&<p>跟踪中断不代表远端已停止。请在原会话重新登记原评测机，查看能否恢复。无法恢复时请核实原运行记录，避免重复提交。</p>}
           {items.map((i,index)=><div key={index} className="batch-item"><span>{index+1}. {labelFor(i)}{i.runId&&<small>运行 ID：{i.runId}</small>}{i.error&&<small className="eval-error">{i.error}</small>}{i.runId&&missing===i.runId&&<small role="alert">当前记录未找到该运行，请刷新或按运行 ID 查询。</small>}</span><span>{statusLabels[i.status]}</span>
             {onOpenRun&&i.runId&&<button type="button" className="secondary-button" onClick={()=>setMissing(onOpenRun(i.runId!)?'':i.runId!)}>查看运行</button>}
           </div>)}

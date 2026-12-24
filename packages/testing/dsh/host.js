@@ -28,7 +28,7 @@ export async function apply(ctx){
  const {version}=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'))
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/plugin-update`,auth:'required',resource:ownerResource(ctx.connection,pluginUpdateResource(version,'testing'))}))
  for(const skillName of definition.skillNames){const dir=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',dir),text=await readFile(file,'utf8'),[,meta,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:meta.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(dir)},source:'runtime'}))}
- const evaluator=createTestEvaluator({profileDir}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
+ const evaluator=createTestEvaluator({profileDir,onRegistered:id=>evaluation.recover(id)}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
    const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run,
      sshStopStability:(target,{runId,sessionId,port})=>evaluator.requestStabilityStop(sessionId,target,{runId,port})})
   const writeToken=randomBytes(32).toString('hex')

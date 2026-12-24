@@ -27,7 +27,13 @@ test('creates a valid macro-free workbook with escaped literal values and report
   const files=await entries(makeXlsx(report))
   assert.deepEqual([...files['xl/workbook.xml'].matchAll(/<sheet name="([^"]+)"/g)].map(match=>match[1]),
     ['测试报告'])
-  assert.match(files['xl/worksheets/sheet1.xml'],/本地生成/)
+  const sheet=files['xl/worksheets/sheet1.xml']
+  assert.match(sheet,/本地生成/)
+  assert.match(sheet,/<c r="A7" s="3" t="inlineStr">/)
+  assert.match(sheet,/<c r="A9" s="4" t="inlineStr">/)
+  assert.match(sheet,/<c r="B9" s="4" t="n">/)
+  assert.equal(files['xl/styles.xml'].match(/style="thin"/g).length,4)
+  assert.equal(files['xl/styles.xml'].match(/applyBorder="1"/g).length,2)
   assert.equal(files['xl/worksheets/sheet1.xml'].match(/精度验收 1/g).length,2)
   assert.equal(files['xl/worksheets/sheet2.xml'],undefined)
   for(const content of Object.values(files))new SaxesParser().write(content).close()
@@ -49,6 +55,12 @@ w = load_workbook(BytesIO(sys.stdin.buffer.read()))
 assert len(w.sheetnames) == 1
 s = w.worksheets[0]
 assert s.max_column == 7
+for row in s.iter_rows(min_row=5,max_row=7):
+    for cell in row:
+        assert all(getattr(cell.border,side).style == 'thin' for side in ('left','right','top','bottom'))
+for ref in ['A1','A2','A3','A4']:
+    assert not s[ref].border.left.style
+assert s['A6'].data_type == 'n' and s['A6'].value == 1
 assert [s['F6'].value, s['F7'].value] == ['85%', '92%']
 assert s['G6'].value == '=1+1' and s['G6'].data_type == 's'`
   const check=spawnSync(process.env.DSH_OFFICE_PYTHON,['-B','-X','utf8','-c',script],{input:workbook,encoding:'utf8',timeout:15000})

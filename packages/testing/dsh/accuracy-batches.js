@@ -1,7 +1,7 @@
 import {mixedPlan} from './domain/batch-loads.js'
 import {evalscopePlan,verifyReuse} from './domain/evalscope-batches.js'
 import {createHash,randomUUID} from 'node:crypto'
-import {mkdir,readFile,readdir,rename,writeFile} from 'node:fs/promises'
+import {mkdir,readFile,readdir,rename,unlink,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {planCases} from './case-coverage.js'
 
@@ -28,7 +28,7 @@ function finish(batch,status,error){
 }
 
 // Separate from the run store: a queue journal is not case evidence.
-// Reading a previous Host's journal never schedules a task.
+// Only a confirmed SSH batch has a private recovery manifest.
 export function createAccuracyBatches({folder,signal,validatedRequest,describeModel,reserve,busy,submit,grantPreview,previews,getRun}){
   const active=new Map()
   const directory=id=>join(folder(id),'batches')
@@ -59,7 +59,8 @@ export function createAccuracyBatches({folder,signal,validatedRequest,describeMo
       if([...live].some(entry=>entry?.batches.some(b=>name===b.batchId+'.json')))continue
       const row=JSON.parse(await readFile(join(directory(id),name),'utf8'))
       if(row.batchId+'.json'!==name)throw Error('批次记录不匹配。')
-      if(activeStatus(row.status))finish(row,'interrupted',interrupted)
+      if(activeStatus(row.status))finish(row,'interrupted',row.location==='ssh'
+        ? 'Host 跟踪中断。请在原会话登记原评测机以尝试恢复，勿重复提交。' : interrupted)
       rows.set(row.batchId,row)
     }
     live.add(active.get(id))
@@ -95,23 +96,31 @@ export function createAccuracyBatches({folder,signal,validatedRequest,describeMo
       gsm8k:items.some(i=>i.dataset==='gsm8k')&&process.env.DSH_AISBENCH_GSM8K_TEST,
       scorer:items.some(i=>i.dataset==='livecodebench')&&process.env.DSH_AISBENCH_LCB_SCORER_IMAGE}
     if(matrix)Object.assign(binding,{suites:input.suites,cwd:process.env.DSH_EVALSCOPE_CWD,python:process.env.DSH_EVALSCOPE_PYTHON,bindingId:machine?.bindingId})
-    const fingerprint=createHash('sha256').update(JSON.stringify(binding,matrix?sortedKeys:undefined)).digest('hex')
-    return {scope,items,port:machine?.port,fingerprint,budget:mixedPreview?.budget,...matrix}
+    const digest=value=>createHash('sha256').update(JSON.stringify(value,matrix?sortedKeys:undefined)).digest('hex')
+    // Registration IDs are ephemeral. Recheck the endpoint and the entire
+    // frozen plan after a restart, then pin the new binding for live execution.
+    const recoveryKey=digest({...binding,bindingId:undefined})
+    const fingerprint=digest({...binding,bindingId:machine?.bindingId})
+    return {scope,items,port:machine?.port,fingerprint,recoveryKey,budget:mixedPreview?.budget,...matrix}
   }
   async function run(id,input,plan,currentOptions,entry){
     const {batches,save}=entry
     for(const batch of batches){
+      if(batch.status==='completed')continue
+      if(!activeStatus(batch.status))break
       if(batch.status==='queued'){batch.status='running';await save(batch)}
       for(const item of batch.items){
-        if(batch.status!=='running')break
-        if(item.reused)continue
+        if(item.status==='completed')continue
+        const resuming=item.status==='running'&&!!item.runId
+        if(batch.status!=='running'&&!resuming)break
+        if(!resuming&&(item.status!=='queued'||item.runId))throw Error('批次记录不一致。')
         signal.throwIfAborted()
         const opts=await currentOptions()
         signal.throwIfAborted()
-        if(batch.status!=='running')break
+        if(batch.status!=='running'&&!resuming)break
         if(preview(id,input,opts).fingerprint!==plan.fingerprint)throw Error('计划已变更。')
         const result=await submit(id,{...plan.scope,...(item.load??{dataset:item.dataset}),confirmed:true},opts,{
-          batchId:batch.batchId,submitted(runId){Object.assign(item,{runId,status:'running'});return save(batch)},
+          batchId:batch.batchId,resumeId:resuming?item.runId:undefined,submitted(runId){Object.assign(item,{runId,status:'running'});return save(batch)},
         })
         signal.throwIfAborted()
         if(result.runId!==item.runId||result.batchId!==batch.batchId||(result.performanceMode??result.dataset)!==item.dataset||(result.catalogVersion??result.caseCoverage?.catalogVersion)!==batch.catalogVersion)throw Error('结果绑定不匹配。')
@@ -133,18 +142,81 @@ export function createAccuracyBatches({folder,signal,validatedRequest,describeMo
     try{
       await run(id,input,plan,currentOptions,entry)
     }catch{
+      if(signal.aborted&&entry.manifest){
+        // Keep the last durable run/point. Disposal only ends this reader.
+        try{await rename(entry.manifest,join(directory(id),`resume-0-${randomUUID()}`))}
+        finally{active.delete(id);entry.release()}
+        return
+      }
       const batch=entry.batches.find(b=>activeStatus(b.status))
       if(batch)finish(batch,signal.aborted?'interrupted':'failed',signal.aborted?interrupted:'评测环境、授权、清单或执行状态无法复核，已停止后续提交。请先核对运行记录。')
     }
     for(const batch of entry.batches)if(activeStatus(batch.status))finish(batch,batch.status==='stopping'?'stopped':'skipped')
-    entry.finalWrite=entry.save()
+    entry.finalWrite=entry.save().then(()=>entry.manifest&&unlink(entry.manifest))
     try{await entry.finalWrite}finally{active.delete(id);entry.release()}
+  }
+  function openEntry(id,batches,plan,opts){
+    const writers=new Map(batches.map(b=>[b,journal(id,b)]))
+    const save=batch=>batch?writers.get(batch)():Promise.all([...writers.values()].map(write=>write()))
+    const scope=plan.serviceUrl?{...plan.scope,performance:{suite:{serviceUrl:plan.serviceUrl}}}:plan.scope
+    const entry={batches,save,release:reserve(scope,opts)}
+    active.set(id,entry)
+    return entry
+  }
+  const manifestName=()=>`resume-${process.pid}-${randomUUID()}`
+  async function recover(id,opts){
+    if(active.has(id)||busy(id)||!opts.currentOptions||!opts.sshTargets?.length)return
+    const dir=directory(id)
+    let names
+    try{names=await readdir(dir)}catch(e){if(e.code==='ENOENT')return;throw e}
+    for(const name of names.filter(n=>/^resume-\d+-[a-f0-9-]{36}$/.test(n))){
+      const pid=Number(name.split('-')[1])
+      if(pid){
+        try{process.kill(pid,0);continue}catch(e){if(e.code!=='ESRCH')continue}
+      }
+      const file=join(dir,name)
+      let record
+      try{record=JSON.parse(await readFile(file,'utf8'))}catch(e){if(e.code==='ENOENT')continue;throw e}
+      const {input,ids,recoveryKey}=record
+      if(input.location!=='ssh'||!opts.sshTargets.some(m=>m.target===input.target))continue
+      const plan=preview(id,input,opts)
+      if(plan.recoveryKey!==recoveryKey)continue
+      if(plan.checks?.length)await verifyReuse(id,plan.checks,getRun)
+      const batches=await Promise.all(ids.map(async batchId=>{
+        if(!/^[a-f0-9-]{36}$/.test(batchId))throw Error('批次编号无效。')
+        const row=JSON.parse(await readFile(join(dir,batchId+'.json'),'utf8'))
+        if(row.batchId!==batchId)throw Error('批次记录不匹配。')
+        return row
+      }))
+      if(!batches.some(b=>activeStatus(b.status))){await unlink(file).catch(()=>{});continue}
+      const expected=plan.batches??[plan]
+      if(batches.length!==expected.length||batches.some((b,i)=>b.items.length!==expected[i].items.length||
+        b.items.some((item,j)=>{
+          const original=expected[i].items[j]
+          return item.dataset!==original.dataset||JSON.stringify(item.load,sortedKeys)!==JSON.stringify(original.load,sortedKeys)
+        })))throw Error('批次负载不匹配。')
+      signal.throwIfAborted()
+      if(active.has(id)||busy(id))return
+      const entry=openEntry(id,batches,plan,opts)
+      entry.manifest=join(dir,manifestName())
+      // Atomic claim across concurrent readers/Hosts. No worker before rename.
+      try{await rename(file,entry.manifest)}catch(e){
+        active.delete(id);entry.release()
+        if(e.code==='ENOENT')return
+        throw e
+      }
+      entry.done=execute(id,input,plan,opts.currentOptions,entry).catch(()=>{})
+      return
+    }
   }
   async function batch(id,raw,opts={}){
     signal.throwIfAborted();folder(id)
     if(!raw||typeof raw.action!=='string'||!Object.hasOwn(actions,raw.action)||Object.keys(raw).some(k=>!actions[raw.action].includes(k)))throw Error('批量请求包含未知操作或参数。')
     const input=structuredClone(raw)
-    if(input.action==='batch_list')return list(id)
+    if(input.action==='batch_list'){
+      await recover(id,opts).catch(()=>{})
+      return list(id)
+    }
     if(input.action==='batch_stop'){
       const entry=active.get(id)
       const batch=entry?.batches.find(b=>b.batchId===input.batchId)
@@ -179,15 +251,20 @@ export function createAccuracyBatches({folder,signal,validatedRequest,describeMo
       ...(row.budget&&{mode:row.mode??'mixed',budget:row.budget}),
       items:row.items.map(({cases,...item})=>({...item,caseIds:cases.map(c=>c.id),status:item.reused?'completed':'queued'})),
     }))
-    const writers=new Map(batches.map(b=>[b,journal(id,b)]))
-    const save=batch=>batch?writers.get(batch)():Promise.all([...writers.values()].map(write=>write()))
-    const scope=plan.serviceUrl?{...plan.scope,performance:{suite:{serviceUrl:plan.serviceUrl}}}:plan.scope
-    const entry={batches,save,release:reserve(scope,opts)}
-    active.set(id,entry)
-    try{await entry.save()}catch(e){active.delete(id);entry.release();throw e}
+    const entry=openEntry(id,batches,plan,opts)
+    try{
+      await entry.save()
+      if(plan.scope.location==='ssh'){
+        const {planId,confirmed,action,...load}=input
+        const file=join(directory(id),manifestName()),tmp=file+'.tmp'
+        await writeFile(tmp,JSON.stringify({input:load,ids:batches.map(b=>b.batchId),recoveryKey:plan.recoveryKey}),{flag:'wx',mode:0o600})
+        await rename(tmp,file)
+        entry.manifest=file
+      }
+    }catch(e){active.delete(id);entry.release();throw e}
     const receipt=publicTree({batch:batches[0],batches})
-    void execute(id,input,plan,opts.currentOptions,entry).catch(()=>{/* Failed writes leave a non-resumable journal. */})
+    entry.done=execute(id,input,plan,opts.currentOptions,entry).catch(()=>{})
     return receipt
   }
-  return {batch,has:id=>active.has(id)}
+  return {batch,recover,drain:()=>Promise.all([...active.values()].map(entry=>entry.done)),has:id=>active.has(id)}
 }

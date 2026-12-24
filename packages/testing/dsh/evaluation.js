@@ -5,6 +5,7 @@ import { createEvaluationLeases } from './domain/evaluation-leases.js'
 import { createAccuracyBatches } from './accuracy-batches.js'
 import { bindPerformanceCases, planPerformanceCases } from './domain/performance-cases.js'
 import { deflateSync } from 'node:zlib'
+import {setTimeout as delay} from 'node:timers/promises'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -130,10 +131,11 @@ export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3
       } catch (error) { finish(error, true) }
     })
     child.stderr?.resume()
-    child.on('error', (error) => finish(error, true))
+    child.on('error', (error) => finish(Object.assign(new Error('SSH 连接中断。',{cause:error}),{disconnected:true}), true))
     child.once('close', (code) => {
       if (settled) return
       try {
+        if(code==null||code===255||(code===0&&result===undefined&&!pending.trim()))throw Object.assign(new Error('评测跟踪中断或未收到结果。'),{disconnected:true})
         read(pending + decoder.end())
         if (code !== 0 || result === undefined) throw new Error('评测跟踪中断或未收到结果。')
         finish()
@@ -145,7 +147,7 @@ export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3
 }
 
 function evaluationRunner(sshStream) {
-  return async (run, progress, signal, sessionId, target, sshTargets=[]) => {
+  return async (run, progress, signal, sessionId, target, sshTargets=[],control={}) => {
     const fixed = run.performance?.mode === 'fixed_prefix'
     const kind = run.engine ?? (fixed?'fixed':'aisbench')
     const script = await readFile(workerFiles[kind], 'utf8')
@@ -164,6 +166,23 @@ function evaluationRunner(sshStream) {
     if(interpreter!=='python3' && (!interpreter.startsWith('/') || /[\x00-\x1f\x7f]/.test(interpreter))) throw new Error('需要受信 Python 的绝对路径。')
     const argv = ['-I', '-c', script, data]
     signal.throwIfAborted()
+    if(run.batchId && !run.verifyExisting && run.location==='ssh'){
+      const machine=sshTargets.find(t=>t.target===run.target)
+      const deadline=Date.now()+24*3600000+90000
+      let tracking=control.attach?'attach':'start',wait=500
+      for(;;){
+        signal.throwIfAborted()
+        try{
+          const worker=await sshStream(run.target,script,payload,{port:run.port??machine?.port,bindingId:machine?.bindingId,sessionId,kind,interpreter,signal,tracking})
+          return await readEvaluationWorker(worker,progress,signal,Math.max(1,deadline-Date.now()))
+        }catch(error){
+          if(!error.disconnected||Date.now()+wait>=deadline)throw error
+          tracking='attach'
+          await delay(wait,undefined,{signal})
+          wait=Math.min(30000,wait*2)
+        }
+      }
+    }
     const child = run.location === 'ssh'
       ? sshStream(run.target, script, payload, {port:run.port??sshTargets.find(t=>t.target===run.target)?.port,sessionId,kind,interpreter,signal})
       : spawn(interpreter, argv, { stdio: ['ignore', 'pipe', 'ignore'], shell: false })
@@ -190,16 +209,17 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     // Failure to notify a subscriber must not change the evaluation result.
     try { await onUpdate?.(sessionId, clone(run)) } catch {}
   }
-  async function get(sessionId, runId) {
+  async function readRun(sessionId, runId, raw=false) {
     const dir = folder(sessionId)
     if (typeof runId !== 'string' || !uuid.test(runId)) return null
     try {
       const run = JSON.parse(await readFile(join(dir, `${runId}.json`), 'utf8'))
-      if (!['running','stopping'].includes(run.status)) return run
+      if (raw===true||!['running','stopping'].includes(run.status)) return run
       const current = active.get(runId)
       return current ? clone(current) : finishCases({...run,status:'incomplete',stopReason:'interrupted',error:'Host 已失去本次执行跟踪；停止信号或远端状态均无法确认。请核对评测机，不自动重跑。'})
     } catch (e) { if (e.code === 'ENOENT') return null; throw e }
   }
+  const get=(sessionId,runId)=>readRun(sessionId,runId)
   async function list(sessionId) {
     let names
     try { names = await readdir(folder(sessionId)) } catch (e) { if (e.code === 'ENOENT') return []; throw e }
@@ -207,19 +227,29 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     return rows.filter(Boolean).sort((a,b) => b.createdAt.localeCompare(a.createdAt))
   }
   class SuiteFailure extends Error {}
-  async function runSuite(sessionId,run,opts,signal){
+  async function runSuite(sessionId,run,opts,signal,attach){
     const load=run.performance,rows=[],iter=schedule(load)
-    run.suiteResult={rows}
     let next=iter.next()
+    if(attach){
+      for(const saved of run.suiteResult?.rows??[]){
+        if(next.done||Object.keys(next.value).some(k=>saved[k]!==next.value[k]))throw Error('阶段记录不匹配。')
+        const row=verifyPoint(load.suite,next.value,saved)
+        if(rows.length&&rows[0].identity!==row.identity)throw Error('评测配置已变更。')
+        rows.push(row)
+        next=iter.next(row)
+      }
+    }
+    run.suiteResult={rows}
     while(!next.done){
       signal.throwIfAborted()
       const point=next.value
       run.phase='evaluating'
       run.suiteProgress=point
       await store(sessionId,run)
-      if(run.stopRequestedAt)break
+      if(run.stopRequestedAt&&!attach)break
       const child={...run,performance:{suite:load.suite,point,total:load.total,identity:rows[0]?.identity??null}}
-      const result=await executeRun(child,()=>{},signal,sessionId,run.target,opts.sshTargets??[])
+      const result=await executeRun(child,()=>{},signal,sessionId,run.target,opts.sshTargets??[],{attach})
+      attach=false
       if(result?.failure){
         const message={
           'performance-config':'请核对 EvalScope 1.16.0、模型和工作目录配置。',
@@ -271,16 +301,20 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     Object.assign(run.suiteResult,{highest,firstFail,summary})
     run.status='completed';run.exitCode=0
   }
-  async function launch(sessionId,run,opts={},release) {
+  async function launch(sessionId,run,opts={},release,attach=false) {
     try {
     const executeController=new AbortController();controllers.set(run.runId,executeController)
       const signal=AbortSignal.any([lifecycle.signal,executeController.signal])
     if(run.performance?.mode==='suite'){
       try{
-        await runSuite(sessionId,run,opts,signal)
+        await runSuite(sessionId,run,opts,signal,attach)
       }catch(error){
         run.status='incomplete'
         run.error=error instanceof SuiteFailure?error.message:'EvalScope 阶段中断或证据不完整，已停止后续负载。请核对评测机产物。'
+      }
+      if(run.batchId&&lifecycle.signal.aborted){
+        active.delete(run.runId);activeSessions.delete(sessionId);controllers.delete(run.runId)
+        return
       }
       run.finishedAt=iso()
       run.logs.push(run.error||run.suiteResult.summary)
@@ -296,7 +330,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
         run.phase = phase
         const text=run.stability?{preflight:'核对长稳配置。',evaluating:'按已确认间隔发起长稳请求。',collecting:'核验时间窗口与错误统计。'}[phase]:run.performance?.mode==='fixed_prefix'?{preflight:'正在检查受信模型配置与本地 tokenizer。',evaluating:'正在执行已确认的定长前缀对照。',collecting:'正在核对组级实测证据。'}[phase]:phases[phase]
         run.logs.push(`${iso()} ${run.engine==='evalscope'?text.replace('AISBench','EvalScope'):text}`)
-      }, signal, sessionId, run.target, opts?.sshTargets ?? [], run.stability ? {stopMarker:run.stopMarker,isStopRequested:()=>active.get(run.runId)?.stopRequestedAt!=null} : undefined)
+      }, signal, sessionId, run.target, opts?.sshTargets ?? [], run.stability ? {stopMarker:run.stopMarker,isStopRequested:()=>active.get(run.runId)?.stopRequestedAt!=null} : {attach})
       const configIssue=run.performance && modelConfigIssue(result?.failure,run.modelConfig)
       if(configIssue){
         run.status='failed'
@@ -353,6 +387,10 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       } else throw new Error('invalid worker result')
     } catch {
       run.status = 'failed'; run.error = '无法确认评测执行结果。请核对评测机 Python 3、连接及本次产物；跟踪中断不代表远端任务已停止。'
+    }
+    if(run.batchId&&lifecycle.signal.aborted){
+      active.delete(run.runId);activeSessions.delete(sessionId);controllers.delete(run.runId)
+      return
     }
     release?.()
     Object.assign(run, finishCases(run))
@@ -451,6 +489,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       const current=active.get(runId)
       if(!current||current.status!=='running')throw Error('当前任务已结束或正在停止。')
       current.stopRequestedAt=iso();current.status='stopping'
+      if(current.batchId)await store(sessionId,current)
       return {accepted:true,run:clone(current),note:'当前预热或正式批次结束后停止，不再提交下一批。'}
     }
     if(!stored||stored.testType!=='stability')throw Error('当前会话未找到长稳运行。')
@@ -493,6 +532,17 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       const grant=previews.get(sessionId)
       if(!grant || grant.until<=Date.now() || grant.planId!==input.planId || grant.key!==JSON.stringify(request) || JSON.stringify(grant.frozen)!==JSON.stringify(caseCoverage)) throw new Error(request.stability?'请重新预览并确认相同长稳计划。':engine==='evalscope'?'请重新预览并确认相同 EvalScope 负载。':'请重新预览并明确确认相同目标、模型和定长负载。')
       previews.delete(sessionId)
+    }
+    if(queue?.resumeId){
+      const saved=await readRun(sessionId,queue.resumeId,true)
+      if(!saved||saved.runId!==queue.resumeId||saved.sessionId!==sessionId||saved.batchId!==queue.batchId||
+        ['projectKey','location','target','port','engine','modelConfig','dataset'].some(k=>saved[k]!==request[k])||
+        JSON.stringify(saved.performance)!==JSON.stringify(performance??undefined))throw Error('原运行与计划不匹配。')
+      if(!['running','stopping'].includes(saved.status))return saved
+      if(activeSessions.has(sessionId)||active.size>=8)throw Error('当前无法恢复跟踪。')
+      active.set(saved.runId,saved);activeSessions.add(sessionId)
+      try{await launch(sessionId,saved,opts,undefined,true);return clone(saved)}
+      finally{active.delete(saved.runId);activeSessions.delete(sessionId);controllers.delete(saved.runId)}
     }
     const runId = randomUUID(), createdAt = iso()
     const identity = {}
@@ -548,5 +598,5 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       return reviewed
     } finally { verifying.delete(runId) }
   }
-  return {start, stop, batch:queues.batch, planFixed, planPrompt, planStability, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort() }}
+  return {start, stop, batch:queues.batch, recover:queues.recover, planFixed, planPrompt, planStability, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort();return queues.drain() }}
 }

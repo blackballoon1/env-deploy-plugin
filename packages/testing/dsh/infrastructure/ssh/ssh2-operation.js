@@ -30,7 +30,7 @@ function explicitOpenRejection(error) {
 
 const canRetry = Symbol('explicit open refusal from this operation')
 
-function startChannel(lease, client, open, requestClose, { signal, openTimeout, closeTimeout, retry, describeError, onChannel }) {
+function startChannel(lease, client, open, requestClose, { signal, openTimeout, closeTimeout, retry, describeError, onChannel, onLost }) {
   return new Promise((resolve, reject) => {
     let channel
     let closeSent = false
@@ -80,6 +80,7 @@ function startChannel(lease, client, open, requestClose, { signal, openTimeout, 
     }
     const abort = () => stop(signal.reason)
     lease.onLost?.((error) => {
+      if(channel&&settled&&!closed)onLost?.(error)
       stop(error)
       release()
     })
@@ -134,7 +135,7 @@ function startChannel(lease, client, open, requestClose, { signal, openTimeout, 
  * only an explicit SSH open refusal, before returning a channel to its consumer.
  */
 export async function openSshChannel(acquire, open, requestClose, {
-  signal, openTimeout = 15_000, closeTimeout = 5_000, describeError = (error) => error.message, onChannel,
+  signal, openTimeout = 15_000, closeTimeout = 5_000, describeError = (error) => error.message, onChannel, onLost,
 } = {}) {
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted()
@@ -151,7 +152,7 @@ export async function openSshChannel(acquire, open, requestClose, {
     }
     try {
       return await startChannel(lease, client, open, requestClose, {
-        signal, closeTimeout, openTimeout, describeError, onChannel, retry: attempt === 0,
+        signal, closeTimeout, openTimeout, describeError, onChannel, onLost, retry: attempt === 0,
       })
     } catch (error) {
       signal?.throwIfAborted()
