@@ -1,12 +1,20 @@
 const choice=(...values)=>({type:'string',enum:values})
 const int=(minimum,maximum)=>({type:'integer',minimum,maximum})
 const stat=choice('avg','p50','p90','p95','p99')
-const levels={type:'array',minItems:1,maxItems:12,items:int(1,256)}
+// Older journals may omit the batch mode. Never infer ownership from the dataset.
+export function isSuiteBatch(batch){
+  return batch.mode==='evalscope'||batch.items.some(item=>item.dataset==='evalscope_suite')
+}
+
+export const suiteLimits=Object.freeze({
+  maxConcurrency:4096,maxCount:32768,maxWarmup:4096,maxRequests:262144,maxTokens:4096,maxLevels:12,
+})
+const levels={type:'array',minItems:1,maxItems:suiteLimits.maxLevels,items:int(1,suiteLimits.maxConcurrency)}
 export const suiteSchema={type:'object',additionalProperties:false,required:['strategy','source','levels'],properties:{
   strategy:choice('fixed','sla','curve'),source:choice('gsm8k','custom','aime','repeat'),levels,
   scenario:choice('natural','none','single','multi','three'),prefixes:int(2,256),share:int(1,99),
   lengths:{...levels,minItems:0,maxItems:6,items:int(64,131072)},weights:{...levels,minItems:0,maxItems:6,items:int(1,100)},
-  output:int(1,4096),exact:{type:'boolean'},thinking:{type:'boolean'},count:int(1,2048),warmup:int(0,2048),
+  output:int(1,suiteLimits.maxTokens),exact:{type:'boolean'},thinking:{type:'boolean'},count:int(1,suiteLimits.maxCount),warmup:int(0,suiteLimits.maxWarmup),
   serviceUrl:{type:'string',maxLength:128,description:'公网 IPv4 ModelArts /v2/infer/<UUID>，modelConfig 填服务模型 ID，无需映射。'},
   refine:{type:'boolean'},largeBudget:{type:'boolean',description:'允许预览超过 536870912 token 的负载，仍须确认总预算。'},
   rounds:int(1,4),ttftStat:stat,tpotStat:stat,ttft:{type:'number',minimum:0.001,maximum:3600000},
@@ -66,7 +74,7 @@ export function suiteLoad(raw){
   const warmups=levels.map(c=>adaptive?warmupCount({scenario,prefixes,lengths},c):warmup)
   const preheat=warmups.reduce((a,b)=>a+b,0)*factor+warmup*extra,total=numPrompts+preheat
   const tokens=total*(output+(lengths.length?Math.max(...lengths):0))
-  check(total<=32768,'最坏请求数超过 32768，请缩小规模。')
+  check(total<=suiteLimits.maxRequests,`最坏请求数 ${total} 超过 ${suiteLimits.maxRequests}，请缩小规模。`)
   check(tokens<=536870912||raw.largeBudget===true,'最坏预算超过 536870912 token。大负载须另传 largeBudget:true 预览并确认总预算。')
   check(source!=='aime'||total<=30,'AIME 2024 只有 30 题，预热和所有复测也占用题目，请缩小负载。')
   const suite={strategy,source,levels,scenario,prefixes,share,lengths,weights,output,exact,thinking,rounds,ttftStat,tpotStat,timeout,seed,...(adaptive?{}:{warmup})}
@@ -180,9 +188,17 @@ export function suiteSummary(load,rows,{highest,firstFail}){
   const stability=variation.length?'复测波动（阈值 < '+(s.variationPct??10)+'%）'+variation.map(v=>v.group+' '+v.verdict).join('、')+'。':'未判定稳定性。'
   return warning+label+(highest??'无')+'，首次升压超限 '+(firstFail??'未出现')+'。'+stability+'未测档位不推断。'
 }
+// JSON object order can change when the plan is persisted. Array order defines the schedule.
+export function sameSuitePlan(a,b){
+  if(a===b)return true
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false
+  const keys=Object.keys(a)
+  return keys.length===Object.keys(b).length&&keys.every(k=>Object.hasOwn(b,k)&&sameSuitePlan(a[k],b[k]))
+}
+
 export function replaySuite(p,rows){
   const load=suiteLoad(p.suite)
-  check(JSON.stringify(load)===JSON.stringify(p))
+  check(sameSuitePlan(load,p))
   const iter=schedule(load),clean=[]
   let next=iter.next()
   for(const row of rows){

@@ -1,6 +1,8 @@
 # 混合批次与性能矩阵
 
-仅使用 `run_ascend_evaluation`。先查 `options`、`catalog`、`catalog_plan`，按用户指定的模型、评测位置和已启用清单核对。若工具参数中没有 `loads`，当前版本不支持混合队列，不要用多次 start 模拟一次授权。
+仅使用 `run_ascend_evaluation`。EvalScope 多场景走[多场景批次](evalscope-suite.md#多场景批次)：`batch_plan` 和 `batch_start` 使用顶层 `suites`，每场景一个主任务。不要混传 `loads` 或 `datasets`。以下编排规则与预算上限仅适用于 `loads` 混合队列。
+
+先查 `options`、`catalog`、`catalog_plan`，按用户指定的模型、评测位置和已启用清单核对。若工具参数中没有 `loads`，当前版本不支持混合队列，不要用多次 start 模拟一次授权。
 
 ## 编排
 

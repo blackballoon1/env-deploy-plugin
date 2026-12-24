@@ -7,7 +7,7 @@ export type SuiteRow=Stage&{buckets:{tokens:number;n:number;ttft:Stats;tpot:Stat
 export const groups:Record<string,string>={natural:'自然',none:'无共享',single:'单前缀',multi:'多前缀'}
 export const fmt=(n?:number|null)=>n==null?'—':String(+n.toFixed(3))
 const stats=['avg','p50','p90','p95','p99']
-export const headers=['并发','场景','轮次','成功/请求','判定','平均输入','平均输出','输出 tok/s','总 tok/s','请求/s','缓存 %','单卡总 tok/s','单卡输出 tok/s',...['TTFT ms','TPOT ms/token','端到端 ms'].flatMap(k=>stats.map(s=>k+' '+s))]
+export const headers=['并发','场景','轮次','成功/请求','判定','平均输入','平均输出','输出 tok/s','E2E 吞吐 (tok/s)','请求/s','缓存 %','单卡总 tok/s','单卡输出 tok/s',...['TTFT ms','TPOT ms/token','端到端 ms'].flatMap(k=>stats.map(s=>k+' '+s))]
 export function cells(r:SuiteRow){
   return [String(r.c),groups[r.group],String(r.round),r.count+'/'+r.count,r.warm?'预热':r.pass===null?'测量':r.pass?'达标':'超限',
     ...[r.input,r.output,r.throughput,r.totalRate,r.rps,r.cache,r.perCard,r.perDecode].map(fmt),
@@ -24,7 +24,7 @@ export function suiteCharts(s:Record<string,unknown>){
 }
 
 export function suiteTables(s:Record<string,unknown>,formal:SuiteRow[],highest?:number|null){
-  const config=[`EvalScope 1.16.0 · ${s.source} · ${s.strategy} · ${s.scenario}`,
+  const config=['E2E 吞吐为输入与输出合计的 token/s，输出吞吐仅统计生成的 token。',`EvalScope 1.16.0 · ${s.source} · ${s.strategy} · ${s.scenario}`,
     `输入 ${String(s.lengths)||'自然'} · 权重 ${String(s.weights)||'—'} · 输出${s.exact?'目标':'上限'} ${s.output} · 思考请求${s.thinking?'开启':'关闭'}`,
     `TTFT ${s.ttftStat} ≤ ${s.ttft??'不限'} ms · TPOT ${s.tpotStat} ≤ ${s.tpot??'不限'} ms/token`,
     `总卡 ${s.cards??'未知'} · D 卡 ${s.decodeCards??'未单列'} · 预热 ${s.warmup??'随档位调整，覆盖前缀和长度桶'} · 并发 ${s.levels}`]
@@ -32,7 +32,7 @@ export function suiteTables(s:Record<string,unknown>,formal:SuiteRow[],highest?:
   const byLength={headers:['并发','场景','轮次','输入 token','样本数','实际占比 %','TTFT P95 ms','TPOT P95 ms/token'],
     rows:formal.flatMap(r=>r.buckets.map(b=>[String(r.c),groups[r.group],String(r.round),String(b.tokens),String(b.n),fmt(100*b.n/r.count),fmt(b.ttft.p95),fmt(b.tpot?.p95)]))}
   const variation={heading:'复测波动',notes:['同场景最高达标档与首轮相比的最大绝对偏差，单位 %。'],
-    tables:[{headers:['场景','判定','TTFT '+s.ttftStat,'TPOT '+s.tpotStat,'端到端 P95','请求吞吐','输出吞吐','总吞吐'],rows:[] as string[][]}]}
+    tables:[{headers:['场景','判定','TTFT '+s.ttftStat,'TPOT '+s.tpotStat,'端到端 P95','请求吞吐','输出吞吐','E2E 吞吐'],rows:[] as string[][]}]}
   if(highest!=null){
     for(const v of boundaryVariation({suite:s,groups:[...new Set(formal.map(r=>r.group))]},formal,highest)){
       variation.tables[0].rows.push([groups[v.group],v.verdict,...v.changes.map(fmt)])

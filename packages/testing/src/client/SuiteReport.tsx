@@ -52,6 +52,7 @@ export function SuiteReport({run}:{run:Run}){
   return <section>
     {config.map(line=><p key={line}>{line}</p>)}
     {stage&&<p role="status">{run.status==='incomplete'?'中断于 ':''}并发 {stage.c} · {groups[stage.group]} · 第 {stage.round} 轮 · {stage.warm?'预热':'正式'} {stage.count} 条</p>}
+    {formal.length===1&&<p><strong>E2E 吞吐 {fmt(formal[0].totalRate)} token/s</strong> · 输出吞吐 {fmt(formal[0].throughput)} token/s · E2E P95 {fmt(formal[0].e2e.p95)} ms</p>}
     <strong>{summary??`已核验 ${rows.length} 批`}</strong>
     {variation.tables[0].rows.length>0&&<><p>{variation.notes[0]}</p><div className="suite-table"><table><thead><tr>{variation.tables[0].headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{variation.tables[0].rows.map(row=><tr key={row[0]}>{row.map((v,i)=><td key={i}>{v}</td>)}</tr>)}</tbody></table></div></>}
     {formal.length>0&&<><div className="suite-table"><table><thead><tr>{headers.map(h=><th key={h}>{h}</th>)}</tr></thead>

@@ -1,3 +1,4 @@
+import {isSuiteBatch} from '../../dsh/domain/evalscope-suite.js'
 import {evaluationLoad} from '../../dsh/domain/performance-evaluation.js'
 
 export type ReuseMode='failed'|'unsubmitted'|'all'
@@ -10,16 +11,29 @@ export interface QueueScope {
   sessionId:string; modelConfig:string; location:'local'|'ssh'; target?:string; catalogVersion:string
 }
 export interface BatchRecord extends Omit<QueueScope,'sessionId'> {
-  batchId:string; sessionId?:string; port?:number; status:'running'|'stopping'|'completed'|'stopped'|'failed'|'interrupted'
-  mode?:'mixed';createdAt:string;finishedAt?:string;error?:string
-  items:{dataset:string;caseIds?:string[];load?:MixedLoad;status:'queued'|'running'|'completed'|'failed'|'incomplete'|'skipped'|'interrupted';runId?:string;error?:string}[]
+  batchId:string; sessionId?:string; port?:number; status:'queued'|'running'|'stopping'|'completed'|'stopped'|'failed'|'interrupted'|'skipped'
+  mode?:'mixed'|'evalscope';scenarioIndex?:number;scenarioCount?:number;createdAt:string;finishedAt?:string;error?:string
+  budget?:{numPrompts:number;preheat:number;total:number;tokens:number}
+  items:{dataset:string;caseIds?:string[];load?:MixedLoad|{engine:'evalscope';testType:'performance';dataset:'evalscope_suite';suite:Record<string,unknown>};reused?:boolean;status:'queued'|'running'|'completed'|'failed'|'incomplete'|'skipped'|'interrupted';runId?:string;error?:string}[]
+}
+export function batchKind(batch:BatchRecord){
+  const evalscope=isSuiteBatch(batch)
+  const performance=evalscope||batch.items.some(i=>i.load?.testType==='performance'||i.dataset==='fixed_prefix')
+  const accuracy=!evalscope&&batch.items.some(i=>i.load?.testType==='accuracy'||(!i.load&&i.dataset!=='fixed_prefix'))
+  const position=batch.scenarioCount&&batch.scenarioIndex?` ${batch.scenarioIndex}/${batch.scenarioCount}`:''
+  const label=evalscope?'EvalScope 性能场景'+position:performance&&accuracy?'精度与性能混合批次':performance?'性能批次':accuracy?'精度批次':'测试批次'
+  return {evalscope,performance,accuracy,label}
+}
+export function batchBudget(batch:BatchRecord){
+  const b=batch.budget
+  return b?`新增预算（不含复用）· 正式 ${b.numPrompts} + 预热 ${b.preheat} = ${b.total} 次 · ${b.tokens.toLocaleString('zh-CN')} token`:''
 }
 export interface QueuePlan {
   planId:string; scope:QueueScope; port?:number
   items:{dataset:string;cases:{id:string;threshold?:number|null}[]}[]
 }
 export type BatchRequest=(url:string,init:RequestInit)=>Promise<any>
-export const isBatchActive=(batch:BatchRecord)=>batch.status==='running'||batch.status==='stopping'
+export const isBatchActive=(batch:BatchRecord)=>batch.status==='queued'||batch.status==='running'||batch.status==='stopping'
 
 export function initialSelection(initial:string,initialDatasets?:string[]) {
   return [...new Set(initialDatasets??[initial])]
@@ -44,7 +58,7 @@ export function reusableDatasets(batch:BatchRecord,mode:ReuseMode) {
 // mode) rather than silently downgrading them to an ordinary performance test.
 export function checkedBatchLoad(item:BatchRecord['items'][number]):MixedLoad|undefined {
   const load=item.load
-  if(!load||typeof load!=='object'||Array.isArray(load))return
+  if(!load||typeof load!=='object'||Array.isArray(load)||'engine' in load)return
   let result:MixedLoad
   if(load.testType==='accuracy'){
     if(!['gsm8k','aime2024','aime2026'].includes(load.dataset)||item.dataset!==load.dataset)return

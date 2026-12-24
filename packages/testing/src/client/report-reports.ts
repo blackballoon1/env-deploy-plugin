@@ -1,4 +1,4 @@
-import {cells,headers,suiteCurves,suiteTables} from './suite-tables'
+import {cells,headers,suiteCurves,suiteTables,groups} from './suite-tables'
 import {groupNames,type ReportRow} from './report-model'
 import type {StabilityResult} from './stability-plan'
 
@@ -46,19 +46,33 @@ function suiteSection({config,rows,highest}:NonNullable<ReportRow['suite']>,head
   return {heading,notes,charts,tables:[variation,table,detail.byLength].filter(t=>t.rows.length)}
 }
 
+export function suiteBatchTable(rows:ReportRow[]){
+  const entries=rows.flatMap(r=>r.taskIndex&&r.verified&&r.suite?r.suite.rows.map(point=>({index:r.taskIndex,point})):[])
+  const formal=entries.map(e=>e.point)
+  if(!formal.length)return
+  return {headers:['运行序号','并发','场景','正式请求','结论','E2E 吞吐 (tok/s)','E2E P95 (ms)','TTFT P95 (ms)','TPOT P95 (ms/token)','输出 tok/s','请求/s','缓存命中率 %'],
+    rows:entries.map(({index,point:r})=>[String(index),String(r.c),groups[r.group],String(r.count),r.pass===null?'测量':r.pass?'达标':'超限',display(r.totalRate),display(r.e2e.p95),display(r.ttft.p95),display(r.tpot?.p95),display(r.throughput),display(r.rps),display(r.cache)]),
+    charts:suiteCurves({ttftStat:'p95',tpotStat:'p95'},formal)}
+}
+
 export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date()):ReportDocument{
   if(!rows.length&&!stability.length)throw Error('没有可导出的测试记录。')
   const modelIds=new Map([...new Set(rows.map(r=>r.model))].map((model,i)=>[model,`M${i+1}`]))
   const sections:Section[]=[]
-  if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集','状态','证据指标','绑定用例'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,r.dataset,r.state,r.summary,[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'无绑定用例'])}]})
+  if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集 / 运行条件','状态','实测结果','绑定用例 / 来源'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,[r.dataset,r.load].filter(Boolean).join(' · '),r.state,r.summary===r.state?'—':r.summary||'—',r.suite?(r.reused?'复用历史运行':'场景测量'):[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'—'])}]})
   const batch=rows.some(r=>r.taskIndex!=null)
+  // Independently selected runs can have different loads. List them together without drawing a shared curve.
+  const suiteTable=batch?suiteBatchTable(rows):rows.filter(r=>r.suite).length>1?
+    suiteBatchTable(rows.map((r,i)=>({...r,taskIndex:i+1}))):undefined
+  if(suiteTable)sections.push({heading:'EvalScope 并发档位汇总',notes:['每个场景和并发档单独列出，仅统计已核验的正式请求。E2E 吞吐包含输入与输出，缓存命中率取自服务上报。'],
+    tables:[{headers:suiteTable.headers,rows:suiteTable.rows}],charts:batch?suiteTable.charts:undefined})
   const caseNames=new Map<string,string>()
   const cases=rows.flatMap((r,i)=>r.caseResults?.map(c=>{
     if(!caseNames.has(c.id))caseNames.set(c.id,'C'+(caseNames.size+1))
-    return [caseNames.get(c.id)!,String(i+1),r.mode,r.dataset,{passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'}[c.status]]
+    return [caseNames.get(c.id)!,String(i+1),r.mode,r.dataset,r.load||'—',r.state,c.detail||(r.verified?r.metrics.map(m=>m.label+' '+display(m.value)+' '+m.unit).join('，'):'—'),{passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'}[c.status]]
   })??[])
   if(cases.length)sections.push({heading:'用例验收明细',notes:[`关联 ${caseNames.size} 条不同用例。编号仅在本报告内有效，重复执行分别列出。`],
-    tables:[{headers:['用例','运行序号','类型','数据集','结论'],rows:cases}]})
+    tables:[{headers:['用例','运行序号','类型','数据集','运行条件','状态','实测与要求','结论'],rows:cases}]})
   const peaks=rows.flatMap((r,i)=>{
     if(!r.verified||!r.limits||!r.samples)return []
     const peak=r.metrics.find(m=>m.label==='三组共同最高达标并发')?.value
@@ -115,6 +129,6 @@ export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],n
   sections.push(...stability.map(stabilitySection))
   const passed=rows.reduce((s,r)=>s+r.acceptance.passed,0),failed=rows.reduce((s,r)=>s+r.acceptance.failed,0),measured=rows.reduce((s,r)=>s+r.acceptance.measured,0),pending=rows.reduce((s,r)=>s+r.acceptance.unverified,0)
   return {title:batch?'昇腾大模型 POC 主任务汇总报告':'昇腾大模型 POC 测试报告',subtitle:'测试结果与客户验收记录 · 脱敏导出版',generated:`生成时间 ${now.toISOString().slice(0,19).replace('T',' ')} UTC`,sections,
-    summary:[...(batch?[`主任务共 ${rows.length} 组，未核验 ${rows.filter(r=>!r.verified).length} 组。未核验项不计入通过项。`]:[]),`本次导出精度和性能 ${rows.length} 条（其中核验证据完整 ${rows.filter(r=>r.verified).length} 条）；长稳观测 ${stability.length} 条。`,`运行内绑定验收计次：通过 ${passed}、未通过 ${failed}、仅测量 ${measured}、待核验 ${pending}。`,`判定项通过率：${percent(passed,passed+failed)}；运行项覆盖率：${percent(passed+failed+measured,passed+failed+measured+pending)}。该值不能代替按项目用例去重后的覆盖率。`,failed?'未通过记录需按其门槛复核，确认修复后再单独重测。':pending?'仍有待核验证据，不能宣称整体验收通过。':'本报告只描述已观测项目范围，不推断项目整体结果。'],
+    summary:[...(batch?[`主任务共 ${rows.length} 组，未核验 ${rows.filter(r=>!r.verified).length} 组。未核验项不计入通过项。`]:[]),`本次导出精度和性能 ${rows.length} 条（其中核验证据完整 ${rows.filter(r=>r.verified).length} 条）；长稳观测 ${stability.length} 条。`,...(passed+failed+measured+pending?[`运行内绑定验收计次：通过 ${passed}、未通过 ${failed}、仅测量 ${measured}、待核验 ${pending}。`,`判定项通过率：${percent(passed,passed+failed)}；运行项覆盖率：${percent(passed+failed+measured,passed+failed+measured+pending)}。该值不能代替按项目用例去重后的覆盖率。`]:[]),failed?'未通过记录需按其门槛复核，确认修复后再单独重测。':pending?'仍有待核验证据，不能宣称整体验收通过。':'本报告只描述已观测项目范围，不推断项目整体结果。'],
     footnotes:['模型和部署环境未被独立版本快照锁定；相同模型配置名不表示相同硬件、权重或部署状态。','长稳观测仅在勾选后附加，不作为通过项。','报告仅包含脱敏指标，不含运行编号、模型配置名、评测机地址、原始日志、路径、题面或响应文本。','证据包中的 SHA-256 只校验导出文件完整性，不证明评测结果本身的真实性。']}
 }

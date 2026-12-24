@@ -1,6 +1,6 @@
 import {useState,useRef} from 'react'
 import {workbenchFetch} from './workbench-fetch'
-import {suiteLoad} from '../../dsh/domain/evalscope-suite.js'
+import {suiteLoad,suiteLimits} from '../../dsh/domain/evalscope-suite.js'
 import './evalscope.css'
 
 type Props={sessionId:string;config:string;location:'ssh'|'local';target:string;machine:string;catalogVersion?:string;ready:boolean;configured:boolean;onSubmitted?:(id:string)=>void;refresh:()=>void}
@@ -13,12 +13,13 @@ export function EvalScopeForm({sessionId,config,location,target,machine,catalogV
   const [strategy,goal]=useState('fixed'),[source,choose]=useState('gsm8k'),[scenario,group]=useState('natural')
   const [form,set]=useState({fixed:'1',levels:'4,8,16',lengths:'4096',weights:'100',output:'128',prefixes:'8',share:'90',count:'',warmup:'',rounds:'3',variationPct:'10',ttft:'',tpot:'',ttftStat:'p95',tpotStat:'p95',cards:'',decodeCards:'',timeout:'300',seed:'1234'})
   const [exact,force]=useState(false),[thinking,think]=useState(false)
+  const [largeBudget,allowLarge]=useState(false)
   const [plan,review]=useState<{id:string;key:string;note:string}>()
   const [error,warn]=useState(''),[busy,wait]=useState(false),pending=useRef(false)
   const fixed=scenario!=='natural',multi=['three','multi'].includes(scenario)
   const optional=(name:keyof typeof form)=>form[name]?{[name]:Number(form[name])}:{}
   const suite={strategy,source,scenario,levels:values(strategy==='fixed'?form.fixed:form.levels),
-    output:Number(form.output),exact,thinking,timeout:Number(form.timeout),seed:Number(form.seed),
+    output:Number(form.output),exact,thinking,timeout:Number(form.timeout),seed:Number(form.seed),...(largeBudget&&{largeBudget:true}),
     ...(fixed&&{lengths:values(form.lengths),weights:values(form.weights)}),
     ...(multi&&{prefixes:Number(form.prefixes)}),...(fixed&&scenario!=='none'&&{share:Number(form.share)}),
     ...optional('count'),...optional('warmup'),...optional('cards'),...optional('decodeCards'),
@@ -65,6 +66,7 @@ export function EvalScopeForm({sessionId,config,location,target,machine,catalogV
       </div>
       <small>{source==='repeat'?'重复输入可能命中缓存，仅用于诊断。':source==='aime'?'锁定版 AIME 共 30 题，预热也占用题目。':(source==='gsm8k'?'gsm8k.jsonl · question 字段':'prompts.jsonl · prompt 字段')+(fixed?' · 需要本地分词器和聊天模板。混长按最短输入规划共享前缀。':' · 每次请求使用不同题面。')}</small>
       <h4>并发与预算</h4>
+      <p>单档并发 1–{suiteLimits.maxConcurrency}，每组正式请求最多 {suiteLimits.maxCount} 条，预热最多 {suiteLimits.maxWarmup} 条。</p>
       <div className="suite-fields">
         {strategy==='fixed'?field('fixed','并发数'):field('levels','递增档位','4,8,16',true)}
         {field('count','每组正式请求','当前并发 × 4')}{field('warmup','每组预热','覆盖并发上界及前缀')}
@@ -75,7 +77,12 @@ export function EvalScopeForm({sessionId,config,location,target,machine,catalogV
       <div className="suite-fields">{field('ttft','TTFT 上限 ms','不限')}{stat('ttftStat')}{field('tpot','TPOT 上限 ms/token','不限')}{stat('tpotStat')}</div>
       <details><summary>高级设置 · 卡数、超时与随机种子</summary><div className="suite-fields">{field('cards','推理总卡数','可选')}{field('decodeCards','PD 分离 D 卡数','混部留空')}{field('timeout','单请求超时（秒）')}{field('seed','种子')}</div></details>
     </fieldset>
-    {issue?<p role="status">{issue}</p>:<p>最多 {load?.total} 次请求，含 {load?.preheat} 次预热。失败即停，独立计量。</p>}
+    {(largeBudget||issue.includes('largeBudget'))&&<label><input type="checkbox" checked={largeBudget} disabled={busy} onChange={e=>allowLarge(e.target.checked)}/>允许预览超过 536870912 token 的预算，执行前仍需确认</label>}
+    {issue?<p role="status">{issue}</p>:load&&<>
+      <p>各档每组正式请求 {load.counts.join(' / ')} 条。最多 {load.total} 次请求，含 {load.preheat} 次预热。失败即停，独立计量。</p>
+      {!fixed&&source!=='repeat'&&<p>自然长度需至少 {load.total} 条不重复题面，含预热和复测。</p>}
+      {load.concurrency>=512&&<p>高并发测试前请核对评测机的文件描述符、内存、网络和服务连接上限。请求超时可在高级设置调整。</p>}
+    </>}
     {!approved&&<button disabled={disabled} className="secondary-button">预览测试计划</button>}
     {approved&&<div className="suite-review"><strong>{machine} · {config}</strong><p>{approved.note}</p>
       <button type="button" className="secondary-button" onClick={()=>review(undefined)}>取消</button>

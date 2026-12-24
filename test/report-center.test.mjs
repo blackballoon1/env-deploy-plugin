@@ -253,6 +253,35 @@ test('built-in ramp delivery keeps per-scenario SLA breaches and request evidenc
   assert.deepEqual(section.charts.find(c=>c.title.startsWith('单前缀 · 平均 TTFT')).points,[{c:1,v:1},{c:2,v:3}])
 })
 
+test('performance case details use the measured metric and its own rule, never the stored verdict',()=>{
+  const run=perf()
+  run.catalogVersion=secret
+  const cases=[1,2].map(value=>({
+    id:'PRIVATE_'+value,kind:'performance',status:'passed',reason:secret,metrics:[{metric:'output_throughput',value:999}],
+    performanceRule:{...run.performance,dataset:run.dataset,inputLength:'natural',metrics:['output_throughput'],
+      thresholds:[{metric:'output_throughput',op:'>=',value}]},
+  }))
+  run.caseCoverage={testType:'performance',planned:2,catalogVersion:secret,modelConfig:secret,cases}
+  const [report]=sanitizedReport([row(run)])
+  assert.deepEqual(report.用例明细.map(c=>c.结论),['通过','未通过'])
+  assert.match(report.用例明细[1].核验详情,/输出吞吐 1 token\/s，要求 输出吞吐 ≥ 2/)
+  assert.doesNotMatch(JSON.stringify(report.用例明细),/PRIVATE|SENSITIVE|999/)
+})
+
+test('JSON keeps each case verdict and threshold across retries without leaking case IDs',()=>{
+  const run=accuracy()
+  const binding=run.caseCoverage
+  binding.cases.push({...binding.cases[0],id:'PRIVATE_CASE',threshold:50})
+  binding.planned=2
+  const rows=sanitizedReport([row(run),row({...run,runId:'retry'})])
+  assert.deepEqual(rows[0].用例明细,[
+    {用例:'C1',结论:'未通过',核验详情:'准确率 50%，要求 ≥ 60%'},
+    {用例:'C2',结论:'通过',核验详情:'准确率 50%，要求 ≥ 50%'},
+  ])
+  assert.deepEqual(rows[1].用例明细,rows[0].用例明细)
+  assert.doesNotMatch(JSON.stringify(rows),/SENSITIVE|PRIVATE_CASE|retry/)
+})
+
 test('one batch report preserves order, deduplicates cases and excludes unrelated evidence',async()=>{
   const good={...accuracy(),batchId:'b'}
   const batch={batchId:'b',modelConfig:secret,catalogVersion:secret,location:'ssh',target:secret,items:[

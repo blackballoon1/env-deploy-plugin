@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-ascend-test",
-  "version": "0.1.2",
+  "version": "0.1.5",
   "description": "独立的 POC 测试与验收工作台",
   "type": "module",
   "main": "./dsh/host.js",

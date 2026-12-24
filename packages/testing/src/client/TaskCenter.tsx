@@ -1,11 +1,13 @@
-import {useEffect,useRef,useState,type ReactNode} from 'react'
+import {Fragment,useEffect,useRef,useState,type ReactNode} from 'react'
 import {Activity, CircleCheck, ListChecks, Plus, RefreshCw, Search, TriangleAlert, X} from 'lucide-react'
 import type {Run} from './TestingPanel'
-import {isBatchActive,type BatchRecord} from './accuracy-queue'
+import {batchKind,isBatchActive,type BatchRecord} from './accuracy-queue'
+import {groups} from './suite-tables'
+import {reportRows,suiteItem} from './report-model'
 import './task-center.css'
 
-const states:Record<string,string>={running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
-const types:Record<string,string>={batch:'多用例任务',accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
+const states:Record<string,string>={queued:'等待中',skipped:'已跳过',running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
+const types:Record<string,string>={batch:'全部批次',accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
 const phases:Record<string,string>={submitted:'已提交',preflight:'环境预检',evaluating:'正在评测',collecting:'结果核验'}
 const datasets:Record<string,string>={evalscope_suite:'EvalScope 性能',fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
 const cards=[['','全部任务',ListChecks],['running','执行中',Activity],['completed','已完成',CircleCheck],['attention','需关注',TriangleAlert]] as const
@@ -16,7 +18,7 @@ interface Summary {
 interface Props {
   openBatch?:(id:string)=>void
   submission?:{id:string;batch:boolean}
-  runs?:Run[]; batches:BatchRecord[]; batchView:ReactNode; projectView:ReactNode
+  runs?:Run[]; batches:BatchRecord[]; batchView:(id?:string)=>ReactNode; projectView:ReactNode
   modelLabel:(key:string)=>string; machineLabel:(key:string,port?:number)=>string
   refresh:()=>void; create:()=>void; open:(id:string)=>boolean; stop?:(run:Run)=>void
 }
@@ -37,11 +39,11 @@ export function TaskCenter(props:Props){
     {props.submission&&<p role="status" className="tc-note">已提交{props.submission.batch?'批次':'任务'} · {props.submission.id}</p>}
     <div className="tc-tabs" role="group" aria-label="任务范围">
       {['本会话任务','批次任务','项目任务'].map((name,index)=><button key={name} aria-pressed={tab===index} onClick={()=>setTab(index)}>{name}
-        {index===1&&active>0&&<small>{active} 执行中</small>}</button>)}
+        {index===1&&active>0&&<small>{active} 进行中或排队</small>}</button>)}
     </div>
     {tab===0?<><p className="tc-note">本会话运行记录 · 按主任务和最近加载的独立运行统计</p>
       {props.runs&&<TaskList rows={tasks} open={props.open} session={props}/>}</>:
-      tab===1?props.batches.length?props.batchView:<p className="tc-empty">本会话暂无批次任务</p>:props.projectView}
+      tab===1?props.batches.length?props.batchView():<p className="tc-empty">本会话暂无批次任务</p>:props.projectView}
   </section>
 }
 function matches(status:string,filter:string){
@@ -61,11 +63,17 @@ function shortDate(value:string){
 export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open'];session?:Props;at?:string}){
   const [query,setQuery]=useState(''),[type,setType]=useState(''),[status,setStatus]=useState(''),[order,setOrder]=useState('new')
   const [selected,setSelected]=useState('')
+  const [expanded,setExpanded]=useState('')
   const local=new Map(session?.runs?.map(run=>[run.runId,run]))
   const parents=new Map(session?.batches.map(b=>[b.batchId,b]))
   const model=(r:Summary)=>r.modelConfig?(session?.modelLabel(r.modelConfig)??r.modelConfig):'未知模型'
-  const scoped=rows.filter(r=>(!type||r.testType===type)&&
-    [model(r),r.modelConfig,r.runId,dataset(r,local.get(r.runId)),r.dataset,r.engine,parents.get(r.runId)?.items.map(item=>item.dataset+' '+item.runId).join(' ')].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const scoped=rows.filter(r=>{
+    const batch=parents.get(r.runId),kind=batch&&batchKind(batch)
+    if(type&&r.testType!==type&&!((type==='performance'||type==='accuracy')&&kind?.[type]))return false
+    if(!query.trim())return true
+    return [model(r),r.modelConfig,r.runId,dataset(r,local.get(r.runId)),r.dataset,r.engine,kind?.label,
+      batch?.items.map(item=>[item.dataset,item.runId,suiteItem(item)?.label].join(' ')).join(' ')].join(' ').toLowerCase().includes(query.trim().toLowerCase())
+  })
   const visible=scoped.filter(r=>matches(r.status,status))
     .sort((a,b)=>(Date.parse(b.createdAt)-Date.parse(a.createdAt))*(order==='new'?1:-1))
   const current=rows.find(r=>r.runId===selected)
@@ -76,7 +84,7 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
     <div className="tc-list">
       <div className="tc-tools">
         <label><Search size={16}/><input type="search" aria-label="搜索任务" placeholder="搜索模型、数据集或运行 ID" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-        <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).filter(([key])=>session||key!=='batch').map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="任务状态" value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option>{Object.entries({...states,attention:'需关注'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="时间排序" value={order} onChange={e=>setOrder(e.target.value)}><option value="new">最新优先</option><option value="old">最早优先</option></select>
       </div>
@@ -87,12 +95,17 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
           const done=batch.items.filter(i=>i.status==='completed').length
           const cases=new Set(batch.items.flatMap(i=>i.caseIds??[])).size
           const show=()=>session?.openBatch?.(batch.batchId)
-          return <div key={r.runId} className="tc-grid tc-row">
-            <button className="tc-name" onClick={show}><strong>{model(r)}</strong><small>已完成 {done}/{batch.items.length} 组{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
-            <span>多用例任务</span><div><Badge status={r.status}/></div>
+          const {evalscope,label}=batchKind(batch)
+          const current=batch.items.find(i=>i.status==='running')
+          const title=evalscope?suiteItem(current??batch.items[0])?.title:undefined
+          const concurrency=current&&suiteItem(current)?.plan.concurrency
+          const shown=expanded===r.runId
+          return <Fragment key={r.runId}><div className="tc-grid tc-row">
+            <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong>{shown?'▾':'▸'} {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
+            <span>{label}</span><div><Badge status={r.status}/>{concurrency&&<small>当前并发 {concurrency}</small>}</div>
             <time dateTime={r.createdAt}>{shortDate(r.createdAt)}</time>
             <div className="tc-actions"><button onClick={show}>汇总报告</button></div>
-          </div>
+          </div>{shown&&session?.batchView(r.runId)}</Fragment>
         }
         const run=local.get(r.runId)
         const info=[dataset(r,run),r.engine,run?.performance&&`${run.performance.concurrency} 并发`,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
@@ -128,6 +141,7 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
   const [missing,setMissing]=useState(false)
   useEffect(()=>{const node=dialog.current!;node.showModal();return ()=>node.close()},[])
   const active=row.status==='running'||row.status==='stopping'
+  const suite=run?.dataset==='evalscope_suite'&&run.sessionId?reportRows([run],run.sessionId)[0]?.suite:undefined
   const end=row.finishedAt??(active?at??new Date().toISOString():'')
   const seconds=Math.floor((Date.parse(end)-Date.parse(row.createdAt))/1000)
   return <dialog ref={dialog} className="tc-drawer" aria-label="任务详情" onCancel={close}>
@@ -135,6 +149,7 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
     <div className="tc-body"><h3>{model}</h3><Badge status={row.status}/>
     {active&&row.phase&&<p>{phases[row.phase]}</p>}
     {run?.suiteResult?.summary&&<p>{run.suiteResult.summary}</p>}
+    {suite?.rows.map(point=><p key={point.index}>并发 {point.c} · {groups[point.group]} · 第 {point.round} 轮 · E2E 吞吐 {Number(point.totalRate.toFixed(3))} token/s · 输出吞吐 {Number(point.throughput.toFixed(3))} token/s</p>)}
     {run&&active&&(run.suiteProgress?<p>并发 {run.suiteProgress.c} · {run.suiteProgress.group} · 第 {run.suiteProgress.round} 轮 · {run.suiteProgress.warm?'预热':'正式'} {run.suiteProgress.count} 条，已核验 {run.suiteResult?.rows.length??0} 批</p>:run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
     {run&&!active&&run.progress&&<p>已尝试 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
     {run?.evidence?.valid!=null&&<p>有效样本 {run.evidence.valid} 题{run.evidence.expected!=null&&` · 预期 ${run.evidence.expected} 题`}</p>}

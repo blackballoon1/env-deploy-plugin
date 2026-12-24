@@ -28,6 +28,53 @@ class Metrics:
 
 
 class SuiteTests(unittest.TestCase):
+    def test_large_stage_limits_and_file_descriptors(self):
+        from types import SimpleNamespace
+        args = dict(model='demo', url='http://localhost/v1/chat/completions')
+        point = dict(c=4096, count=32768, cursor=0, warm=False)
+        load = dict(total=262144, identity=None, suite=dict(source='repeat', lengths=[], output=128))
+        def inputs(**updates):
+            payload = dict(cwd='.', performance=dict(load, point={**point, **updates}))
+            return worker['suite_inputs'](payload, args)
+        with patch.dict(worker['suite_inputs'].__globals__, check_socket_capacity=lambda c: None):
+            self.assertEqual(len(inputs()[0]), 32768)
+            self.assertEqual(len(inputs(warm=True, count=4096)[0]), 4096)
+            for bad in (dict(c=4097), dict(count=32769), dict(count=4097, warm=True), dict(count=4095)):
+                with self.assertRaises(ValueError):
+                    inputs(**bad)
+            load['total'] += 1
+            with self.assertRaises(ValueError):
+                inputs()
+        resource = SimpleNamespace(RLIMIT_NOFILE=7, RLIM_INFINITY=-1, getrlimit=lambda key: (512, 1024))
+        with patch.dict('sys.modules', resource=resource), patch('sys.platform', 'linux'), patch('os.listdir', return_value=['0','1','2','3']):
+            with self.assertRaises(worker['DirectError']) as caught:
+                worker['check_socket_capacity'](768)
+            self.assertEqual(caught.exception.result,dict(failure='suite-fds',target=768,actual=509))
+
+    def test_768_concurrency_verifies_all_3072_sqlite_rows_and_rejects_extras(self):
+        n = 3072
+        key = 'parallel_768_number_3072'
+        class LargeMetrics(Metrics):
+            def to_dict(self):
+                return {**super().to_dict(), 'Concurrency':768, 'Total Requests':n, 'Success Requests':n}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            out = root / 'raw' / key
+            out.mkdir(parents=True)
+            texts = [str(i) for i in range(n)]
+            def collect():
+                return worker['suite_collect'](root, {key:{'metrics':LargeMetrics()}},
+                    dict(point=dict(c=768,count=n),suite=dict(output=3,exact=True)),texts,None,'a'*64)
+            with closing(sqlite3.connect(out / 'benchmark_data.db')) as db:
+                db.execute('CREATE TABLE result(success,is_stream,prompt_tokens,completion_tokens,first_chunk_latency,latency,cached_tokens,request)')
+                db.executemany('INSERT INTO result VALUES(1,1,100,3,0.1,0.2,0,?)',
+                               [(json.dumps(dict(messages=[dict(role='user',content=x)])),) for x in texts])
+                db.commit()
+                self.assertEqual(collect()['point']['success'],n)
+                db.execute('INSERT INTO result SELECT * FROM result LIMIT 1')
+                db.commit()
+                self.assertEqual(collect()['failure'],'suite-length')
+
     def test_direct_fixed_questions_and_template(self):
         import base64
         import sys

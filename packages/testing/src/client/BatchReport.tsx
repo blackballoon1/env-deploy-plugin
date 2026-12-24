@@ -1,12 +1,14 @@
-﻿import type {BatchRecord} from './accuracy-queue'
+import {batchKind,batchBudget,type BatchRecord} from './accuracy-queue'
 import type {Run} from './TestingPanel'
-import {batchRows,acceptanceText} from './report-model'
+import {batchRows,acceptanceText,suiteItem} from './report-model'
+import {suiteBatchTable} from './report-reports'
 import {DeliveryPanel} from './DeliveryPanel'
 
 export function BatchReport({batch,runs,sessionId,onOpenRun}:{
   batch:BatchRecord;runs:Run[];sessionId:string;onOpenRun:(id:string)=>void
 }){
   const rows=batchRows(batch,runs,sessionId)
+  const evalscope=batchKind(batch).evalscope,table=suiteBatchTable(rows)
   const done=rows.filter(row=>row.verified).length
   const cases=new Set(rows.flatMap(row=>row.caseResults?.map(c=>c.id)??[]))
   const totals=rows.flatMap(row=>row.caseResults??[]).map(c=>c.status)
@@ -14,15 +16,19 @@ export function BatchReport({batch,runs,sessionId,onOpenRun}:{
   return <section className="surface report-center">
     <header className="card-header"><h2>主任务汇总报告</h2><span>{new Date(batch.createdAt).toLocaleString()}</span></header>
     <div className="rc-body">
-      <strong>{batch.modelConfig} · 已核验 {done}/{rows.length} 组 · 关联 {cases.size} 条用例</strong>
-      <div>验收计次 · 通过 {count('passed')} · 未通过 {count('failed')} · 仅测量 {count('measured')} · 待核验 {count('unverified')}</div>
+      <strong>{batch.modelConfig} · 已核验 {done}/{rows.length} 组 · {evalscope?suiteItem(batch.items[0])?.title:`关联 ${cases.size} 条用例`}</strong>
+      {evalscope?<div>{batchBudget(batch)}</div>:<div>验收计次 · 通过 {count('passed')} · 未通过 {count('failed')} · 仅测量 {count('measured')} · 待核验 {count('unverified')}</div>}
       <progress value={done} max={rows.length||1} aria-label="已核验子任务"/>
       {done<rows.length&&<p role="status">本次汇总包含未完成或缺少证据的子任务，仅列出其状态，不计入通过项。</p>}
+      {table&&<div className="suite-table"><table><caption>正式测量 · E2E 吞吐含输入和输出，缓存命中率仅取服务上报，未上报显示为 —</caption>
+        <thead><tr>{table.headers.map(h=><th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{table.rows.map((values,i)=><tr key={i}>{values.map((v,j)=><td key={j}>{v}</td>)}</tr>)}</tbody>
+      </table></div>}
       <DeliveryPanel rows={rows} stability={[]} batch/>
-      {rows.map(row=><article className="rc-item" key={row.taskIndex}>
-        <div className="rc-bar"><strong>{row.taskIndex}. {row.mode} · {row.dataset}</strong><span>{row.state}</span></div>
-        <div>{row.load} {row.summary}</div><div>{acceptanceText(row.acceptance)}</div>
-        <small>{row.caseResults?.map(c=>c.id+' '+({passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'}[c.status])).join('、')}</small>
+      {rows.map((row,i)=><article className="rc-item" key={row.taskIndex}>
+        <div className="rc-bar"><strong>{row.taskIndex}. {row.mode}{evalscope?(batch.items[i].reused?' · 复用历史运行':''):` · ${row.dataset}`}</strong><span>{row.state}</span></div>
+        <div>{row.load} {row.summary}</div>{!evalscope&&<div>{acceptanceText(row.acceptance)}</div>}
+        <small>{row.caseResults?.map(c=>[c.id,c.detail].filter(Boolean).join(' · ')+' '+({passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'}[c.status])).join('、')}</small>
         {row.id&&<button className="secondary-button" onClick={()=>onOpenRun(row.id)}>查看子任务</button>}
       </article>)}
     </div>

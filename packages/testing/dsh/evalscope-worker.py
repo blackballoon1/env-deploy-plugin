@@ -20,6 +20,11 @@ AIME = 'evalscope_aime2024'
 AIME_SHA256 = '9caf1c9710b8f7c32fe4718c6d5759ad56fdc77c56ccb055ee4bffe87978f507'
 PROMPT = 'Explain how a rainbow forms in three short sentences.'
 MAX_TOKENS = 128
+# Suite stages have separate limits from the legacy prompt benchmark.
+SUITE_CONCURRENCY = 4096
+SUITE_COUNT = 32768
+SUITE_WARMUP = 4096
+SUITE_TOTAL = 262144
 
 
 def require(condition):
@@ -321,9 +326,33 @@ def context_limit(args, required):
         client.close()
 
 
+def check_socket_capacity(concurrency):
+    # A streaming request needs at least one socket. Do not change system limits.
+    if sys.platform != 'linux':
+        return
+    import resource
+    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY:
+        return
+    try:
+        # listdir also opens a temporary descriptor for the directory.
+        used = len(os.listdir('/proc/self/fd')) - 1
+    except OSError:
+        used = 0
+    available = max(0, soft - used)
+    if available < concurrency:
+        raise DirectError('suite-fds', target=concurrency, actual=available)
+
+
 def suite_inputs(payload, args):
     load = payload['performance']
     s, point = load['suite'], load['point']
+    n, start = point['count'], point['cursor']
+    limit = SUITE_WARMUP if point.get('warm') else SUITE_COUNT
+    require(all(type(x) is int for x in (point['c'], n, start, load['total'], s['output'])))
+    require(1 <= point['c'] <= SUITE_CONCURRENCY and point['c'] <= n <= limit and
+            0 <= start < start + n <= load['total'] <= SUITE_TOTAL and 1 <= s['output'] <= 4096)
+    check_socket_capacity(point['c'])
     cwd = Path(payload['cwd'])
     try:
         if s.get('serviceUrl') and s['lengths'] and s['source'] == 'gsm8k':
@@ -336,9 +365,6 @@ def suite_inputs(payload, args):
     except Exception as exc:
         raise DirectError('direct-corpus') from exc
     digest = hashlib.sha256(json.dumps([args['model'], args['url'], corpus, s], sort_keys=True).encode())
-    n, start = point['count'], point['cursor']
-    require(1 <= point['c'] <= 256 and point['c'] <= n <= 2048 and
-            0 <= start < start + n <= load['total'] <= 32768 and 1 <= s['output'] <= 4096)
     lengths = None
     if s['lengths']:
         problem = 'direct-model'
@@ -398,7 +424,7 @@ def suite_collect(root, results, load, prompts, lengths, identity):
     with closing(sqlite3.connect(db.as_uri()+'?mode=ro', uri=True)) as conn:
         for ok, stream, a, b, t, d, cached, request in conn.execute(
                 'SELECT success,is_stream,prompt_tokens,completion_tokens,first_chunk_latency,'
-                'latency,cached_tokens,request FROM result LIMIT 2049'):
+                'latency,cached_tokens,request FROM result LIMIT ?', (n + 1,)):
             require(ok == stream == 1 and type(a) is int and a > 0 and type(b) is int and 1 <= b <= s['output'])
             msg, = json.loads(request, object_pairs_hook=unique)['messages']
             k = (msg['content'], a if lengths else None)
@@ -467,7 +493,10 @@ def run_stage(payload, emit):
         prompts, lengths, identity = suite_inputs(payload, args)
         failure = 'suite-write'
         source = root / 'input.txt'
-        source.write_text('\n'.join(prompts)+'\n', encoding='utf-8')
+        with source.open('w', encoding='utf-8') as stream:
+            for prompt in prompts:
+                stream.write(prompt)
+                stream.write('\n')
         failure = 'performance-config'
         args.pop('prompt')
         if lengths is None:

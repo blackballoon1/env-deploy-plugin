@@ -31,6 +31,12 @@ dsh plugin --profile desktop add ./dsh-plugin-ascend-test.tgz --offline
 4. 对话提供 ModelArts 服务 URL 做性能摸高时，使用 [llm-serving-perf 的 DSH 适配版](skills/llm-serving-perf/SKILL.md)。直连使用已登记的 SSH 评测机，可免配模型映射和 Host 工作目录。性能页可选 AISBench 自然长度、内置三组定长对照、SLA 并发摸高或 EvalScope 重复提示词与 AIME 2024 真实题面。EvalScope 适配 `evalscope[perf]==1.16.0`、Python ≥3.11，映射模式需在 Host 指定 `DSH_EVALSCOPE_CWD` 和可选 `DSH_EVALSCOPE_PYTHON`（均为评测机绝对路径）。模型目录映射、无鉴权直连与流式 usage 要求见[评测 Skill](skills/vllm-ascend-test-execution/SKILL.md)。ACSBench 等未接入工具仅可登记已有外部报告。
 5. 「测试报告」基于本会话最近 30 条运行记录，核对指标证据并按已知参数分组；相同参数不代表同一硬件或模型版本。可导出脱敏 JSON 或将分析摘要插入对话，草稿不会自动发送。同页「客户交付」可在本地生成 Word、图片版 PDF 和包含结构化摘要及 SHA-256 校验和的脱敏证据包。长稳报告单独勾选后附加，取本会话已加载的全部长稳记录。验收率按本次运行计次，不能代替按清单 ID 去重的项目覆盖率。
 
+## EvalScope 多场景性能测试
+
+固定并发或多档曲线可在对话中一次预览多个场景。例如：「同一评测机和服务，分别测无共享前缀和单前缀共享 90%，每组并发 8、16，每档正式请求数为并发的 3 倍。只预览，不启动。」核对两个主任务、四个子任务、144 次正式请求及另计的预热请求。SLA 自动摸高请单独预览。
+
+确认后按场景和档位串行执行。在「任务中心 → 本会话任务」点击模型名展开各档，选择「汇总报告」查看本场景。要导出全部档位，在「测试报告」选择主任务。E2E 吞吐包含输入和输出，输出吞吐仅统计生成的 token。复用条件和停止范围见[场景批次说明](skills/vllm-ascend-test-execution/evalscope-suite.md#多场景批次)。
+
 ## 源码开发
 
 在仓库根目录用 Node.js 24 运行 `npm ci --ignore-scripts`、`npm run build:testing`。交付前指定新的空目录为 `SPLIT_OUTPUT` 并运行 `npm run verify:packages`。

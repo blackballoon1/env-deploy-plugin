@@ -56,6 +56,8 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
     assert.match(perf,/ask_user_question/)
     assert.match(perf,/安装并校验（推荐）/)
     assert.match(perf,/稍后补充（推荐）/)
+    assert.match(perf,/无需比对线上与本地文件版本/)
+    assert.doesNotMatch(perf,/核实模型版本和分词器来源|线上模型的分词器和聊天模板从哪里获取/)
     assert.match(perf,/安装授权与推理授权分开/)
     await unload(remove)
     assert.equal([...skills.map.values()].some(skill=>skill.name==='llm-serving-perf'),remove!=='test')

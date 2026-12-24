@@ -9,6 +9,11 @@
 | [模型部署](packages/deployment/README.md) | `dsh-plugin-ascend-deploy` | 官方方案、SSH、脚本、监控、日志诊断和推理验收 |
 | [POC 测试](packages/testing/README.md) | `dsh-plugin-ascend-test` | 用例与覆盖、独立评测机、AISBench 精度和性能测试、长稳记录 |
 
+## 0.1.5 使用入口
+
+- **部署到华为云**：按 [ModelArts 指南](packages/deployment/README.md)准备镜像和权重，创建在线推理服务并验收。普通 SSH 服务器仍走原部署流程。
+- **比较多个性能场景**：参考[多场景预览示例](docs/user/测试插件使用指南.md#一次提交多个性能场景)，先核对各档正式请求和预热预算，再确认执行。在「任务中心」展开模型名查看进度，到「测试报告」选择主任务导出整组结果。
+
 ## 快速更新（0.1.2 起）
 
 在 DSH 说 **「更新昇腾插件」**，只更新已安装且启用的昇腾插件。也可以说「更新部署插件」或「更新测试插件」。

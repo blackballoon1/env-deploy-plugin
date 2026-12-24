@@ -1,4 +1,4 @@
-import {schedule,verifyPoint,suiteNote,suiteSummary} from './domain/evalscope-suite.js'
+import {schedule,verifyPoint,suiteNote,suiteSummary,suiteLimits} from './domain/evalscope-suite.js'
 import {stabilityLoad,stabilityResult,stabilityProgress,maxRequests} from './domain/stability.js'
 import { bindCases, finishCases, verifiedScore, verifiedSplitLabel } from './case-coverage.js'
 import { createEvaluationLeases } from './domain/evaluation-leases.js'
@@ -229,6 +229,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
           'suite-transformers':'评测解释器无法导入 transformers.AutoTokenizer，请核对虚拟环境及依赖版本。',
           'suite-context':'服务上下文上限不足以容纳输入和输出。',
           'suite-quantity':'自然长度题面数不足以覆盖预热和正式请求。',
+          'suite-fds':'评测进程可用文件描述符不足，请核对评测机的 ulimit -n。',
           'direct-tokenizer':'请在评测机 EvalScope 工作目录 tokenizers/<服务模型 ID>/ 准备匹配的快速分词器和聊天模板。',
           'suite-data':'批次参数或题集读取失败，请核对计划和评测机文件。',
           'suite-pool':'可用语料不足 32 token，请补充有效题面。',
@@ -249,9 +250,9 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
         let detail=['suite-prefix','suite-input'].includes(failure)&&[sample,target,actual].every(Number.isSafeInteger)
           &&sample>0&&sample<=point.count&&target>0&&target<=131072&&actual>=0&&actual<=10000000
           ?`第 ${sample} 条目标 ${target}，最接近 ${actual}，偏差 ${actual-target} token。`:''
-        if(['suite-context','suite-quantity'].includes(failure)&&[target,actual].every(Number.isSafeInteger)
-          &&actual>=0&&actual<target&&target<=135168){
-          detail=`需要 ${target}，实际 ${actual} ${failure==='suite-context'?'token':'条'}。`
+        const limit=failure==='suite-context'?135168:failure==='suite-quantity'?suiteLimits.maxRequests:failure==='suite-fds'?suiteLimits.maxConcurrency:0
+        if([target,actual].every(Number.isSafeInteger)&&actual>=0&&actual<target&&target<=limit){
+          detail=`需要 ${target}，实际 ${actual} ${failure==='suite-context'?'token':failure==='suite-fds'?'个':'条'}。`
         }
         throw new SuiteFailure(`并发 ${point.c} · 第 ${point.round} 轮${point.warm?'预热':'正式'}。${reason}${detail}`)
       }
@@ -435,11 +436,11 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
   const lease=createEvaluationLeases()
   const describeModel=name=>evaluationCatalog(rootDir).find(m=>m.name===name)
   const reserve=(scope,opts)=>lease(scope,opts.sshTargets?.find(m=>m.target===scope.target),describeModel(scope.modelConfig))
-  const queues=createAccuracyBatches({folder,signal:lifecycle.signal,validatedRequest,describeModel,reserve,
+  const queues=createAccuracyBatches({folder,signal:lifecycle.signal,validatedRequest,describeModel,reserve,getRun:get,
     busy:id=>activeSessions.has(id)||active.size>=8,submit,grantPreview,previews})
   // The public start never forwards a caller-supplied queue ticket or callback.
   async function start(sessionId,input,opts={}) {
-    if(queues.has(sessionId)) throw Error('本会话已有精度队列，不能同时提交单项任务。')
+    if(queues.has(sessionId)) throw Error('本会话已有测试队列，不能同时提交单项任务。')
     return submit(sessionId,input,opts)
   }
   async function stop(sessionId,runId,{confirmed=false,sshTargets=[]}={}){
@@ -488,7 +489,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     const {engine}=request
     const caseCoverage = request.stability||engine==='evalscope'?undefined:catalog && (performance ? bindPerformanceCases(catalog,input) : bindCases(catalog,dataset,modelConfig,input))
     // A private batch ticket is issued only after revalidating the entire frozen matrix.
-    if(request.stability||(fixed&&!queue)||engine==='evalscope'){
+    if(request.stability||((fixed||engine==='evalscope')&&!queue)){
       const grant=previews.get(sessionId)
       if(!grant || grant.until<=Date.now() || grant.planId!==input.planId || grant.key!==JSON.stringify(request) || JSON.stringify(grant.frozen)!==JSON.stringify(caseCoverage)) throw new Error(request.stability?'请重新预览并确认相同长稳计划。':engine==='evalscope'?'请重新预览并确认相同 EvalScope 负载。':'请重新预览并明确确认相同目标、模型和定长负载。')
       previews.delete(sessionId)

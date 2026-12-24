@@ -3,6 +3,8 @@ import {useLayoutEffect,useRef,useState} from 'react'
 import {batchDuration,checkedBatchLoad,initialSelection,isBatchActive,previewAccuracy,reusableDatasets,reusableLoads,startAccuracy,stopAccuracy,type BatchRecord,type BatchRequest,type QueuePlan,type QueueScope,type ReuseMode} from './accuracy-queue'
 import './accuracy-batch.css'
 import {accuracyBoard} from './accuracy-board'
+import {batchBudget,batchKind} from './accuracy-queue'
+import {suiteItem} from './report-model'
 import type {Catalog,Coverage} from './CaseCatalogPanel'
 export {isBatchActive,reusableLoads,type BatchRecord,type MixedLoad,type ReuseMode} from './accuracy-queue'
 
@@ -14,6 +16,7 @@ interface Props extends Shared {
   ready:boolean;lock:(locked:boolean)=>void
 }
 interface CenterProps extends Shared {
+  embedded?:string
   sessionId?:string;batches:BatchRecord[];catalogVersion?:string;blocked?:boolean
   onOpenBatch?:(id:string)=>void
   onOpenRun?:(id:string)=>boolean;history?:boolean
@@ -65,7 +68,7 @@ function useApproval({request,refresh,labels,onSubmitted}:Shared,lock?:Props['lo
         setMessage(`已提交至服务端 · ${batch.batchId}。可离开页面，在任务中心查看进度。`)
       }else{
         const batch=await stopAccuracy(request,sessionId,approval.batch.batchId,signal)
-        setMessage(batch.status==='stopping'?'已请求停止后续项目，当前项仍在运行。':`批次状态：${statusLabels[batch.status]}。`)
+        setMessage(batch.status==='stopping'?'已请求停止后续项目，已提交的任务会继续运行。':`批次状态：${statusLabels[batch.status]}。`)
       }
     })
   }
@@ -81,7 +84,7 @@ function useApproval({request,refresh,labels,onSubmitted}:Shared,lock?:Props['lo
           {approval.warning&&<p role="alert" className="eval-error">{approval.warning}</p>}
           <p>每项均消耗真实推理资源。服务端将按以上顺序自动提交，关闭页面不影响已确认批次。失败、证据不完整或跟踪中断时停止后续项目。</p>
         </>}
-        {approval?.kind==='stop'&&<><h2>停止后续项目？</h2><p>批次 {approval.batch.batchId} · {approval.batch.modelConfig}</p><p>已提交的任务仍会继续运行；停止生效后不再启动等待中的项目。</p></>}
+        {approval?.kind==='stop'&&<><h2>停止后续项目？</h2><p>批次 {approval.batch.batchId} · {approval.batch.modelConfig}</p><p>已提交的任务仍会继续运行；停止生效后不再启动等待中的项目。{approval.batch.mode==='evalscope'&&'同次提交中排在此批次之后的场景也会停止。'}</p></>}
         {!canConfirm&&<p role="alert">当前条件已变化，请取消并重新核对。</p>}
         <footer><button type="button" autoFocus className="secondary-button" onClick={()=>dialog.current?.close()}>取消</button>
           <button type="button" className="primary-button" disabled={!canConfirm||busy} onClick={()=>confirm(sessionId)}>{approval?.kind==='stop'?'确认停止后续':'确认执行'}</button></footer>
@@ -144,19 +147,21 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
   const {sessionId,labels,modelLabel,machineLabel,catalogVersion,batches,blocked,refresh,history=true,onOpenRun,onReuseMixed}=props
   const [missing,setMissing]=useState('')
   const {review,controls,stop,approval,busy}=useApproval(props)
-  const records=batches.filter(b=>(!b.sessionId||b.sessionId===sessionId)&&(history||isBatchActive(b)))
+  const records=batches.filter(b=>(!b.sessionId||b.sessionId===sessionId)&&(history||isBatchActive(b))&&(!props.embedded||props.embedded===b.batchId))
   if(!records.length)return null
-  const ready=!records.some(isBatchActive)&&!blocked&&!!catalogVersion
-  const canConfirm=approval?.kind==='stop'?records.some(b=>b.batchId===approval.batch.batchId&&b.status==='running'):ready&&approval?.plan.scope.catalogVersion===catalogVersion
+  const ready=!batches.some(b=>(!b.sessionId||b.sessionId===sessionId)&&isBatchActive(b))&&!blocked&&!!catalogVersion
+  const canConfirm=approval?.kind==='stop'?records.some(b=>b.batchId===approval.batch.batchId&&['queued','running'].includes(b.status)):ready&&approval?.plan.scope.catalogVersion===catalogVersion
   const recent=records.filter(b=>!isBatchActive(b)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))
-  const title=records.some(b=>b.mode==='mixed')?'测试批次':'精度任务中心'
+  const title=history?'批次任务':'进行中的批次'
   function renderBatch(batch:BatchRecord){
       const {items,status}=batch
       const mixed=batch.mode==='mixed'
+      const {evalscope,label:kind}=batchKind(batch)
       const waiting=items.filter(i=>i.status==='queued').length
       const done=items.filter(i=>i.status==='completed').length
       const current=items.find(i=>i.status==='running')
       function labelFor(item:BatchRecord['items'][number]){
+        if(evalscope)return (suiteItem(item)?.label??'负载信息不完整或不支持')+(item.reused?' · 复用历史运行':'')
         const name=labels[item.dataset]??(item.dataset==='textvqa'?'TextVQA':item.dataset)
         if(!mixed)return name
         const load=checkedBatchLoad(item)
@@ -176,31 +181,38 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
         const datasets=reusableDatasets(batch,mode)
         return datasets.length>0&&<button type="button" className="secondary-button" disabled={busy||!ready||outdated} onClick={()=>review({...batch,sessionId},datasets,summary,batch)}>{label}（{datasets.length}）</button>
       }
-      return <details className="batch-record" key={batch.batchId} open={isBatchActive(batch)}>
-        <summary><strong>{modelLabel(batch.modelConfig)}</strong>　<b className="tc-badge" data-state={status}>{statusLabels[status]}</b>
-          <span>{mixed?'混合':'精度'}批次 · 已完成 {done}/{items.length} · 等待 {waiting} {current&&` · ${labelFor(current)}`}</span>
-          <span>{batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
-          <progress value={done} max={items.length||1} aria-label={mixed?'已完成混合项目':'已完成精度项目'}/>
-        </summary>
-        <div className="batch-body">
+      const body=<div className="batch-body">
           <small>批次 {batch.batchId} · 用例版本 {batch.catalogVersion}</small>
+          {evalscope&&batch.budget&&<span>{batchBudget(batch)}</span>}
           {batch.error&&<p className="eval-error">{batch.error}</p>}
           {status==='interrupted'&&<p>跟踪中断不代表远端已停止。请核实原运行记录和评测机状态。</p>}
           {items.map((i,index)=><div key={index} className="batch-item"><span>{index+1}. {labelFor(i)}{i.runId&&<small>运行 ID：{i.runId}</small>}{i.error&&<small className="eval-error">{i.error}</small>}{i.runId&&missing===i.runId&&<small role="alert">当前记录未找到该运行，请刷新或按运行 ID 查询。</small>}</span><span>{statusLabels[i.status]}</span>
             {onOpenRun&&i.runId&&<button type="button" className="secondary-button" onClick={()=>setMissing(onOpenRun(i.runId!)?'':i.runId!)}>查看运行</button>}
           </div>)}
-          <div className="batch-actions">
-            {props.onOpenBatch&&<button type="button" className="primary-button" onClick={()=>props.onOpenBatch?.(batch.batchId)}>汇总报告与导出</button>}
-            {status==='running'&&<button type="button" className="secondary-button" disabled={busy} onClick={()=>stop(batch)}>停止后续项目</button>}
+          {actions()}
+        </div>
+      if(props.embedded)return <div key={batch.batchId} className="batch-record">{body}</div>
+      return <details className="batch-record" key={batch.batchId} open={status==='running'}>
+        <summary><strong>{modelLabel(batch.modelConfig)}</strong>　<b className="tc-badge" data-state={status}>{statusLabels[status]}</b>
+          <span>{kind} · 已完成 {done}/{items.length} · 等待 {waiting}{current?` · ${labelFor(current)}`:evalscope&&` · ${suiteItem(items[0])?.title??'负载信息不完整'}`}</span>
+          <span>{batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)} · {new Date(batch.createdAt).toLocaleString()} · 耗时 {batchDuration(batch)}</span>
+          <progress value={done} max={items.length||1} aria-label={`已完成${kind}项目`}/>
+        </summary>
+        {body}
+      </details>
+      function actions(){
+          return <div className="batch-actions">
+            {!props.embedded&&props.onOpenBatch&&<button type="button" className="primary-button" onClick={()=>props.onOpenBatch?.(batch.batchId)}>汇总报告与导出</button>}
+            {(status==='running'||status==='queued')&&<button type="button" className="secondary-button" disabled={busy} onClick={()=>stop(batch)}>停止后续项目</button>}
             {status==='stopping'&&<span>等待当前任务结束，不再提交后续项目。</span>}
-            {!isBatchActive(batch)&&(outdated?<span>清单版本已变更或暂不可用，请在测试执行中重新选择。</span>:<>
+            {!evalscope&&!isBatchActive(batch)&&(outdated?<span>清单版本已变更或暂不可用，请在测试执行中重新选择。</span>:<>
               {mixed&&onReuseMixed&&<small>复用仅填入负载，需重新预览并确认。</small>}
               {reuse('failed','重新预览失败 / 不完整项')}{reuse('unsubmitted','预览未提交项')}{reuse('all','复用全部并预览')}
             </>)}
           </div>
-        </div>
-      </details>
+      }
   }
+  if(props.embedded)return <div className="accuracy-batch batch-center">{controls(sessionId,!!canConfirm)}{records.map(renderBatch)}</div>
   return <section className="surface accuracy-batch batch-center" aria-label={title}>
     <header className="card-header"><h2>{title} · {records.length} 批</h2><button className="secondary-button" type="button" onClick={refresh}>刷新批次</button></header>
     {controls(sessionId,!!canConfirm)}

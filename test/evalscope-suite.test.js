@@ -41,7 +41,7 @@ test('suite validates budgets, output, cards, mixed lengths, dataset and thresho
   const load=suiteLoad(base)
   assert.equal(load.total,480)
   assert.equal(load.numPrompts,336)
-  for(const change of [{levels:[1,1]},{levels:[257]},{levels:[8,4]},{warmup:15},{count:8},{source:'aime'},
+  for(const change of [{levels:[1,1]},{levels:[1,4097]},{levels:[8,4]},{warmup:15},{count:8},{source:'aime'},
     {ttft:undefined},{ttftStat:'p80'},{cards:1},{output:1,tpot:3},{path:'/tmp'},{source:'repeat',scenario:'none',lengths:[512],weights:[100]},
     {scenario:'multi',lengths:[1024],weights:[90]},{scenario:'three',lengths:[131072],weights:[100],count:1024}]){
     assert.throws(()=>suiteLoad({...base,...change}))
@@ -66,7 +66,7 @@ test('SLA first violation, repeated boundary, replay, evidence gaps and PD denom
   assert.equal(simulate({...base,strategy:'curve'},()=>true).rows.length,6)
   assert.equal(simulate({...base,scenario:'three',lengths:[4096],weights:[100]},p=>p.c===16&&p.group==='multi').highest,8)
 })
-async function setup(t,executeRun){
+async function setup(t,executeRun,suite=base){
   const rootDir=await mkdtemp(join(tmpdir(),'dsh-suite-'))
   await writeFile(join(rootDir,'allowed-model-configs.json'),'["demo"]')
   let done
@@ -76,14 +76,43 @@ async function setup(t,executeRun){
   const api=evaluationBindings(service,new Map(),{catalogs:{active:async()=>({version:'v1',cases:[]})},projects:{resolve:async()=>({key:'p'}),remember:async()=>{}}})
   const tool=api.tool({tools:{register:x=>x}})
   const call=input=>tool.execute(input,{agent:{session:{id:'one'}}})
-  const input={engine:'evalscope',dataset:'evalscope_suite',modelConfig:'demo',location:'local',testType:'performance',catalogVersion:'v1',suite:base}
+  const input={engine:'evalscope',dataset:'evalscope_suite',modelConfig:'demo',location:'local',testType:'performance',catalogVersion:'v1',suite}
   const res=await api.resource(new Request('http://localhost/evaluations',{method:'POST',headers:{origin:'http://localhost','content-type':'application/json'},body:JSON.stringify({...input,sessionId:'one',action:'plan'})}))
   const plan=await res.json()
-  assert.equal(plan.executes,false,plan.error);assert.deepEqual(plan.performance,suiteLoad(base))
+  assert.equal(plan.executes,false,plan.error);assert.deepEqual(plan.performance,suiteLoad(suite))
   const start={...input,action:'start',planId:plan.planId,confirmed:true}
-  await assert.rejects(call({...start,suite:{...base,output:4096}}))
+  await assert.rejects(call({...start,suite:{...suite,output:4096}}))
   return {call,start,finished}
 }
+test('768 concurrency survives HTTP plan, start, worker dispatch and report replay',async t=>{
+  const sent=[]
+  const {call,start,finished}=await setup(t,async run=>{
+    const point=run.performance.point
+    sent.push([point.c,point.warm,point.count])
+    return {point:data(point)}
+  },{strategy:'fixed',levels:[768],source:'custom'})
+  assert.equal(sent.length,0)
+  const {engines}=await call({action:'options'})
+  assert.equal(engines.evalscope.suiteLimits.maxConcurrency,4096)
+  assert.equal(engines.evalscope.suiteLimits.maxRequests,262144)
+  await call(start)
+  const final=await finished
+  assert.equal(final.status,'completed',final.error)
+  assert.deepEqual(sent,[[768,true,768],[768,false,3072]])
+  assert.equal(replaySuite(final.performance,final.suiteResult.rows).rows[1].success,3072)
+})
+test('large suites enforce per-stage and aggregate limits including warmup',()=>{
+  const fixed={strategy:'fixed',source:'custom',levels:[4096]}
+  assert.equal(suiteLoad({...fixed,count:32768,warmup:4096}).total,36864)
+  for(const bad of [{count:32769},{warmup:4097},{count:4095},{levels:[4097]}]){
+    assert.throws(()=>suiteLoad({...fixed,...bad}))
+  }
+  const curve={strategy:'curve',source:'custom',levels:[1,2,4,8,16,32,768,4096],count:28672}
+  assert.equal(suiteLoad(curve).total,262144)
+  assert.throws(()=>suiteLoad({...curve,count:28673,largeBudget:true}),/262144/)
+  const result=simulate({...base,levels:[1,256,512,768,1024],refine:true},p=>p.c>768)
+  assert.equal(replaySuite(result.load,result.rows).highest,768)
+})
 test('zero traffic preview and one confirmed parent run through HTTP and tool',async t=>{
   let calls=0
   const {call,start,finished}=await setup(t,async run=>{

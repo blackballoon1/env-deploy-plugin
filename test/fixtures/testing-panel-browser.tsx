@@ -127,6 +127,10 @@ async function scenario(){
   button('返回单项性能测试').click();await ready()
   const modeButton=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>('.perf-mode-card')).find(b=>b.textContent?.includes(label))!
   assert(modeButton('固定并发')?.getAttribute('aria-pressed')==='true','EvalScope should be default')
+  await change('并发数','768')
+  assert(!button('预览测试计划').disabled&&document.body.textContent?.includes('各档每组正式请求 3072 条。最多 3840 次请求'),'768 concurrency preview budget')
+  await change('并发数','4097')
+  assert(button('预览测试计划').disabled,'invalid suite concurrency')
   modeButton('SLA 自动摸高').click();await wait()
   assert(button('预览测试计划').disabled,'missing SLA')
   await change('TTFT 上限 ms','2000')
@@ -251,5 +255,22 @@ async function scenario(){
   assert(gets.some(q=>q.get('reportBatch')==='group-one'),'batch not requested')
   button('查看子任务').click();await until(()=>button('返回汇总报告'),'child unavailable')
   button('返回汇总报告').click();await until(()=>button('查看子任务'),'lost parent scope')
+  const items=[64,128].map((c,i)=>({dataset:'evalscope_suite',status:i?'queued':'running',runId:i?undefined:'child-64',
+    load:{engine:'evalscope',testType:'performance',dataset:'evalscope_suite',suite:{strategy:'fixed',source:'gsm8k',scenario:'none',levels:[c],lengths:[512],weights:[100],output:20,exact:true,thinking:false}}}))
+  batches.push({...group,batchId:'scenario',mode:'evalscope',scenarioIndex:1,scenarioCount:2,status:'running',items},
+    {...group,batchId:'perf-only',mode:'mixed',items:[{dataset:'gsm8k',status:'completed',load:{testType:'performance',dataset:'gsm8k',concurrency:2,numPrompts:32}}]})
+  button('返回任务中心').click();await wait();button('刷新').click()
+  await until(()=>document.body.textContent?.includes('当前并发 64'),'missing current level')
+  await filter('测试类型','performance')
+  const list=document.querySelector('.tc-list')!
+  assert(list.textContent?.includes('性能批次')&&!list.textContent.includes('精度批次'),'incorrect performance filter')
+  const scene=Array.from(list.querySelectorAll('.tc-row')).find(row=>row.textContent?.includes('性能场景 1/2'))!
+  scene.querySelector<HTMLButtonElement>('.tc-name')!.click();await wait()
+  assert(list.querySelectorAll('.batch-item').length===2&&list.textContent?.includes('并发 128')&&button('停止后续项目'),'missing child controls')
+  button('停止后续项目').click();await wait()
+  assert(document.querySelector('dialog[open]')?.textContent?.includes('之后的场景'),'missing stop scope')
+  button('取消').click();await wait()
+  await filter('测试类型','accuracy')
+  assert(list.textContent?.includes('精度批次')&&!list.textContent.includes('性能场景')&&!list.textContent.includes('性能批次'),'incorrect accuracy filter')
 }
 scenario().then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})

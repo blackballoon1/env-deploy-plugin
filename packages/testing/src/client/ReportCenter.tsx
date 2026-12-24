@@ -1,9 +1,9 @@
-import type {BatchRecord} from './accuracy-queue'
+import {batchKind,type BatchRecord} from './accuracy-queue'
 import {useMemo,useRef,useState} from 'react'
 import {ChartNoAxesCombined,Download,MessageSquareText} from 'lucide-react'
 import {acceptanceText,comparisonAxis,insightDraft,differences,reportRows,sameConditions,sanitizedReport,type ReportRow,type Scenario} from './report-model'
 import {Insights,Rates} from './report-insights'
-import {errorChanges,reportModelLabel} from './report-model'
+import {errorChanges,reportModelLabel,suiteItem} from './report-model'
 import './report-center.css'
 import {DeliveryPanel} from './DeliveryPanel'
 import type {StabilityResult} from './stability-plan'
@@ -100,12 +100,6 @@ function saveReport(rows:ReportRow[]){
 export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onOpenRun}:Props){
   const all=useMemo(()=>reportRows(runs,sessionId),[runs,sessionId])
   const [checked,setChecked]=useState<string[]>([])
-  const ids=new Set(checked)
-  const selectedRuns=runs.filter(entry=>!ids.size||ids.has((entry as {runId:string})?.runId))
-  const stability=selectedRuns.flatMap(entry=>{
-    const run=entry as {sessionId?:string;testType?:string;stabilityResult?:StabilityResult}
-    return run?.sessionId===sessionId&&run.testType==='stability'&&run.stabilityResult?[run.stabilityResult]:[]
-  })
   const [filters,setFilters]=useState({mode:'',model:'',dataset:'',state:''}),[selected,setSelected]=useState(''),[notice,setNotice]=useState('')
   const fields={mode:'测试场景',model:'模型配置',dataset:'数据集',state:'执行状态'}
   const keys=Object.keys(fields) as (keyof typeof fields)[]
@@ -114,6 +108,16 @@ export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onO
   const peers=anchor?sameConditions(rows,anchor):[]
   const missed=valid.filter(r=>r.acceptance.failed>0).length
   const picked=rows.filter(row=>!checked.length||checked.includes(row.id))
+  const ids=new Set(picked.map(row=>row.id))
+  const stability=runs.flatMap(entry=>{
+    const run=entry as {sessionId?:string;runId:string;testType?:string;stabilityResult?:StabilityResult}
+    return run?.sessionId===sessionId&&ids.has(run.runId)&&run.testType==='stability'&&run.stabilityResult?[run.stabilityResult]:[]
+  })
+  const parents=new Map<string,BatchRecord[]>()
+  for(const batch of batches??[]){
+    if(batch.sessionId&&batch.sessionId!==sessionId)continue
+    for(const {runId} of batch.items)if(runId)parents.set(runId,[...(parents.get(runId)??[]),batch])
+  }
   const missing=checked.length>picked.length
   const deliveryRows=picked.filter(r=>r.mode!=='长稳观测')
   return <section className="surface report-center" aria-label="本会话测试报告">
@@ -125,8 +129,8 @@ export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onO
     </header>
     <div className="rc-body">
       {!!batches?.length&&<label>主任务汇总与导出 <select value="" onChange={e=>onOpenBatch?.(e.target.value)}>
-        <option value="" disabled>选择一次提交的全部子任务</option>
-        {batches.filter(b=>!b.sessionId||b.sessionId===sessionId).map(b=><option key={b.batchId} value={b.batchId}>{date(Date.parse(b.createdAt))} · {b.modelConfig} · {b.items.length} 组</option>)}
+        <option value="" disabled>选择主任务查看全部子任务</option>
+        {batches.filter(b=>!b.sessionId||b.sessionId===sessionId).map(b=><option key={b.batchId} value={b.batchId}>{date(Date.parse(b.createdAt))} · {b.modelConfig} · {batchKind(b).label} · {batchKind(b).evalscope&&`${suiteItem(b.items[0])?.title??'EvalScope'} · `}{b.items.length} 组</option>)}
       </select></label>}
       <div className="rc-stats" aria-label="筛选结果">
         <span>筛选轮次<b>{rows.length}</b></span>
@@ -141,7 +145,7 @@ export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onO
         {keys.some(k=>filters[k])&&<button type="button" className="text-button" onClick={()=>{setChecked([]);setFilters({mode:'',model:'',dataset:'',state:''});setSelected('');setNotice('')}}>清除筛选</button>}
       </div>
       <details className="rc-notes"><summary>统计与导出说明</summary>单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在客户交付中单独勾选。未核验项可查看，但不导出成绩。</details>
-      <p>勾选下方运行可合并导出，未勾选时使用当前筛选。{checked.length>0&&<button className="text-button" onClick={()=>setChecked([])}>取消全部勾选</button>}</p>
+      <p>下方仅列出本会话最近 30 次运行中的测试记录。完整批次请从上方主任务进入。勾选下方运行可合并导出，未勾选时使用当前筛选。{checked.length>0&&<button className="text-button" onClick={()=>setChecked([])}>取消全部勾选</button>}</p>
       {missing?<p role="alert">部分已勾选的记录不在当前列表，请取消勾选后重新选择。</p>:<DeliveryPanel rows={deliveryRows} key={JSON.stringify(checked)} stability={stability} selected={!!checked.length}/>}
       {rows.length?<>
         {anchor?<Compare key={anchor.id} anchor={anchor} rows={peers} visible={valid} sessionId={sessionId} appendDraft={appendDraft}/>:<p>当前没有可对比的已核验结果。失败、执行中或缺证据的记录不计分。</p>}
@@ -153,10 +157,12 @@ export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onO
             <label><input type="checkbox" checked={checked.includes(row.id)} onChange={e=>setChecked(e.target.checked?[...checked,row.id]:checked.filter(id=>id!==row.id))}/>合并导出</label>
             <div>{row.load} {row.summary}</div>
             <div className={row.acceptance.failed?'rc-failed':''}>{acceptanceText(row.acceptance)}</div>
-            <Rates row={row}/>
+            {!row.suite&&<Rates row={row}/>}
+            {row.caseResults?.map(c=><small key={c.id}>{c.id} · {c.detail} {({passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'})[c.status]}</small>)}
             {row.verified&&diff.length>0&&<small>与选中轮次不同：{diff.join('、')}</small>}
             <div className="rc-actions">{row.verified&&<button type="button" aria-pressed={anchor===row} className="secondary-button" onClick={()=>setSelected(row.id)}>{anchor===row?'已选中':diff.length?'切换对比组':'选择此轮'}</button>}
-              {onOpenRun&&<button type="button" className="secondary-button" onClick={()=>onOpenRun(row.id)}>原始记录</button>}</div>
+              {onOpenRun&&<button type="button" className="secondary-button" onClick={()=>onOpenRun(row.id)}>原始记录</button>}
+              {onOpenBatch&&parents.get(row.id)?.map(batch=><button key={batch.batchId} type="button" className="secondary-button" onClick={()=>onOpenBatch(batch.batchId)}>主任务汇总 · {batchKind(batch).label} · {date(Date.parse(batch.createdAt))}</button>)}</div>
             {row.metrics.length>0&&<details><summary>已核对指标（{row.metrics.length}）</summary><dl>{row.metrics.map(m=><div key={m.label}><dt>{m.label}</dt><dd>{number(m.value)} {m.unit}</dd></div>)}</dl></details>}
           </article>
         })}</>:<p className="rc-empty">{all.length?'没有符合筛选条件的记录。':'暂无运行记录。请先在「测试执行」中提交测试。'}</p>}
