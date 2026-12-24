@@ -1,4 +1,5 @@
 import type {BatchRecord} from './accuracy-queue'
+import {evaluationCommand,commandInputs} from '../../dsh/domain/evaluation-command.js'
 import type {SuiteRow} from './suite-tables'
 import {isSuiteBatch,sameSuitePlan,replaySuite,suiteSummary,suiteLoad} from '../../dsh/domain/evalscope-suite.js'
 import { verifiedScore } from '../../dsh/domain/verified-score.js'
@@ -22,6 +23,7 @@ export interface ReportRow {
   id:string;model:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
   criteria:Record<string,unknown>;verified:boolean;metrics:Metric[];acceptance:Acceptance
   taskIndex?:number;reused?:boolean
+  commands?:string[];serviceKey?:string
   caseResults?:{id:string;status:keyof Acceptance;detail?:string}[]
   rampDetails?:{concurrency:number;scenario:Scenario;prefix:number[];requests:number[];input:number[];output:number[];tokens:number[];matches:number[]}[]
   suite?:{config:Record<string,unknown>;rows:SuiteRow[];highest:number|null}
@@ -182,7 +184,15 @@ function normalize(r:Raw):ReportRow {
   if(accuracy&&acceptance.passed+acceptance.failed)base.thresholds=Array.from(new Set<number>(r.caseCoverage.cases
     .filter((c:Raw)=>c.kind==='accuracy'&&c.dataset===r.dataset&&c.scope==='full'&&Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=100)
     .map((c:Raw)=>c.threshold)))
-  return {...base,caseResults,verified:true,criteria,load,metrics,summary,acceptance}
+  const driver={...r,engine:r.engine??'aisbench'}
+  const stages=base.suite?.rows??[undefined]
+  const commands=fixed?['python3 fixed-prefix-worker.py "${WORKER_PAYLOAD_BASE64:?}"']:stages.flatMap(point=>{
+    const command=evaluationCommand(driver,point,true)
+    return command?[(point?`并发 ${point.c} · ${groupNames[point.group as Scenario]??'自然'} · 第 ${point.round} 轮 · `:'')+command.text]:[]
+  })
+  const endpoint=commandInputs(r.commandInputs?.[stages[0]?.index??0])
+  const serviceKey=JSON.stringify([endpoint.model,endpoint.url,r.modelId,r.modelVersion,r.quantization])
+  return {...base,caseResults,verified:true,criteria,load,metrics,summary,acceptance,commands,serviceKey}
 }
 
 export function reportRows(runs:readonly unknown[],sessionId:string):ReportRow[]{

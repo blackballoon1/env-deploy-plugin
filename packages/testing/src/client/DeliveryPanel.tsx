@@ -1,5 +1,5 @@
 import {useRef,useState} from 'react'
-import {reportDocument,type ReportDocument} from './report-reports'
+import {reportDocument,serviceTemplate,type ReportDocument} from './report-reports'
 import {makeDocx} from './delivery-docx'
 import {makePdf} from './delivery-pdf'
 import {makeXlsx} from './delivery-xlsx'
@@ -22,13 +22,15 @@ export async function archive(report:ReportDocument){
 export function DeliveryPanel({rows,stability,batch,selected,expanded}:{expanded?:boolean;batch?:boolean;selected?:boolean;rows:ReportRow[];stability:StabilityResult[]}){
   const [include,setInclude]=useState(false),[message,setMessage]=useState(''),[busy,setBusy]=useState(false)
   const [detailed,setDetailed]=useState(false)
+  const [startup,setStartup]=useState('')
+  const preview=serviceTemplate(startup)
   const lock=useRef(false)
   async function save(format:Format){
     if(lock.current)return
     lock.current=true;setBusy(true);setMessage('正在本地生成文件…')
     let downloading=false
     try{
-      const report=reportDocument(rows,include?stability:[],new Date(),expanded??detailed)
+      const report=reportDocument(rows,include?stability:[],new Date(),expanded??detailed,startup)
       const bytes=format==='xlsx'?makeXlsx(report):format==='docx'?makeDocx(report):format==='pdf'?await makePdf(report):await archive(report)
       downloading=true
       const url=URL.createObjectURL(new Blob([new Uint8Array(bytes)],{type:mime[format]}))
@@ -40,7 +42,12 @@ export function DeliveryPanel({rows,stability,batch,selected,expanded}:{expanded
     finally{lock.current=false;setBusy(false)}
   }
   return <details className="prefix-insight" open={batch}><summary>客户交付 · Excel、Word、PDF 与脱敏证据包</summary>
-    <p>{batch?'主任务':selected?'已勾选':'当前筛选'} {rows.length} 轮，合并为一份报告，Excel 使用一个页签。仅导出脱敏统计与指标，按运行计次，不含原始日志。PDF 为图片版；证据包包含 Excel、Word、PDF、结构化摘要与 SHA-256 清单。</p>
+    <p>{batch?'主任务':selected?'已勾选':'当前筛选'} {rows.length} 轮，合并为一份报告，Excel 使用一个页签。同场景固定并发按档位汇总，验收按运行计次。附已核验运行的脱敏测试驱动命令，不含原始日志。PDF 为图片版；证据包包含 Excel、Word、PDF、结构化摘要与 SHA-256 清单。</p>
+    <details><summary>附服务启动命令（可选）</summary>
+      <p>仅填写本报告各轮共用的 vLLM 或 SGLang 启动命令，请先移除密钥。仅在本页处理，导出内容以预览为准。</p>
+      <textarea aria-label="服务启动命令" rows={3} style={{width:'100%'}} disabled={busy} value={startup} maxLength={8192} placeholder="vllm serve MODEL --tensor-parallel-size 8" onChange={e=>setStartup(e.target.value)}/>
+      {startup.trim()&&(preview?<pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>脱敏预览 · {preview}</pre>:<p role="alert">未识别启动方式，此命令将省略。请从 vllm serve 或 python -m 启动行开始填写。</p>)}
+    </details>
     {expanded===undefined&&rows.some(r=>r.mode.includes('性能')||r.suite||r.samples)&&<label><input type="checkbox" checked={detailed} onChange={e=>setDetailed(e.target.checked)}/>导出详细指标</label>}
     {stability.length>0&&<label><input type="checkbox" checked={include} disabled={busy} onChange={e=>setInclude(e.target.checked)}/>另附{selected?'勾选的':'本会话全部'}长稳观测（{stability.length} 轮）</label>}
     <div className="rc-bar">{(Object.keys(formats) as Format[]).map(format=><button className="secondary-button" key={format} type="button" disabled={busy||(!rows.length&&!(include&&stability.length))} onClick={()=>void save(format)}>{formats[format]}</button>)}</div>

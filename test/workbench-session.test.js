@@ -14,7 +14,7 @@ const slotProps = { t: (label) => label, hooks: { tabInfo() {} } }
 const result = (seq, meta, message = {}) => ({ event: { seq, type: 'tool/result', data: { message, meta } } })
 const call = (seq, name, args, callId = String(seq)) => ({ event: { seq, type: 'tool/call', data: { name, callId, arguments: JSON.stringify(args) } } })
 
-function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
+function mount(repos, fetch = async () => ({ ok: false }), composer = {}, source = client) {
   let selected = repos.keys().next().value
   let registration
   let composerSlot
@@ -55,7 +55,7 @@ function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
       useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     })) } },
   }
-  runInNewContext(client, { window, document: { baseURI: 'http://localhost/' }, URL,
+  runInNewContext(source, { window, document: { baseURI: 'http://localhost/' }, URL,
     fetch, AbortController, setTimeout, clearTimeout })
   const current = { getSnapshot: () => ({ key: selected, ...composer }), subscribe: (fn) => { onSelect = fn; return () => {} } }
   plugin.apply({ effect: (setup) => setup(), locale: { register() {}, bind: () => (key) => key },
@@ -79,7 +79,7 @@ function mount(repos, fetch = async () => ({ ok: false }), composer = {}) {
     showTab(visible) { tabVisible = visible; render() },
     composerEntry: (sessionId) => composerSlot({ sessionId }),
     renderPicker(entry) { pickerIndex ??= states.length; stateIndex = pickerIndex; return entry.type(entry.props) },
-    select(key) { selected = key; onSelect() },
+    select(key) { selected = key; onSelect?.() },
     change(snapshot) { repos.set(selected, snapshot); onEvent() },
     render() { render().props.onLoad(); return output.at(-1) },
     renderLive() { render(); return output.at(-1) },
@@ -116,6 +116,37 @@ test('模板消息限定同源工作台与当前会话，通过 DSH 输入动作
   shell.snapshot.phase='sending';assert.equal(panel.draftRequest({...req,requestId:'2'}).ok,false)
   shell.snapshot.phase='plain';shell.projection.detectText='';assert.equal(panel.draftRequest({...req,requestId:'3'}).ok,true);assert.equal(edits.at(-1)[0],'测性能')
   panel.select('two');assert.equal(panel.draftRequest(req).ok,false);assert.equal(edits.length,2)
+})
+
+test('POC 性能测试模板仅在本会话面板可见，两个场景可一起编辑并追加', () => {
+  const source = readFileSync(new URL('../packages/testing/dsh/client.js', import.meta.url), 'utf8')
+  const edits = []
+  const shell = { projection: { detectText: '草稿' }, snapshot: { phase: 'plain' }, editor: { getRootElement: () => ({ isContentEditable: true }) } }
+  const ctx = { get: () => ({ input: { for: () => shell } }) }
+  const inputActions = { captureInsertion: () => ({}), insertText(text, { start, end }) { edits.push([text, start, end]); return true }, submit() { assert.fail('不得发送') } }
+  const panel = mount(new Map([['one', {}], ['two', {}]]), undefined, { ctx, props: { inputActions } }, source)
+  panel.showTab(false)
+  assert.equal(panel.composerEntry('one'), null)
+  panel.showTab(true)
+  assert.equal(panel.composerEntry('two'), null)
+  const entry = panel.composerEntry('one')
+  const find = (node, label) => node && typeof node === 'object' && (node.props?.['aria-label'] === label || node.children.includes(label)
+    ? node.props : node.children.map(child => find(child, label)).find(Boolean))
+  const control = label => find(panel.renderPicker(entry), label)
+  control('性能测试').onClick()
+  const preview = control('模板预览')
+  assert.equal(preview.value, '服务URL：http://ip/xxx/，\n帮我做以下两个性能测试场景\n1、输入512，输出20，缓存命中0，并发64、128、256、384、512、768，请求数=并发数*3\n2、输入128K，输出1K，缓存命中90%，并发32、48、64、128，请求数固定960，前缀数1')
+  const value = preview.value.replace('ip/xxx/', 'example.org/v1/')
+  preview.onChange({ target: { value } })
+  assert.equal(edits.length, 0)
+  const insert = control('填入对话框').onClick
+  insert()
+  assert.deepEqual(edits, [['\n'+value, 2, 2]])
+  panel.select('two')
+  insert()
+  assert.equal(edits.length, 1)
+  panel.showTab(false)
+  assert.equal(panel.composerEntry('one'), null)
 })
 
 test('原生输入框模板仅在当前工作台可见，编辑后追加且不发送', () => {

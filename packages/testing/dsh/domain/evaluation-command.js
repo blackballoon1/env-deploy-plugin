@@ -25,10 +25,10 @@ function number(value){
   return String(value)
 }
 
-export function evaluationCommand(run,point){
+export function evaluationCommand(run,point,report=false){
   const p=run.performance,s=p?.suite
   const id=run.runId
-  if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))return null
+  if(!report&&!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id))return null
   const lines=[],missing=[]
   function placeholder(name){
     missing.push(name)
@@ -36,15 +36,15 @@ export function evaluationCommand(run,point){
   }
   try{
     if(run.engine==='aisbench'){
-      const root='/tmp/dsh-aisbench-'+id
+      const root=report?placeholder('WORK_DIR'):'/tmp/dsh-aisbench-'+id
       lines.push('ais_bench')
       if(p){
-        const prefix='dsh_perf_'+id.replaceAll('-','')
+        const prefix=report?placeholder('CONFIG_PREFIX'):'dsh_perf_'+id.replaceAll('-','')
         lines.push('--config-dir '+root+'/configs','--models '+prefix+'_models','--datasets '+prefix+'_datasets',
           '--summarizer '+prefix+'_summarizers','--mode perf','--num-prompts '+number(p.numPrompts),'--num-warmups 0')
       }else{
-        if(!/^[A-Za-z][A-Za-z0-9_-]*$/.test(run.modelConfig)||!Object.hasOwn(datasetConfigs,run.dataset))return null
-        lines.push('--models '+run.modelConfig,'--datasets '+datasetConfigs[run.dataset],
+        if((!report&&!/^[A-Za-z][A-Za-z0-9_-]*$/.test(run.modelConfig))||!Object.hasOwn(datasetConfigs,run.dataset))return null
+        lines.push('--models '+(report?placeholder('MODEL_CONFIG'):run.modelConfig),'--datasets '+datasetConfigs[run.dataset],
           '--mode '+(run.dataset==='livecodebench'?'infer':'all'),'--dump-eval-details','--merge-ds')
       }
       lines.push('--work-dir '+root+'/outputs')
@@ -52,11 +52,11 @@ export function evaluationCommand(run,point){
       if(!p||s&&!point)return null
       const index=point?number(point.index):'0'
       const args=commandInputs(run.commandInputs?.[index],!!s?.serviceUrl)
-      const root='/tmp/dsh-evalscope-'+id+(s?'/stage-'+index.padStart(3,'0'):'')
-      const model=s?.serviceUrl&&validServiceModel(run.modelConfig)?run.modelConfig:args.model
-      const url=s?.serviceUrl?serviceEndpoint(s.serviceUrl):args.url
+      const root=report?placeholder('WORK_DIR'):'/tmp/dsh-evalscope-'+id+(s?'/stage-'+index.padStart(3,'0'):'')
+      const model=report?null:s?.serviceUrl&&validServiceModel(run.modelConfig)?run.modelConfig:args.model
+      const url=report?null:s?.serviceUrl?serviceEndpoint(s.serviceUrl):args.url
       lines.push('evalscope perf','--model '+(model??placeholder('MODEL_ID')),'--url '+(url?.includes('[')?"'"+url+"'":url??placeholder('SERVICE_URL')),'--api openai')
-      if(run.dataset==='evalscope_prompt')lines.push("--prompt 'Explain how a rainbow forms in three short sentences.'")
+      if(run.dataset==='evalscope_prompt')lines.push(report?'--prompt '+placeholder('PROMPT'):"--prompt 'Explain how a rainbow forms in three short sentences.'")
       else lines.push('--dataset custom','--dataset-path '+root+'/' +(s?'input.txt':'questions.txt'))
       lines.push('--apply-chat-template','--parallel '+number(point?.c??p.concurrency),
         '--number '+number(point?.count??p.numPrompts),'--warmup-num '+number(s?point.warmupNum??(p.nativeWarmup?s.warmup??point.c:0):args.warmupNum??(run.finishedAt?0:p.concurrency)),'--stream','--max-tokens '+number(s?s.output:128))
@@ -70,5 +70,5 @@ export function evaluationCommand(run,point){
         '--data-source local','--name raw','--no-timestamp','--outputs-dir '+root)
     }else return null
   }catch{return null}
-  return {text:lines.join(' \\\n  '),missing}
+  return {text:lines.join(report?' ':' \\\n  '),missing}
 }
