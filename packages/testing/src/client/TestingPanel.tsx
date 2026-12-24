@@ -13,6 +13,7 @@ import {SuiteReport,type Stage,type SuiteRow} from './SuiteReport'
 import {PromptPerformance} from './PromptPerformance'
 import {AccuracyBatch,BatchCenter,isBatchActive,type BatchRecord} from './AccuracyBatch'
 import {EnvironmentCheck,inspectionWarnings,type EnvironmentSnapshot} from './EnvironmentCheck'
+import {BatchReport} from './BatchReport'
 import {ReportCenter} from './ReportCenter'
 import {appendDraft} from './draft-bridge'
 import type { DraftContext, PrefixDraft } from './dialogue-templates'
@@ -32,6 +33,7 @@ const phases = { submitted: '已提交', preflight: '检查评测环境', evalua
 const types = {accuracy: '精度测试', performance: '性能测试', stability: '长稳测试'} as const
 type TestType = keyof typeof types
 export interface Run {
+  sessionId?:string;batchId?:string;catalogVersion?:string;performanceMode?:string
   suiteResult?:{rows:SuiteRow[];summary?:string};suiteProgress?:Stage; caseCoverage?:RunCases;engine?:string
   runId: string; testType: TestType; status: keyof typeof statuses|'stopping'; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
@@ -185,10 +187,14 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const [performancePlan,setPerformancePlan]=useState<PerformancePlan>()
   const [planFor,setPlanFor]=useState(''), [reviewed,setReviewed]=useState('')
   const [submission,setSubmission]=useState<{id:string;batch:boolean}>()
+  const [reportBatch,setReportBatch]=useState('')
+  const [batchData,setBatchData]=useState<{id:string;runs:Run[]}>()
+  const parent=batches.find(b=>b.batchId===reportBatch&&(!b.sessionId||b.sessionId===sessionId))
+  const members=batchData?.id===reportBatch?batchData.runs:undefined
   const [openRun,setOpenRun]=useState(""), [verifying,setVerifying]=useState(""), [verifyMessage,setVerifyMessage]=useState("")
   const [stopRun,setStopRun]=useState<Run>()
   const [stopBusy,setStopBusy]=useState(false),[stopNotice,setStopNotice]=useState('')
-  const detail=runs?.find(row=>row.runId===openRun)
+  const detail=(reportBatch?members:runs)?.find(row=>row.runId===openRun)
   useEffect(()=>{
     if(kind==='reports'&&openRun)document.getElementById('report-detail')?.scrollIntoView({block:'start'})
   },[kind,openRun])
@@ -225,13 +231,14 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     let timer: number
     async function load() {
       try {
-        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,dataset,modelConfig:requestModel,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
+        const data = await request(`./evaluations?${new URLSearchParams({sessionId: sessionId!,...(reportBatch&&{reportBatch}),dataset,modelConfig:requestModel,...(explicit?{caseId:explicit.caseId,caseThreshold:String(explicit.caseThreshold)}:{}),...(isPerformance ? {testType:'performance',...(validPerformance && config ? {concurrency:String(concurrency),numPrompts:String(numPrompts)} : {})} : {})})}`, {signal: controller.signal})
         if (!Array.isArray(data.runs) || !Array.isArray(data.modelConfigs) || !data.modelConfigs.every((c: unknown) => typeof c === 'string')) throw new Error('评测服务返回了不兼容的数据。')
         if (!controller.signal.aborted) {
           setPerformancePlan(isPerformance ? readPerformancePlan(data.performancePlan) : undefined)
           setPromptConfigured(data.engines?.evalscope?.configured)
           enableSuite(data.engines?.evalscope?.suiteDataset==='evalscope_suite')
           setCatalog(data.catalog);setPendingCatalog(data.pendingCatalog);setCoverage(data.coverage);setPlan(isPerformance ? [] : data.plan??[]);setPlanFor(!isPerformance || (validPerformance && config) ? planKey : '');
+          setBatchData(reportBatch&&Array.isArray(data.batchRuns)?{id:reportBatch,runs:data.batchRuns}:undefined)
           setRuns(data.runs);setBatches(Array.isArray(data.batches)?data.batches:[]);setConfigs(data.modelConfigs); setLoadError('')
           const enabled = Array.isArray(data.datasets) ? data.datasets.filter((id: unknown) => typeof id === 'string' && Object.hasOwn(accuracyDatasets, id)) : Object.keys(accuracyDatasets).filter(id => id !== 'aime2026' && id !== 'livecodebench')
           setEnabledDatasets(enabled)
@@ -260,7 +267,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     }
     void load()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [sessionId, refresh, refreshKey, dataset, config, isPerformance, planKey, validPerformance])
+  }, [sessionId, reportBatch, refresh, refreshKey, dataset, config, isPerformance, planKey, validPerformance])
 
   const caseMemory=useRef<import('./CaseList').CaseMemory>(new Map())
   const [returnTo,setReturnTo]=useState<{id:string;version:string}>()
@@ -296,13 +303,23 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   function changeKind(next: typeof kind) {
     setVerifyMessage('')
     setOpenRun('')
+    setReportBatch('')
+    setBatchData(undefined)
     setSubmission(undefined)
     if(next==='accuracy'||next==='performance'||next==='stability')setLastTest(next)
 
     if (kind !== next) { setMatrix(false);setMatrixSeed(undefined);setReuseError('');setBatchMode(false);setInitialBatch(undefined);if(next!=='overview')setReturnTo(undefined);setSelectedCase(undefined); dialog.current?.close(); setReviewed(''); setSubmitError(undefined); setKind(next) }
   }
 
+  function openBatch(id:string){
+    changeKind('reports')
+    setReportBatch(id)
+  }
   function openReport(id:string){
+    const batch=batches.find(b=>b.items.some(item=>item.runId===id))
+    if(batch){
+      openBatch(batch.batchId);setOpenRun(id);return true
+    }
     const run=runs?.find(run=>run.runId===id)
     if(!run)return false
     changeKind('reports');setOpenRun(id);return true
@@ -376,7 +393,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     </section>
   const current=coverage?.modelConfig===requestModel&&(!coverage.catalogVersion||coverage.catalogVersion===catalog?.version)?coverage:undefined
   const sections=[['home','测试总览',LayoutDashboard],['overview','用例管理',ListChecks],[lastTest,'测试执行',Play],['tasks','任务中心',ListTodo],['reports','测试报告',FileChartColumnIncreasing]] as const
-  const batchProps={onReuseMixed:reuseMixed,sessionId,onOpenRun:openReport,batches,request,labels:accuracyDatasets,catalogVersion:catalog?.version,
+  const batchProps={onOpenBatch:openBatch,onReuseMixed:reuseMixed,sessionId,onOpenRun:openReport,batches,request,labels:accuracyDatasets,catalogVersion:catalog?.version,
     refresh:()=>setRefresh(i=>i+1),machineLabel,modelLabel,blocked:!!loadError||!!activeRun}
   function renderRun(run:Run){return <Report key={run.runId} run={run} model={modelLabel(run.modelConfig)} machine={machineLabel(run.target??'',run.port)} verifying={!!verifying} onVerify={(run.testType??'accuracy')==='accuracy' && run.dataset==="aime2024" && run.status==="incomplete" && run.finishedAt && run.phase==="collecting" && catalog?.source==="builtin" && run.caseCoverage?.catalogVersion===catalog.version ? ()=>void verify(run) : undefined}/>}
   function runList(items:Run[]){
@@ -404,23 +421,27 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         {activeRun?runList([activeRun]):running?'批次进行中':runs?'当前没有运行中的任务。':null}
       </section>
       {(()=>{const failed=runs?.filter(r=>r.status==='failed'||r.status==='incomplete').length??0;const items=[pendingCatalog&&'有待确认的清单版本，请在用例管理中核对。',runs&&!configs.length&&'尚未配置受信模型服务。',runs&&!localAvailable&&!targets.length&&'本地评测不可用，请先登记远程评测机。',failed>0&&`最近记录中有 ${failed} 次运行失败或证据不完整。`].filter(Boolean) as string[];return items.length>0&&<section className="surface overview-card overview-pending"><header className="card-header"><div className="card-title"><span className="overview-alert-dot"/><h2>待处理事项</h2><small>{items.length}</small></div></header><ul>{items.map(item=><li key={item}>{item}</li>)}</ul></section>})()}
-    </>:kind==='tasks'?sessionId&&<TaskCenter submission={submission} key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
+    </>:kind==='tasks'?sessionId&&<TaskCenter openBatch={openBatch} submission={submission} key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
       modelLabel={modelLabel} machineLabel={machineLabel} refresh={batchProps.refresh} create={()=>changeKind(lastTest)} open={openReport}
       stop={loadError||batchBusy||stopBusy?undefined:setStopRun} batchView={<BatchCenter {...batchProps} history/>}
       projectView={<ProjectTasks sessionId={sessionId} configs={configs} request={request} open={openReport}/>}/>:kind==='reports'?<>
       {!sessionId?<p className='slot-empty'>请在 DSH 会话内打开测试报告。</p>:loadError?<p role='alert' className='eval-error'>{runs?'刷新失败，以下为上次记录：':'读取报告失败：'}{loadError} <button type='button' className='text-button' onClick={()=>setRefresh(i=>i+1)}>重试</button></p>:!runs?<p role='status'>正在读取测试报告…</p>:null}
       {openRun&&<section id="report-detail" className="surface">
-        <header className="card-header"><h2>运行详情</h2><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>setOpenRun('')}>全部报告</button></header>
+        <header className="card-header"><h2>运行详情</h2><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>setOpenRun('')}>{reportBatch?'返回汇总报告':'全部报告'}</button></header>
         {verifyMessage&&<p role="status">{verifyMessage}</p>}
-        {detail?renderRun(detail):<p role="status">最近记录中未找到该任务，请刷新或按运行 ID 查询。</p>}
+        {detail?renderRun(detail):<p role="status">{reportBatch&&!members?'正在读取子任务…':'未找到该任务，请刷新或按运行 ID 查询。'}</p>}
       </section>}
-      {!openRun&&sessionId&&runs?.some(row=>row.stabilityResult)&&<section className="surface"><h2>长稳报告 · 本会话</h2>
+      {!openRun&&reportBatch&&sessionId&&<>
+        <div className="rc-bar"><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>changeKind('reports')}>全部报告</button></div>
+        {parent&&members?<BatchReport key={parent.batchId} batch={parent} runs={members} sessionId={sessionId} onOpenRun={setOpenRun}/>:<p role="status">正在读取主任务和子任务记录…</p>}
+      </>}
+      {!reportBatch&&!openRun&&sessionId&&runs?.some(row=>row.stabilityResult)&&<section className="surface"><h2>长稳报告 · 本会话</h2>
         {runs.filter(row=>row.testType==='stability'&&row.stabilityResult).map(row=><details className="batch-record" key={row.runId}>
           <summary>{modelLabel(row.modelConfig)} · {new Date(row.createdAt).toLocaleString()} · {statuses[row.status]}</summary>
           <StabilityReport result={row.stabilityResult!}/><button className="secondary-button" onClick={()=>openReport(row.runId)}>查看长稳记录</button>
         </details>)}
       </section>}
-      {!openRun&&sessionId&&runs&&<ReportCenter key={sessionId} runs={runs} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
+      {!reportBatch&&!openRun&&sessionId&&runs&&<ReportCenter key={sessionId} runs={runs} batches={batches} onOpenBatch={openBatch} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel inspection={statsModel===config&&draftMachine&&!loadError&&snapshot?{snapshot,machine:draftMachine}:undefined} memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {!sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>

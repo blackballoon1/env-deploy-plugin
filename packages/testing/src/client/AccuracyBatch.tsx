@@ -15,6 +15,7 @@ interface Props extends Shared {
 }
 interface CenterProps extends Shared {
   sessionId?:string;batches:BatchRecord[];catalogVersion?:string;blocked?:boolean
+  onOpenBatch?:(id:string)=>void
   onOpenRun?:(id:string)=>boolean;history?:boolean
   onReuseMixed?:(batch:BatchRecord,mode:ReuseMode)=>void
   machineLabel:(target:string,port?:number)=>string;modelLabel:(key:string)=>string
@@ -161,7 +162,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
         const load=checkedBatchLoad(item)
         if(!load)return '负载信息不完整或不支持'
         if(load.testType==='accuracy')return `精度 · ${name} 全量`
-        if('performanceMode' in load)return `定长对照 · 输入 ${load.inputTokens} / 输出 ${load.outputTokens} token · 多前缀 ${load.multiPrefixes} 个 · 并发 ${load.concurrency} · 每组 ${load.numPrompts} 请求`
+        if('performanceMode' in load)return `${load.ramp?'内置 SLA 摸高 · TTFT ≤ '+load.slaTtftMs+' ms · TPOT ≤ '+load.slaTpotMs+' ms/token':'定长对照'} · 输入 ${load.inputTokens} / 输出 ${load.outputTokens} token · 多前缀 ${load.multiPrefixes} 个 · 并发 ${load.concurrency} · 每组 ${load.numPrompts} 请求`
         return `性能 · ${name} · 并发 ${load.concurrency} · ${load.numPrompts} 请求`
       }
       const summary=`${modelLabel(batch.modelConfig)} · ${batch.location==='local'?'DSH Host 本地':machineLabel(batch.target??'',batch.port)}`
@@ -189,6 +190,7 @@ function SessionBatches(props:CenterProps&{sessionId:string}){
             {onOpenRun&&i.runId&&<button type="button" className="secondary-button" onClick={()=>setMissing(onOpenRun(i.runId!)?'':i.runId!)}>查看运行</button>}
           </div>)}
           <div className="batch-actions">
+            {props.onOpenBatch&&<button type="button" className="primary-button" onClick={()=>props.onOpenBatch?.(batch.batchId)}>汇总报告与导出</button>}
             {status==='running'&&<button type="button" className="secondary-button" disabled={busy} onClick={()=>stop(batch)}>停止后续项目</button>}
             {status==='stopping'&&<span>等待当前任务结束，不再提交后续项目。</span>}
             {!isBatchActive(batch)&&(outdated?<span>清单版本已变更或暂不可用，请在测试执行中重新选择。</span>:<>

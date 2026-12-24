@@ -1,3 +1,4 @@
+import type {BatchRecord} from './accuracy-queue'
 import {useMemo,useRef,useState} from 'react'
 import {ChartNoAxesCombined,Download,MessageSquareText} from 'lucide-react'
 import {acceptanceText,comparisonAxis,insightDraft,differences,reportRows,sameConditions,sanitizedReport,type ReportRow,type Scenario} from './report-model'
@@ -7,7 +8,7 @@ import './report-center.css'
 import {DeliveryPanel} from './DeliveryPanel'
 import type {StabilityResult} from './stability-plan'
 
-type Props={runs:readonly unknown[];sessionId:string;appendDraft:(sessionId:string,text:string)=>Promise<void>;onOpenRun?:(id:string)=>void}
+type Props={batches?:BatchRecord[];onOpenBatch?:(id:string)=>void;runs:readonly unknown[];sessionId:string;appendDraft:(sessionId:string,text:string)=>Promise<void>;onOpenRun?:(id:string)=>void}
 const number=(n:number)=>n.toLocaleString('zh-CN',{maximumFractionDigits:4})
 const date=(n:number)=>Number.isFinite(n)?new Date(n).toLocaleString('zh-CN',{hour12:false}):'未知时间'
 const valueAt=(row:ReportRow,label:string,unit:string)=>row.metrics.find(m=>m.label===label&&m.unit===unit)?.value
@@ -96,9 +97,12 @@ function saveReport(rows:ReportRow[]){
   finally{window.setTimeout(()=>URL.revokeObjectURL(url),1000)}
 }
 
-export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
+export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onOpenRun}:Props){
   const all=useMemo(()=>reportRows(runs,sessionId),[runs,sessionId])
-  const stability=runs.flatMap(entry=>{
+  const [checked,setChecked]=useState<string[]>([])
+  const ids=new Set(checked)
+  const selectedRuns=runs.filter(entry=>!ids.size||ids.has((entry as {runId:string})?.runId))
+  const stability=selectedRuns.flatMap(entry=>{
     const run=entry as {sessionId?:string;testType?:string;stabilityResult?:StabilityResult}
     return run?.sessionId===sessionId&&run.testType==='stability'&&run.stabilityResult?[run.stabilityResult]:[]
   })
@@ -109,29 +113,36 @@ export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
   const valid=rows.filter(r=>r.verified),anchor=valid.find(r=>r.id===selected)??valid[0]
   const peers=anchor?sameConditions(rows,anchor):[]
   const missed=valid.filter(r=>r.acceptance.failed>0).length
-  const deliveryRows=rows.filter(r=>r.mode!=='长稳观测')
+  const picked=rows.filter(row=>!checked.length||checked.includes(row.id))
+  const missing=checked.length>picked.length
+  const deliveryRows=picked.filter(r=>r.mode!=='长稳观测')
   return <section className="surface report-center" aria-label="本会话测试报告">
     <header className="card-header"><div className="card-title"><ChartNoAxesCombined size={18}/><h2>测试报告</h2></div>
-      <button type="button" className="secondary-button" disabled={!rows.length} onClick={()=>{
-        try{saveReport(rows);setNotice('已请求下载脱敏 JSON，不含模型名、主机、运行编号、路径或日志。')}
+      <button type="button" className="secondary-button" disabled={missing||!picked.length} onClick={()=>{
+        try{saveReport(picked);setNotice('已请求下载脱敏 JSON，不含模型名、主机、运行编号、路径或日志。')}
         catch{setNotice('无法导出，请检查浏览器下载权限。')}
       }}><Download size={15}/>导出脱敏 JSON</button>
     </header>
     <div className="rc-body">
+      {!!batches?.length&&<label>主任务汇总与导出 <select value="" onChange={e=>onOpenBatch?.(e.target.value)}>
+        <option value="" disabled>选择一次提交的全部子任务</option>
+        {batches.filter(b=>!b.sessionId||b.sessionId===sessionId).map(b=><option key={b.batchId} value={b.batchId}>{date(Date.parse(b.createdAt))} · {b.modelConfig} · {b.items.length} 组</option>)}
+      </select></label>}
       <div className="rc-stats" aria-label="筛选结果">
         <span>筛选轮次<b>{rows.length}</b></span>
         <span>证据完整<b>{valid.length}</b></span>
         <span>含未通过用例<b className={missed?'rc-failed':undefined}>{missed}</b></span>
       </div>
       {notice&&<span role="status">{notice}</span>}
-      <div className="rc-filters">{keys.map(k=><label key={k}>{fields[k]}<select value={filters[k]} onChange={e=>{setFilters({...filters,[k]:e.target.value});setSelected('');setNotice('')}}>
+      <div className="rc-filters">{keys.map(k=><label key={k}>{fields[k]}<select value={filters[k]} onChange={e=>{setChecked([]);setFilters({...filters,[k]:e.target.value});setSelected('');setNotice('')}}>
         <option value="">全部</option>{Array.from(new Set(all.map(r=>r[k]).filter(Boolean))).map(v=><option key={v}>{v}</option>)}
       </select></label>)}</div>
-      <div className="rc-bar"><small>筛选后精度与性能 {deliveryRows.length} 条 · 本会话长稳 {stability.length} 条</small>
-        {keys.some(k=>filters[k])&&<button type="button" className="text-button" onClick={()=>{setFilters({mode:'',model:'',dataset:'',state:''});setSelected('');setNotice('')}}>清除筛选</button>}
+      <div className="rc-bar"><small>{checked.length?`已勾选 ${picked.length} 轮 · `:null}待导出精度与性能 {deliveryRows.length} 条 · 可附加长稳 {stability.length} 条</small>
+        {keys.some(k=>filters[k])&&<button type="button" className="text-button" onClick={()=>{setChecked([]);setFilters({mode:'',model:'',dataset:'',state:''});setSelected('');setNotice('')}}>清除筛选</button>}
       </div>
       <details className="rc-notes"><summary>统计与导出说明</summary>单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在客户交付中单独勾选。未核验项可查看，但不导出成绩。</details>
-      <DeliveryPanel rows={deliveryRows} stability={stability}/>
+      <p>勾选下方运行可合并导出，未勾选时使用当前筛选。{checked.length>0&&<button className="text-button" onClick={()=>setChecked([])}>取消全部勾选</button>}</p>
+      {missing?<p role="alert">部分已勾选的记录不在当前列表，请取消勾选后重新选择。</p>:<DeliveryPanel rows={deliveryRows} key={JSON.stringify(checked)} stability={stability} selected={!!checked.length}/>}
       {rows.length?<>
         {anchor?<Compare key={anchor.id} anchor={anchor} rows={peers} visible={valid} sessionId={sessionId} appendDraft={appendDraft}/>:<p>当前没有可对比的已核验结果。失败、执行中或缺证据的记录不计分。</p>}
         <div className="rc-bar"><strong>运行明细</strong><small>选择一轮，查看相同条件的记录</small></div>
@@ -139,6 +150,7 @@ export function ReportCenter({runs,sessionId,appendDraft,onOpenRun}:Props){
           const diff=anchor?differences(anchor,row):[]
           return <article className={`rc-item ${anchor===row?'rc-active':''}`} key={row.id}>
             <div className="rc-bar"><strong>{row.mode} · {row.dataset} · {reportModelLabel(row)}</strong><small>{date(row.time)}</small></div>
+            <label><input type="checkbox" checked={checked.includes(row.id)} onChange={e=>setChecked(e.target.checked?[...checked,row.id]:checked.filter(id=>id!==row.id))}/>合并导出</label>
             <div>{row.load} {row.summary}</div>
             <div className={row.acceptance.failed?'rc-failed':''}>{acceptanceText(row.acceptance)}</div>
             <Rates row={row}/>

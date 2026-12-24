@@ -138,7 +138,7 @@ export function createAccuracyBatches({folder,signal,validatedRequest,describeMo
     if(input.confirmed!==true||!grant||grant.planId!==input.planId||grant.until<=Date.now()||grant.key!==JSON.stringify({batch:plan.fingerprint}))throw Error('请重新预览并明确确认相同的测试批次。')
     if(typeof opts.currentOptions!=='function')throw Error('当前环境无法复核评测授权。')
     previews.delete(id)
-    const batch={...plan.scope,...(plan.port!==undefined&&{port:plan.port}),batchId:randomUUID(),createdAt:new Date().toISOString(),status:'running',...(plan.budget&&{mode:'mixed',budget:plan.budget}),items:plan.items.map(({dataset,load})=>({dataset,...(load&&{load}),status:'queued'}))}
+    const batch={...plan.scope,...(plan.port!==undefined&&{port:plan.port}),batchId:randomUUID(),createdAt:new Date().toISOString(),status:'running',...(plan.budget&&{mode:'mixed',budget:plan.budget}),items:plan.items.map(({dataset,load,cases})=>({dataset,caseIds:cases.map(c=>c.id),...(load&&{load}),status:'queued'}))}
     const entry={batch,save:journal(id,batch),release:reserve(plan.scope,opts)}
     active.set(id,entry)
     try{await entry.save()}catch(e){active.delete(id);entry.release();throw e}

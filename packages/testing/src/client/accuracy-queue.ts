@@ -4,7 +4,7 @@ export type ReuseMode='failed'|'unsubmitted'|'all'
 export type MixedLoad=
   | {testType:'accuracy';dataset:'gsm8k'|'aime2024'|'aime2026'}
   | {testType:'performance';dataset:'gsm8k'|'aime2024'|'textvqa';concurrency:number;numPrompts:number}
-  | {testType:'performance';performanceMode:'fixed_prefix';inputTokens:number;outputTokens:number;multiPrefixes:number;concurrency:number;numPrompts:number}
+  | {testType:'performance';performanceMode:'fixed_prefix';ramp?:true;slaTtftMs?:number;slaTpotMs?:number;inputTokens:number;outputTokens:number;multiPrefixes:number;concurrency:number;numPrompts:number}
 
 export interface QueueScope {
   sessionId:string; modelConfig:string; location:'local'|'ssh'; target?:string; catalogVersion:string
@@ -12,7 +12,7 @@ export interface QueueScope {
 export interface BatchRecord extends Omit<QueueScope,'sessionId'> {
   batchId:string; sessionId?:string; port?:number; status:'running'|'stopping'|'completed'|'stopped'|'failed'|'interrupted'
   mode?:'mixed';createdAt:string;finishedAt?:string;error?:string
-  items:{dataset:string;load?:MixedLoad;status:'queued'|'running'|'completed'|'failed'|'incomplete'|'skipped'|'interrupted';runId?:string;error?:string}[]
+  items:{dataset:string;caseIds?:string[];load?:MixedLoad;status:'queued'|'running'|'completed'|'failed'|'incomplete'|'skipped'|'interrupted';runId?:string;error?:string}[]
 }
 export interface QueuePlan {
   planId:string; scope:QueueScope; port?:number
@@ -54,7 +54,7 @@ export function checkedBatchLoad(item:BatchRecord['items'][number]):MixedLoad|un
     if('performanceMode' in load){
       if(load.performanceMode!=='fixed_prefix'||item.dataset!=='fixed_prefix')return
       const {inputTokens,outputTokens,multiPrefixes}=load
-      result={testType:'performance',performanceMode:'fixed_prefix',inputTokens,outputTokens,multiPrefixes,concurrency,numPrompts}
+      result={testType:'performance',performanceMode:'fixed_prefix',inputTokens,outputTokens,multiPrefixes,concurrency,numPrompts,...(load.ramp===true&&{ramp:true,slaTtftMs:load.slaTtftMs,slaTpotMs:load.slaTpotMs})}
     }else{
       if(typeof load.dataset!=='string'||item.dataset!==load.dataset)return
       result={testType:'performance',dataset:load.dataset,concurrency,numPrompts}

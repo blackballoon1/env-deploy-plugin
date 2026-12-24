@@ -1,4 +1,4 @@
-import type {Delivery} from './delivery-model'
+import type {Curve,ReportDocument} from './report-reports'
 import {pageTables} from './delivery-grid.js'
 
 // A4 dimensions in points. Rasterizing with the local font stack avoids sending
@@ -43,7 +43,7 @@ function pdf(images:Uint8Array[],pixelsWide:number,pixelsHigh:number){
   return result
 }
 
-export async function makePdf(report:Delivery):Promise<Uint8Array>{
+export async function makePdf(report:ReportDocument):Promise<Uint8Array>{
   const canvas=document.createElement('canvas')
   canvas.width=Math.round(width*scale);canvas.height=Math.round(height*scale)
   const ctx=canvas.getContext('2d',{alpha:false})
@@ -108,6 +108,53 @@ export async function makePdf(report:Delivery):Promise<Uint8Array>{
     }
     y+=5
   }
+  async function charts(curves:Curve[]){
+    const gap=10,w=(content-gap)/2,h=155
+    for(let i=0;i<curves.length;i+=2){
+      const pair=curves.slice(i,i+2)
+      font(10,true)
+      const titles=pair.map(chart=>lines(chart.title,w-18))
+      const header=12+14*Math.max(...titles.map(t=>t.length))
+      if(header+h>bodyHeight)throw Error(limit)
+      if(y+header+h>bottom)await nextPage()
+      pair.forEach(({points},j)=>{
+        const left=margin+j*(w+gap),right=left+w-14,base=y+header+h-34
+        const peak=Math.max(...points.map(p=>p.v??0))
+        if(!peak||points.length<2)return
+        rect(left,y,w,header+h,'#f1f7f9')
+        font(10,true)
+        titles[j].forEach((line,k)=>text(line,left+9,y+13+14*k,ink))
+        font(8)
+        const labels=[0,peak/2,peak].map(n=>String(+n.toPrecision(4)))
+        const axis=left+13+Math.max(...labels.map(s=>c.measureText(s).width))
+        labels.forEach((s,k)=>{
+          const mid=base-k*54
+          text(s,axis-5-c.measureText(s).width,mid,muted)
+          rect(axis,mid,right-axis,.7,'#c6d9e0')
+        })
+        const step=(right-axis)/(points.length-1)
+        const stride=Math.max(1,Math.ceil(Math.max(...points.map(p=>c.measureText(String(p.c)).width+6))/step))
+        c.strokeStyle=teal;c.lineWidth=1.6
+        points.forEach(({c:level,v},n)=>{
+          const x=axis+n*step,prev=points[n-1]?.v
+          if(v!=null){
+            const mid=base-108*v/peak
+            if(prev!=null){
+              c.beginPath();c.moveTo(x-step,base-108*prev/peak);c.lineTo(x,mid);c.stroke()
+            }
+            c.beginPath();c.arc(x,mid,2.5,0,2*Math.PI);c.fillStyle=teal;c.fill()
+          }
+          const last=points.length-1
+          if(n===last||(n%stride===0&&last-n>=stride)){
+            const label=String(level)
+            text(label,x-c.measureText(label).width/2,base+11,muted)
+          }
+        })
+        text('并发',left+w/2-8,base+25,muted)
+      })
+      y+=header+h+gap
+    }
+  }
   async function table(headers:string[],rows:string[][]){
     if(rows.length>2500)throw Error('PDF 单表不超过 2500 行。')
     const pad=6,step=15,base=content/headers.length
@@ -162,6 +209,7 @@ export async function makePdf(report:Delivery):Promise<Uint8Array>{
       y+=6
       await paragraph(section.heading,14,teal,true,65)
       for(const note of section.notes)await paragraph(note,10,ink)
+      if(section.charts?.length)await charts(section.charts)
       for(const data of section.tables)for(const {headers,rows} of pageTables(data))await table(headers,rows)
     }
     if(report.footnotes.length)await paragraph('说明',12,teal,true,24)

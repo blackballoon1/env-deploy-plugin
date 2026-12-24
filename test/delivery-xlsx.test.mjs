@@ -21,18 +21,20 @@ async function entries(bytes){
 
 test('creates a valid macro-free workbook with escaped literal values and report sheets',async()=>{
   const report={title:'测试报告 <2026>',subtitle:'脱敏 & 交付',generated:'2026-12-19 UTC',summary:['本地生成'],footnotes:['不含路径'],sections:[
-    {heading:'精度验收 1 · GSM8K',notes:['门槛 ≥ 80%'],tables:[{headers:['指标','结果'],rows:[['准确率','85%'],['输入','<script>&"\'']]}]},
+    {heading:'精度验收 1 · GSM8K',notes:['门槛 ≥ 80%'],tables:[{headers:['指标','结果'],rows:[['准确率','85%'],['吞吐','73.12'],['备注','=1+1'],['输入','<script>&"\'']]}]},
     {heading:'精度验收 1 · GSM8K',notes:[],tables:[]},
   ]}
   const files=await entries(makeXlsx(report))
   assert.deepEqual([...files['xl/workbook.xml'].matchAll(/<sheet name="([^"]+)"/g)].map(match=>match[1]),
-    ['报告摘要','精度验收 1 · GSM8K','精度验收 1 · GSM8K 2'])
-  assert.match(files['xl/worksheets/sheet1.xml'],/摘要 1.*本地生成/)
-  assert.ok(files['xl/worksheets/sheet2.xml'].includes('精度验收 1'))
-  assert.ok(files['xl/worksheets/sheet3.xml'])
+    ['测试报告'])
+  assert.match(files['xl/worksheets/sheet1.xml'],/本地生成/)
+  assert.equal(files['xl/worksheets/sheet1.xml'].match(/精度验收 1/g).length,2)
+  assert.equal(files['xl/worksheets/sheet2.xml'],undefined)
   for(const content of Object.values(files))new SaxesParser().write(content).close()
-  assert.match(files['xl/worksheets/sheet2.xml'],/&lt;script&gt;&amp;&quot;&apos;/)
-  assert.match(files['xl/worksheets/sheet2.xml'],/state="frozen"/)
+  assert.match(files['xl/worksheets/sheet1.xml'],/&lt;script&gt;&amp;&quot;&apos;/)
+  assert.match(files['xl/worksheets/sheet1.xml'],/state="frozen"/)
+  assert.match(files['xl/worksheets/sheet1.xml'],/t="n"><v>73.12<\/v>/)
+  assert.match(files['xl/worksheets/sheet1.xml'],/xml:space="preserve">=1\+1</)
   assert.doesNotMatch(Object.values(files).join(''),/<script>|<f>|vbaProject/)
 })
 
@@ -44,11 +46,11 @@ test('openpyxl reads both accuracy results and treats formula-like text literall
 from io import BytesIO
 from openpyxl import load_workbook
 w = load_workbook(BytesIO(sys.stdin.buffer.read()))
-assert len(w.sheetnames) == 2
-s = w.worksheets[1]
+assert len(w.sheetnames) == 1
+s = w.worksheets[0]
 assert s.max_column == 7
-assert [s['F4'].value, s['F5'].value] == ['85%', '92%']
-assert s['G4'].value == '=1+1' and s['G4'].data_type == 's'`
+assert [s['F6'].value, s['F7'].value] == ['85%', '92%']
+assert s['G6'].value == '=1+1' and s['G6'].data_type == 's'`
   const check=spawnSync(process.env.DSH_OFFICE_PYTHON,['-B','-X','utf8','-c',script],{input:workbook,encoding:'utf8',timeout:15000})
   assert.equal(check.status,0,check.error?.message??check.stderr)
 })

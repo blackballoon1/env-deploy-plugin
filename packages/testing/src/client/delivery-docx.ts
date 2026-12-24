@@ -1,6 +1,7 @@
+import {chartType,chartXml,wordChart} from './delivery-charts.js'
 import {storeZip} from '../../dsh/shared/delivery-zip.js'
 import {pageTables} from './delivery-grid.js'
-import type {Delivery} from './delivery-model'
+import type {ReportDocument as Delivery} from './report-reports'
 
 const xml='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
 const word='http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -66,26 +67,35 @@ function table({headers,rows}:Delivery['sections'][number]['tables'][number]){
 }
 
 function relationships(entries:Record<string,string>){
-  return xml+`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${Object.entries(entries).map(([type,target])=>`<Relationship Id="${type}" Type="${rel}/${type}" Target="${target}"/>`).join('')}</Relationships>`
+  return xml+`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${Object.entries(entries).map(([type,target])=>`<Relationship Id="${type}" Type="${rel}/${type.startsWith('chart')?'chart':type}" Target="${target}"/>`).join('')}</Relationships>`
 }
 
 export function makeDocx(report:Delivery):Uint8Array{
   const body=[paragraph(report.title,'Title'),paragraph(report.subtitle,'Subtitle'),paragraph(report.generated.startsWith('生成时间')?report.generated:`生成时间：${report.generated}`,'Meta')]
   if(report.summary.length)body.push(paragraph('测试摘要','Heading1'),...report.summary.map(s=>paragraph(s,'Summary')))
+  const files:Record<string,string>={},links:Record<string,string>={}
+  let index=0
   for(const section of report.sections){
     body.push(paragraph(section.heading,'Heading1'))
     for(const note of section.notes)body.push(paragraph(note))
+    for(const curve of section.charts??[]){
+      const name='chart'+(++index)
+      links[name]='charts/'+name+'.xml'
+      files['word/'+links[name]]=chartXml(curve)
+      body.push(wordChart(index))
+    }
     for(const data of section.tables)for(const grid of pageTables(data))body.push(table(grid))
   }
   if(report.footnotes.length)body.push(paragraph('报告说明','Heading1'),...report.footnotes.map(s=>paragraph(s,'Note')))
   const contentTypes={document:'document.main',styles:'styles',header:'header',footer:'footer'}
   return storeZip({
+    ...files,
     '[Content_Types].xml':xml+`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
       <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
       <Default Extension="xml" ContentType="application/xml"/>
-      ${Object.entries(contentTypes).map(([file,type])=>`<Override PartName="/word/${file}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${type}+xml"/>`).join('')}</Types>`,
+      ${Object.keys(files).map(chartType).join('')}${Object.entries(contentTypes).map(([file,type])=>`<Override PartName="/word/${file}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${type}+xml"/>`).join('')}</Types>`,
     '_rels/.rels':relationships({officeDocument:'word/document.xml'}),
-    'word/_rels/document.xml.rels':relationships({styles:'styles.xml',header:'header.xml',footer:'footer.xml'}),
+    'word/_rels/document.xml.rels':relationships({styles:'styles.xml',header:'header.xml',footer:'footer.xml',...links}),
     'word/styles.xml':xml+`<w:styles xmlns:w="${word}">${(Object.keys(formats) as Format[]).map(style).join('')}</w:styles>`,
     'word/header.xml':xml+`<w:hdr xmlns:w="${word}"><w:p><w:pPr><w:pStyle w:val="Note"/><w:pBdr><w:bottom w:val="single" w:sz="8" w:space="5" w:color="297E84"/></w:pBdr></w:pPr><w:r>${text('昇腾大模型   /   POC 测试报告')}</w:r></w:p></w:hdr>`,
     'word/footer.xml':xml+`<w:ftr xmlns:w="${word}"><w:p><w:pPr><w:pStyle w:val="Note"/><w:jc w:val="right"/></w:pPr>

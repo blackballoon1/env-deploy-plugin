@@ -96,3 +96,43 @@ assert doc.tables[0].cell(80,0).text == '80'`
   const check=spawnSync(process.env.DSH_OFFICE_PYTHON,['-B','-X','utf8','-c',code],{input:makeDocx(fixture),encoding:'utf8'})
   assert.equal(check.status,0,check.error?.message??check.stderr)
 })
+
+import {makeXlsx} from '../packages/testing/src/client/delivery-xlsx.ts'
+import {reportRows} from '../packages/testing/src/client/report-model.ts'
+import {suiteLoad,schedule,verifyPoint} from '../packages/testing/dsh/domain/evalscope-suite.js'
+
+test('Word and Excel keep verified SLA tables, first-round curves and missing cache gaps',async()=>{
+  const built=await build({entryPoints:['packages/testing/src/client/report-reports.ts'],bundle:true,format:'esm',write:false})
+  const {reportDocument}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'))
+  const load=suiteLoad({strategy:'sla',source:'gsm8k',levels:[4,8,16],ttft:10,cards:4,scenario:'three',lengths:[4096],weights:[100]})
+  const it=schedule(load),rows=[]
+  let next=it.next()
+  while(!next.done){
+    const p=next.value
+    const stats={avg:6,p50:5,p90:8,p95:p.c===16?11:10,p99:12}
+    const row=verifyPoint(load.suite,p,{ttft:stats,tpot:stats,e2e:stats,identity:'a'.repeat(64),
+      count:p.count,concurrency:p.c,success:p.count,input:4096,buckets:[{tokens:4096,n:p.count,ttft:stats,tpot:stats}],
+      output:100,rps:4,throughput:p.warm?999999:400,totalRate:1424,cache:p.c===8?null:25})
+    rows.push(row)
+    next=it.next(row)
+  }
+  const run={sessionId:'s',runId:'PRIVATE',modelConfig:'PRIVATE',location:'local',testType:'performance',engine:'evalscope',
+    dataset:'evalscope_suite',performance:load,suiteResult:{rows},status:'completed',exitCode:0,createdAt:'2026-01-01'}
+  const doc=reportDocument(reportRows([run],'s'))
+  assert.equal(doc.sections[1].charts.length,12)
+  for(const [dir,make] of [['word',makeDocx],['xl',makeXlsx]]){
+    const files=await parts(make(doc)),xml=Object.values(files).join('')
+    for(const name of ['复测波动','端到端 ms p99','8 / 单前缀 / 2','实际占比 %','超限','最高复核达标并发 8'])assert.ok(xml.includes(name),name)
+    assert.doesNotMatch(xml,/PRIVATE|a{64}|999999/)
+    const cache=files[dir+'/charts/chart4.xml']
+    assert.match(cache,/<c:ptCount val="3"\/>/)
+    assert.doesNotMatch(cache.split('<c:val>')[1].split('</c:val>')[0],/idx="1"/)
+    for(let i=1;i<=12;i++){
+      assert.ok(xml.includes('r:id="chart'+i+'"'))
+      assert.ok(xml.includes('charts/chart'+i+'.xml"'))
+    }
+    if(dir==='xl')assert.ok(files['xl/worksheets/sheet1.xml'].includes('<drawing '))
+  }
+  rows.pop()
+  assert.equal(reportDocument(reportRows([run],'s')).sections.length,1)
+})

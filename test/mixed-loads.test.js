@@ -78,3 +78,30 @@ test('changed threshold invalidates a frozen queue and missing performance evide
   const batch=await terminal();assert.equal(batch.status,'failed');assert.equal(calls.length,2)
   assert.deepEqual(batch.items.map(i=>i.status),['completed','incomplete','skipped'])
 })
+
+test('mixed parent supports fixed SLA ramps with a frozen budget and retrieves older children',async t=>{
+  const {call,api,start,terminal,service}=await setup(t,run=>{
+    if(!run.performance?.ramp)return success(run)
+    const raw=success(run).performanceEvidence
+    return {rampEvidence:{...run.performance,modelConfig:'m',runId:run.runId,
+      levels:[1,2,4].map(concurrency=>({...raw,concurrency,maxModelLen:256}))}}
+  })
+  const ramp={...fixed,ramp:true,slaTtftMs:15,slaTpotMs:3}
+  const loads=[accuracy,ramp]
+  const preview=await call({...plan,loads})
+  assert.equal(preview.budget.formalRequests,36)
+  assert.equal(preview.budget.warmupRequests,9)
+  const input={...start(preview.planId),loads}
+  await assert.rejects(call({...input,loads:[accuracy,{...ramp,slaTtftMs:18}]}))
+  await call(input)
+  const batch=await terminal()
+  assert.equal(batch.status,'completed',JSON.stringify(batch))
+  assert.deepEqual(batch.items[0].caseIds,['a'])
+  const old=await service.list('s')
+  service.list=async()=>[...Array.from({length:31},(_,i)=>({...old[0],batchId:'other',runId:String(i)})),...old]
+  const response=await api.resource(new Request('http://localhost/evaluations?sessionId=s&reportBatch='+batch.batchId))
+  const data=await response.json()
+  assert.equal(data.runs.length,30)
+  assert.equal(data.batchRuns.length,2)
+  assert.equal(data.batchRuns.find(r=>r.performance?.ramp).rampResult.highestPassingConcurrency,4)
+})

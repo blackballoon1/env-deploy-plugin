@@ -31,7 +31,7 @@ description: 用户要求在评测机上安装 AISBench、准备依赖、下载�
 
 - **安装 AISBench、准备数据集或排查评测环境**：先读[SSH 评测机运维](accuracy.md#ssh-评测机运维)，优先用 `inspect_environment` 只读检查。远程操作复用 POC 评测机，不要求接入部署工作台。仅当 `list_poc_test_evaluators` 中目标为 `maintenance:true` 时才可用 `poc_ssh_exec`、`poc_ssh_scp`、`run_poc_script`。需要运维时提示用户在「POC 测试 → 评测机」开启，不改走部署工具。开启运维不等于同意具体变更；只要求准备时不发起推理。正式评测仍只用 `run_ascend_evaluation`。
 
-- **跨类型编排、多长度、多并发或批量性能**：先读[混合批次与性能矩阵](mixed-queue.md)，用 `batch_plan(loads)` 一次预览有序负载与含预热总预算。与 `datasets` 互斥。核验证据完整不是业务达标；达标才可继续的任务分批核对。
+- **多用例主任务、跨类型编排、多长度、多并发或批量性能**：先读[混合批次与性能矩阵](mixed-queue.md)，用 `batch_plan(loads)` 一次预览有序负载与含预热总预算。与 `datasets` 互斥。核验证据完整不是业务达标；达标才可继续的任务分批核对。
 
 - **项目任务**：`run_ascend_evaluation(action:project_tasks)` 查本项目各会话的运行摘要，可选 `modelConfig` 过滤。每页至多 30 条，续查时保持筛选并传 `cursor:nextCursor`。`currentCatalog:false` 表示历史或未绑定版本，不能计入当前覆盖。`currentSession:false` 不在本会话查询详情、停止或复用授权；请回原会话核对。队列中尚未提交的项目另查 `batch_list`。
 

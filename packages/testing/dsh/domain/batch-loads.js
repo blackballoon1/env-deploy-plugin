@@ -6,11 +6,12 @@ const accuracy=['gsm8k','aime2024','aime2026']
 const natural=['gsm8k','aime2024','textvqa']
 const variant=properties=>({type:'object',additionalProperties:false,properties,required:Object.keys(properties)})
 const performance={testType:{type:'string',enum:['performance']},concurrency:{type:'integer',minimum:1,maximum:64},numPrompts:{type:'integer',minimum:1,maximum:1319}}
-const {performanceMode,inputTokens,outputTokens,multiPrefixes}=fixedPrefixSchema
+const {performanceMode,inputTokens,outputTokens,multiPrefixes,ramp,slaTtftMs,slaTpotMs}=fixedPrefixSchema
 const variants=[
   variant({testType:{type:'string',enum:['accuracy']},dataset:{type:'string',enum:accuracy}}),
   variant({...performance,dataset:{type:'string',enum:natural}}),
   variant({...performance,performanceMode,inputTokens,outputTokens,multiPrefixes}),
+  variant({...performance,performanceMode,inputTokens,outputTokens,multiPrefixes,ramp,slaTtftMs,slaTpotMs}),
 ]
 export const loadsSchema={type:'array',minItems:1,maxItems:16,items:{oneOf:variants}}
 
@@ -23,7 +24,7 @@ export function mixedPlan(loads,scope,catalog,validate,accuracyCases){
   const items=Array.from(loads,raw=>{
     if(!raw||typeof raw!=='object'||Array.isArray(raw))throw Error('无效的批次负载。')
     const shape=variants.find(({properties,required})=>required.length===Object.keys(raw).length&&required.every(k=>Object.hasOwn(raw,k)&&(!properties[k].enum||properties[k].enum.includes(raw[k]))))
-    if(!shape)throw Error('负载字段不匹配；批次仅支持可核验精度、自然长度性能与定长单档对照。')
+    if(!shape)throw Error('负载字段不匹配；批次仅支持可核验精度、自然长度性能、定长对照与内置 SLA 摸高。')
     const load=Object.fromEntries(shape.required.map(key=>[key,raw[key]]))
     const request={...scope,...load}
     const {performance:p}=validate(request)

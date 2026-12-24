@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {reportRows,sanitizedReport,analysisDraft,sameConditions,differences,acceptanceRates,comparisonAxis,cacheComparison,scaling,concurrencyCurve,firstPlateau,insightDraft} from '../packages/testing/src/client/report-model.ts'
+import {batchRows,reportRows,sanitizedReport,analysisDraft,sameConditions,differences,acceptanceRates,comparisonAxis,cacheComparison,scaling,concurrencyCurve,firstPlateau,insightDraft} from '../packages/testing/src/client/report-model.ts'
 import {rampResult} from '../packages/testing/dsh/domain/fixed-prefix.js'
 import {plateauEvidence,errorChanges} from '../packages/testing/src/client/report-model.ts'
 test('accuracy changes require complete distinct question IDs and never export individual IDs',()=>{
@@ -236,4 +236,41 @@ test('large draft respects the bridge budget without cutting a measurement or sh
   assert.equal(data.曲线.按并发档[0].at(-1),50)
   assert.equal(data.曲线.按并发档[1].at(-1),null)
   assert.equal(data.由早到晚.length,6)
+})
+
+test('built-in ramp delivery keeps per-scenario SLA breaches and request evidence',async()=>{
+  const {build}=await import('esbuild')
+  const built=await build({entryPoints:['packages/testing/src/client/report-reports.ts'],format:'esm',bundle:true,write:false})
+  const {reportDocument}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].contents).toString('base64'))
+  const run=fixed(true)
+  run.performance.concurrency=run.rampResult.evidence.concurrency=4
+  run.rampResult.levels[1].groups[1].ttftMeanMs=3
+  const section=reportDocument([row(run)]).sections.find(s=>s.heading.startsWith('性能测试'))
+  assert.ok(section.notes.join(' ').includes('TTFT ≤ 2 ms'))
+  assert.deepEqual(section.tables[0].rows[4].slice(0,4),['2 / 单前缀','TTFT 超限','3','2'])
+  assert.equal(section.tables[2].rows[4][2],'4 / 0')
+  assert.equal(section.charts.length,9)
+  assert.deepEqual(section.charts.find(c=>c.title.startsWith('单前缀 · 平均 TTFT')).points,[{c:1,v:1},{c:2,v:3}])
+})
+
+test('one batch report preserves order, deduplicates cases and excludes unrelated evidence',async()=>{
+  const good={...accuracy(),batchId:'b'}
+  const batch={batchId:'b',modelConfig:secret,catalogVersion:secret,location:'ssh',target:secret,items:[
+    {dataset:'gsm8k',status:'skipped',caseIds:['not-submitted']},
+    {dataset:'aime2024',status:'completed',runId:good.runId},
+    {dataset:'aime2024',status:'completed',runId:'foreign'},
+    {dataset:'aime2024',status:'completed',runId:'missing'},
+  ]}
+  const rows=batchRows(batch,[good,{...good,runId:'foreign',batchId:'another'}],'current')
+  assert.deepEqual(rows.map(r=>r.verified),[false,true,false,false])
+  assert.equal(rows[0].acceptance.unverified,1)
+  assert.equal(rows[1].caseResults[0].status,'failed')
+  assert.equal(rows[2].id,'')
+  const {build}=await import('esbuild')
+  const result=await build({entryPoints:['packages/testing/src/client/report-reports.ts'],format:'esm',bundle:true,write:false})
+  const {reportDocument}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].contents).toString('base64'))
+  const doc=reportDocument(rows)
+  assert.match(doc.title,/主任务/)
+  assert.match(JSON.stringify(doc),/未提交.*缺少匹配记录.*用例验收明细.*未通过/)
+  assert.doesNotMatch(JSON.stringify(doc),/SENSITIVE|not-submitted|foreign/)
 })

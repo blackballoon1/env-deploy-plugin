@@ -6,8 +6,8 @@ import type {BatchRequest,QueueScope} from './accuracy-queue'
 export type Load =
   | {testType:'accuracy';dataset:'gsm8k'|'aime2024'|'aime2026'}
   | {testType:'performance';dataset:string;concurrency:number;numPrompts:number}
-  | {testType:'performance';performanceMode:'fixed_prefix';inputTokens:number;outputTokens:number;multiPrefixes:number;concurrency:number;numPrompts:number}
-export type MatrixFields={mode:string;levels:string;requests:string;lengths:string;output:string;prefixes:string;accuracy:string}
+  | {testType:'performance';performanceMode:'fixed_prefix';ramp?:true;slaTtftMs?:number;slaTpotMs?:number;inputTokens:number;outputTokens:number;multiPrefixes:number;concurrency:number;numPrompts:number}
+export type MatrixFields={mode:string;levels:string;requests:string;lengths:string;output:string;prefixes:string;accuracy:string;ttft?:string;tpot?:string}
 export const preset:MatrixFields={mode:'gsm8k',levels:'1, 4',requests:'8',lengths:'2048, 4096',output:'128',prefixes:'2',accuracy:''}
 export const presets=[
   {label:'真实题集 · 轻量',fields:preset},
@@ -16,7 +16,7 @@ export const presets=[
 ]
 export function describeLoad(load:Load){
   if(load.testType==='accuracy')return `精度 · ${load.dataset} 全量 ${verifiedSplitCount(load.dataset)} 题`
-  if('performanceMode' in load)return `定长 ${load.inputTokens} → ${load.outputTokens} token · 并发 ${load.concurrency} · ${load.numPrompts} 请求 × 3 组 · 多前缀 ${load.multiPrefixes}`
+  if('performanceMode' in load)return `${load.ramp?'内置摸高 · 平均 TTFT ≤ '+load.slaTtftMs+' ms · 平均 TPOT ≤ '+load.slaTpotMs+' ms/token':'定长'} ${load.inputTokens} → ${load.outputTokens} token · ${load.ramp?'最高':''}并发 ${load.concurrency} · ${load.ramp?'每档':''}${load.numPrompts} 请求 × 3 组 · 多前缀 ${load.multiPrefixes}`
   return `真实性能 · ${load.dataset} · 并发 ${load.concurrency} · ${load.numPrompts} 请求`
 }
 function integer(value:string,tokens=false){
@@ -37,7 +37,7 @@ function normalize(row:Load):Load{
   }else if(row.testType==='performance'){
     const {concurrency,numPrompts}=row
     if('performanceMode' in row&&row.performanceMode==='fixed_prefix'){
-      clean={testType:'performance',performanceMode:'fixed_prefix',inputTokens:row.inputTokens,outputTokens:row.outputTokens,multiPrefixes:row.multiPrefixes,concurrency,numPrompts}
+      clean={testType:'performance',performanceMode:'fixed_prefix',inputTokens:row.inputTokens,outputTokens:row.outputTokens,multiPrefixes:row.multiPrefixes,concurrency,numPrompts,...(row.ramp===true&&{ramp:true,slaTtftMs:row.slaTtftMs,slaTpotMs:row.slaTpotMs})}
     }else if('dataset' in row&&typeof row.dataset==='string')clean={testType:'performance',dataset:row.dataset,concurrency,numPrompts}
     else throw Error('不支持此性能模式。')
   }else throw Error('请选择可核验的精度数据集或受支持的性能模式。')
@@ -55,9 +55,9 @@ export function expandMatrix(fields:MatrixFields){
   const loads:Load[]=[]
   if(fields.accuracy)loads.push({testType:'accuracy',dataset:fields.accuracy as Extract<Load,{testType:'accuracy'}>['dataset']})
   const levels=list(fields.levels),numPrompts=integer(fields.requests)
-  if(fields.mode==='fixed_prefix'){
+  if(fields.mode==='fixed_prefix'||fields.mode==='ramp'){
     for(const inputTokens of list(fields.lengths,true))for(const concurrency of levels){
-      loads.push({testType:'performance',performanceMode:'fixed_prefix',inputTokens,outputTokens:integer(fields.output,true),multiPrefixes:integer(fields.prefixes),concurrency,numPrompts})
+      loads.push({testType:'performance',performanceMode:'fixed_prefix',inputTokens,outputTokens:integer(fields.output,true),multiPrefixes:integer(fields.prefixes),concurrency,numPrompts,...(fields.mode==='ramp'&&{ramp:true,slaTtftMs:Number(fields.ttft),slaTpotMs:Number(fields.tpot)})})
     }
   }else for(const concurrency of levels)loads.push({testType:'performance',dataset:fields.mode,concurrency,numPrompts})
   return validateLoads(loads)

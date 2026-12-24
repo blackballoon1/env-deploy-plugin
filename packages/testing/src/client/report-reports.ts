@@ -1,7 +1,9 @@
+import {cells,headers,suiteCurves,suiteTables} from './suite-tables'
 import {groupNames,type ReportRow} from './report-model'
 import type {StabilityResult} from './stability-plan'
 
-export type ReportDocument={title:string;subtitle:string;generated:string;summary:string[];sections:{heading:string;notes:string[];tables:{headers:string[];rows:string[][]}[]}[];footnotes:string[]}
+export type Curve={title:string;points:{c:number;v:number|null}[]}
+export type ReportDocument={title:string;subtitle:string;generated:string;summary:string[];sections:{heading:string;charts?:Curve[];notes:string[];tables:{headers:string[];rows:string[][]}[]}[];footnotes:string[]}
 type Section=ReportDocument['sections'][number]
 const display=(v:number|null|undefined)=>typeof v==='number'&&Number.isFinite(v)?String(Number(v.toFixed(3))):'—'
 const percent=(n:number,d:number)=>d?`${display(100*n/d)}%（${n}/${d}）`:'—'
@@ -25,26 +27,94 @@ function accuracySection(r:ReportRow,i:number):Section{
   if(r.thresholds?.length)note.push(`已确认门槛：${r.thresholds.map(v=>`${display(v)}%`).join('、')}`)
   return {heading:`精度验收 ${i+1} · ${r.dataset}`,notes:note,tables:[{headers:['核验指标','实测值','单位'],rows:r.metrics.map(m=>[m.label,display(m.value),m.unit])}]}
 }
+function curve(title:string,points:Curve['points']):Curve[]{
+  const peak=Math.max(...points.map(p=>p.v??0))
+  return points.length>1&&peak>0?[{title:title+' · 峰值 '+display(peak),points}]:[]
+}
+
+function suiteSection({config,rows,highest}:NonNullable<ReportRow['suite']>,heading:string,summary:string):Section{
+  const detail=suiteTables(config,rows,highest)
+  const charts=suiteCurves(config,rows)
+  const variation=detail.variation.tables[0]
+  const notes=[summary,...detail.config,'逐档明细含边界复测，不含预热。曲线按首轮实测顺序绘制，横轴为并发。']
+  if(variation.rows.length)notes.push(...detail.variation.notes)
+  // Repeat the concurrency, scenario and round together on every Word continuation.
+  const table={headers:['并发 / 场景 / 轮次',...headers.slice(3)],rows:rows.map(row=>{
+    const values=cells(row)
+    return [values.slice(0,3).join(' / '),...values.slice(3)]
+  })}
+  return {heading,notes,charts,tables:[variation,table,detail.byLength].filter(t=>t.rows.length)}
+}
+
 export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date()):ReportDocument{
   if(!rows.length&&!stability.length)throw Error('没有可导出的测试记录。')
   const modelIds=new Map([...new Set(rows.map(r=>r.model))].map((model,i)=>[model,`M${i+1}`]))
   const sections:Section[]=[]
-  if(rows.length)sections.push({heading:'运行总览',notes:['只包含当前筛选中已载入的本会话精度与性能运行。按时间计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集','状态','证据指标','绑定用例'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,r.dataset,r.state,r.summary,[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'无绑定用例'])}]})
+  if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集','状态','证据指标','绑定用例'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,r.dataset,r.state,r.summary,[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'无绑定用例'])}]})
+  const batch=rows.some(r=>r.taskIndex!=null)
+  const caseNames=new Map<string,string>()
+  const cases=rows.flatMap((r,i)=>r.caseResults?.map(c=>{
+    if(!caseNames.has(c.id))caseNames.set(c.id,'C'+(caseNames.size+1))
+    return [caseNames.get(c.id)!,String(i+1),r.mode,r.dataset,{passed:'通过',failed:'未通过',measured:'仅测量',unverified:'待核验'}[c.status]]
+  })??[])
+  if(cases.length)sections.push({heading:'用例验收明细',notes:[`关联 ${caseNames.size} 条不同用例。编号仅在本报告内有效，重复执行分别列出。`],
+    tables:[{headers:['用例','运行序号','类型','数据集','结论'],rows:cases}]})
+  const peaks=rows.flatMap((r,i)=>{
+    if(!r.verified||!r.limits||!r.samples)return []
+    const peak=r.metrics.find(m=>m.label==='三组共同最高达标并发')?.value
+    return r.samples.filter(s=>s.concurrency===peak).map(s=>[String(i+1),display(Number(r.criteria.输入)),groupNames[s.scenario],display(peak),
+      display(s.values.ttftMeanMs),display(s.values.tpotMeanMs),display(s.values.outputTokensPerSecond)])
+  })
+  if(peaks.length)sections.push({heading:'摸高结果汇总',notes:['按各次运行的共同最高达标档列出实测值。门槛与负载见各运行明细。'],
+    tables:[{headers:['运行序号','输入 token','场景','达标并发','平均 TTFT (ms)','平均 TPOT (ms/token)','输出 tok/s'],rows:peaks}]})
   let acc=0,perf=0
-  for(const r of rows){
+  for(const [index,r] of rows.entries()){
     if(!r.verified)continue
-    if(r.mode.includes('精度'))sections.push(accuracySection(r,acc++))
+    const ref=`运行 ${index+1} · ${modelIds.get(r.model)}`
+    if(r.mode.includes('精度')){
+      const section=accuracySection(r,acc++)
+      section.heading+=' · '+ref
+      sections.push(section)
+    }
     else{
+      const heading=`性能测试 ${++perf} · ${r.dataset} · ${ref}`
+      if(r.suite){
+        sections.push(suiteSection(r.suite,heading,r.summary))
+        continue
+      }
       const samples=r.samples??[]
+      const charts=r.limits?Object.entries(groupNames).flatMap(([key,name])=>{
+        const points=samples.filter(s=>s.scenario===key)
+        return (['ttftMeanMs','tpotMeanMs','outputTokensPerSecond','cacheHitRate'] as const).flatMap((metric,i)=>
+          curve(name+' · '+['平均 TTFT (ms)','平均 TPOT (ms/token)','输出 tok/s','缓存 %'][i],points.map(s=>({c:s.concurrency,v:s.values[metric]}))))
+      }):[]
+      const rampTables=r.limits?[{
+        headers:['并发 / 场景','SLA','平均 TTFT (ms)','TTFT P95 (ms)','平均 TPOT (ms/token)','TPOT P95 (ms/token)'],
+        rows:samples.map(s=>[s.concurrency+' / '+groupNames[s.scenario],s.exceeded.map(k=>k==='ttftMeanMs'?'TTFT 超限':'TPOT 超限').join('、')||'达标',
+          ...[s.values.ttftMeanMs,s.values.ttftP95Ms,s.values.tpotMeanMs,s.values.tpotP95Ms].map(display)])
+      },{
+        headers:['并发 / 场景','输出 tok/s','逻辑总 tok/s','请求/s','单卡输出 tok/s','缓存 %'],
+        rows:samples.map(s=>[s.concurrency+' / '+groupNames[s.scenario],...[s.values.outputTokensPerSecond,s.values.logicalTokensPerSecond,s.values.requestsPerSecond,s.values.outputTokensPerSecondPerCard,s.values.cacheHitRate].map(display)])
+      }]:[]
+      if(r.rampDetails?.length){
+        rampTables.push({
+          headers:['并发 / 场景','前缀数 / 共享 token','成功 / 失败','输入范围 (token)','输出范围 (token)','输入 / 输出总 token','输入匹配 / 输出达标 (%)'],
+          rows:r.rampDetails.map(d=>[d.concurrency+' / '+groupNames[d.scenario],
+            d.prefix.map(display).join(' / '),d.requests.map(display).join(' / '),
+            d.input.map(display).join('–'),d.output.map(display).join('–'),
+            d.tokens.map(display).join(' / '),d.matches.map(n=>display(n==null?null:n*100)).join(' / ')])
+        })
+      }
       const metricRows=r.metrics.map(m=>[m.label,display(m.value),m.unit])
-      sections.push({heading:`性能测试 ${++perf} · ${r.dataset}`,notes:[`运行状态 ${r.state}；测量摘要：${r.summary}。`,`可比条件只适用于同模型、同负载、同工具与同评测位置；本报告不推断未记录的部署和硬件版本。`],tables:[
-        ...(samples.length?[{headers:['并发','场景','输出吞吐','TTFT 平均','TPOT 平均','缓存命中率'],rows:samples.map(s=>[String(s.concurrency),groupNames[s.scenario],display(s.values.outputTokensPerSecond),display(s.values.ttftMeanMs),display(s.values.tpotMeanMs),s.values.cacheHitRate==null?'—':`${display(s.values.cacheHitRate)}%`])}]:[]),
+      sections.push({heading,charts,notes:[...(r.load?[r.load]:[]),`运行状态 ${r.state}；测量摘要：${r.summary}。`,`可比条件只适用于同模型、同负载、同工具与同评测位置；本报告不推断未记录的部署和硬件版本。`],tables:[
+        ...rampTables,
+        ...(!r.limits&&samples.length?[{headers:['并发','场景','输出吞吐','TTFT 平均','TPOT 平均','缓存命中率'],rows:samples.map(s=>[String(s.concurrency),groupNames[s.scenario],display(s.values.outputTokensPerSecond),display(s.values.ttftMeanMs),display(s.values.tpotMeanMs),s.values.cacheHitRate==null?'—':`${display(s.values.cacheHitRate)}%`])}]:[]),
         ...(metricRows.length?[{headers:['核验指标','实测值','单位'],rows:metricRows}]:[])]})
     }
   }
   sections.push(...stability.map(stabilitySection))
   const passed=rows.reduce((s,r)=>s+r.acceptance.passed,0),failed=rows.reduce((s,r)=>s+r.acceptance.failed,0),measured=rows.reduce((s,r)=>s+r.acceptance.measured,0),pending=rows.reduce((s,r)=>s+r.acceptance.unverified,0)
-  return {title:'昇腾大模型 POC 测试报告',subtitle:'测试结果与客户验收记录 · 脱敏导出版',generated:`生成时间 ${now.toISOString().slice(0,19).replace('T',' ')} UTC`,sections,
-    summary:[`本次导出精度和性能 ${rows.length} 条（其中核验证据完整 ${rows.filter(r=>r.verified).length} 条）；长稳观测 ${stability.length} 条。`,`运行内绑定验收计次：通过 ${passed}、未通过 ${failed}、仅测量 ${measured}、待核验 ${pending}。`,`判定项通过率：${percent(passed,passed+failed)}；运行项覆盖率：${percent(passed+failed+measured,passed+failed+measured+pending)}。该值不能代替按项目用例去重后的覆盖率。`,failed?'未通过记录需按其门槛复核，确认修复后再单独重测。':pending?'仍有待核验证据，不能宣称整体验收通过。':'本报告只描述已观测项目范围，不推断项目整体结果。'],
-    footnotes:['模型和部署环境未被独立版本快照锁定；相同模型配置名不表示相同硬件、权重或部署状态。','长稳只会在用户主动勾选后附加；附加的长稳记录独立于精度和性能筛选，不作为通过项。','报告仅包含脱敏指标，不含运行编号、模型配置名、评测机地址、原始日志、路径、题面或响应文本。','证据包中的 SHA-256 只校验导出文件完整性，不证明评测结果本身的真实性。']}
+  return {title:batch?'昇腾大模型 POC 主任务汇总报告':'昇腾大模型 POC 测试报告',subtitle:'测试结果与客户验收记录 · 脱敏导出版',generated:`生成时间 ${now.toISOString().slice(0,19).replace('T',' ')} UTC`,sections,
+    summary:[...(batch?[`主任务共 ${rows.length} 组，未核验 ${rows.filter(r=>!r.verified).length} 组。未核验项不计入通过项。`]:[]),`本次导出精度和性能 ${rows.length} 条（其中核验证据完整 ${rows.filter(r=>r.verified).length} 条）；长稳观测 ${stability.length} 条。`,`运行内绑定验收计次：通过 ${passed}、未通过 ${failed}、仅测量 ${measured}、待核验 ${pending}。`,`判定项通过率：${percent(passed,passed+failed)}；运行项覆盖率：${percent(passed+failed+measured,passed+failed+measured+pending)}。该值不能代替按项目用例去重后的覆盖率。`,failed?'未通过记录需按其门槛复核，确认修复后再单独重测。':pending?'仍有待核验证据，不能宣称整体验收通过。':'本报告只描述已观测项目范围，不推断项目整体结果。'],
+    footnotes:['模型和部署环境未被独立版本快照锁定；相同模型配置名不表示相同硬件、权重或部署状态。','长稳观测仅在勾选后附加，不作为通过项。','报告仅包含脱敏指标，不含运行编号、模型配置名、评测机地址、原始日志、路径、题面或响应文本。','证据包中的 SHA-256 只校验导出文件完整性，不证明评测结果本身的真实性。']}
 }

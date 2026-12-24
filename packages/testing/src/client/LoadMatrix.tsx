@@ -41,7 +41,7 @@ function Editor({scope,enabled,ready,request,refresh,summary,onSubmitted,lock,in
     else if(approval)dialog.current?.showModal()
   },[approval,ready])
   const {loads,budget,error}=estimate(fields,custom,enabled)
-  const fixed=fields.mode==='fixed_prefix'
+  const ramp=fields.mode==='ramp',fixed=ramp||fields.mode==='fixed_prefix'
   function reset(values:MatrixFields,selected?:Load[]){
     setFields(values);setCustom(selected);setNotice('');setApproval(undefined)
   }
@@ -84,11 +84,12 @@ function Editor({scope,enabled,ready,request,refresh,summary,onSubmitted,lock,in
       {custom?<p>已载入有序负载，可移除单项。<button type="button" className="secondary-button" onClick={()=>reset(preset)}>改用参数生成</button></p>:<>
         <div className="matrix-fields">
           <label>前置精度<select value={fields.accuracy} onChange={e=>reset({...fields,accuracy:e.target.value})}><option value="">不添加</option>{['gsm8k','aime2024','aime2026'].map(id=><option key={id} value={id} disabled={!enabled.includes(id)}>{id}</option>)}</select></label>
-          <label>性能负载<select value={fields.mode} onChange={e=>reset({...fields,mode:e.target.value})}><option value="gsm8k">GSM8K</option><option value="aime2024">AIME 2024</option><option value="textvqa">TextVQA（图文）</option><option value="fixed_prefix">定长前缀对照</option></select></label>
-          {field('并发档位（逗号分隔）','levels')}{field(fixed?'每档每组请求数':'每档请求数','requests')}
+          <label>性能负载<select value={fields.mode} onChange={e=>reset({...fields,mode:e.target.value})}><option value="gsm8k">GSM8K</option><option value="aime2024">AIME 2024</option><option value="textvqa">TextVQA（图文）</option><option value="fixed_prefix">定长前缀对照</option><option value="ramp">内置 SLA 摸高</option></select></label>
+          {field(ramp?'并发上限（逗号分隔）':'并发档位（逗号分隔）','levels')}{field(fixed?'每档每组请求数':'每档请求数','requests')}
+          {ramp&&<>{field('平均 TTFT 上限 (ms)','ttft')}{field('平均 TPOT 上限 (ms/token)','tpot')}</>}
           {fixed&&<>{field('输入长度列表（逗号分隔）','lengths')}{field('输出长度','output')}{field('多前缀数量','prefixes')}</>}
         </div>
-        {fixed&&<p>长度单位 token，1K = 1024。每个输入长度均测试所有并发档位。每组请求数至少为多前缀数量的两倍，且不低于最大并发。</p>}
+        {fixed&&<p>长度单位 token，1K = 1024。{ramp?'每个输入长度从并发 1 逐档升压，任一场景超限后停止该项。预算按全档计算。':'每个输入长度均测试所有并发档位。'}每组请求数至少为多前缀数量的两倍，且不低于最大并发。</p>}
       </>}
       {error&&<p className="eval-error" role="alert">{error}</p>}
       {loads&&budget&&<>

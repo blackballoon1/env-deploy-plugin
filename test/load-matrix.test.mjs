@@ -56,3 +56,12 @@ test('failed receipt, lost response and abort cannot replay an old grant',async(
     assert.equal(calls.length,mode==='abort'?1:2)
   }
 })
+
+test('SLA matrix retains both thresholds, input lengths and full ramp costs',()=>{
+  const loads=expandMatrix({...fixed,mode:'ramp',levels:'4',ttft:'80.5',tpot:'4'})
+  assert.equal(loads.length,3)
+  assert.equal(loads[2].slaTtftMs,80.5)
+  assert.equal(loads[2].ramp,true)
+  assert.deepEqual(host(loads).budget,budgetFor(loads))
+  assert.throws(()=>expandMatrix({...fixed,mode:'ramp',ttft:'80'}))
+})

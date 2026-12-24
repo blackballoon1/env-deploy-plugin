@@ -202,7 +202,11 @@ export function evaluationBindings(service,targets,{catalogs,projects,templatePa
             try {evaluationLoad(input);performancePlan=planPerformanceCases(c.catalog,input)}catch{performancePlan=null}
           }
           const queue=service.batch&&c.catalog?await workbenchAction(owner,c,{session:c.project.session},{action:'batch_list'}):{batches:[]}
-          return json({...opts,batches:queue.batches,...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:describe(owner,c.catalog),pendingCatalog:describe(owner,await catalogs.pending?.(c.project.key)),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg,{...(q.has('caseId')&&{caseId:q.get('caseId')}),...(q.has('caseThreshold')&&{caseThreshold:q.get('caseThreshold')?.trim()?Number(q.get('caseThreshold')):NaN})}),coverage:await management(owner,c,cfg,runs)})})
+          // Only expand a batch that belongs to this session, including items older than the recent list.
+          const batch=queue.batches.find(b=>b.batchId===q.get('reportBatch'))
+          const members=new Set(batch?.items.map(item=>item.runId).filter(Boolean))
+          const batchRuns=batch?runs.filter(r=>r.sessionId===owner&&r.batchId===batch.batchId&&members.has(r.runId)).map(workbenchRun):[]
+          return json({...opts,batches:queue.batches,...(batch&&{batchRuns}),...(performancePlan!==undefined && {performancePlan}),modelServices:service.configDetails?.()??[],runs:runs.slice(0,30).map(workbenchRun),...(c.catalog && {catalog:describe(owner,c.catalog),pendingCatalog:describe(owner,await catalogs.pending?.(c.project.key)),plan:q.get('testType')==='performance'?[]:planCases(c.catalog,dataset,cfg,{...(q.has('caseId')&&{caseId:q.get('caseId')}),...(q.has('caseThreshold')&&{caseThreshold:q.get('caseThreshold')?.trim()?Number(q.get('caseThreshold')):NaN})}),coverage:await management(owner,c,cfg,runs)})})
         }
         if(request.method!=='POST')return json({error:'不支持的方法'},405)
         if(!sameOriginWrite(request,url,writeToken))return json({error:`${q.get('action')==='preview'?'需要同源导入':'评测请求来源校验失败'}。请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。`},403)

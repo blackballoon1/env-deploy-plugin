@@ -7,6 +7,7 @@ import { TestingPanel } from '../../packages/testing/src/client/TestingPanel'
 
 // This fixture never reaches a backend: all fetches must match the mock route.
 let missingTraining=true,removedModel=false
+const batches:any[]=[],batchRuns:any[]=[]
 const runs:any[] = [], posts:any[] = [], gets:URLSearchParams[] = []
 let version = 'catalog-a', mode:'current'|'legacy'|'broken'='current'
 let release:(()=>void)|undefined, holdNext=false, badRampBudget=false, allowRamp=false
@@ -58,9 +59,9 @@ window.fetch = async (url, init) => {
   if(holdNext && q.has('concurrency')) {holdNext=false;await new Promise<void>(r=>{release=r})}
   if(management){
     const coverage={modelConfig:q.get('modelConfig'),catalogVersion:version,total:3,applicable:3,automaticSupported:2,automaticCovered:0,covered:record?1:0,passed:record?1:0,failed:0,measured:0,excluded:0,coveredIds:record?['REL-1']:[],rows:managedCases.map(c=>({id:c.id,state:record&&c.id==='REL-1'?'completed':'pending',capability:c.kind==='reliability'?'unsupported':'supported',method:record&&c.id==='REL-1'?'manual':null,verdict:record&&c.id==='REL-1'?'passed':null}))}
-    return Response.json({runs,coverage,modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:true,datasets:['gsm8k'],maxConcurrency:64,maxSamples:{gsm8k:1319}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'客户清单',source:'uploaded',version,cases:managedCases},pendingCatalog:staged,plan:[managedCases[2]]})
+    return Response.json({batches,batchRuns,runs,coverage,modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:true,datasets:['gsm8k'],maxConcurrency:64,maxSamples:{gsm8k:1319}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'客户清单',source:'uploaded',version,cases:managedCases},pendingCatalog:staged,plan:[managedCases[2]]})
   }
-  return Response.json({...perfPlan,runs,engines:{evalscope:{configured:true,...(suiteAvailable&&{suiteDataset:'evalscope_suite'})}},modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
+  return Response.json({...perfPlan,batches,batchRuns,runs,engines:{evalscope:{configured:true,...(suiteAvailable&&{suiteDataset:'evalscope_suite'})}},modelConfigs:removedModel?['winch_glm53_chat']:['m1','winch_glm53_chat'],modelServices:[{name:'winch_glm53_chat',modelId:'glm5.3'}],datasets:['gsm8k','mmlu'],performance:{fixedPrefix:true,fixedPrefixRamp:allowRamp,datasets:['gsm8k','aime2024','textvqa'],maxConcurrency:64,maxSamples:{gsm8k:1319,aime2024:30,textvqa:32}},localAvailable:true,sshTargets:[{target:'test@ssh',hostname:'192.0.2.5',port:2222}],catalog:{name:'mock',source:'builtin',version,cases:[{...match,kind:'performance',performanceRule:rule},{...mismatch,kind:'performance'},{id:'PERF-001',kind:'performance',title:'示例'}]},pendingCatalog:{name:'candidate',version:'new-rule',source:'uploaded',cases:[{...match,kind:'performance',performanceRule:rule}]},plan:route.searchParams.has('testType') ? [] : [{id:'ACC-TEST'}]})
 }
 const wait = (ms=50)=>new Promise(resolve=>setTimeout(resolve,ms))
 function assert(condition:unknown,msg:string){if(!condition)throw Error(msg)}
@@ -238,5 +239,17 @@ async function scenario(){
   await change('多模型 / 配置横向对比','reference')
   const comparison=document.querySelector('.rc-comparison')!.textContent!
   assert(comparison.includes('BF16')&&comparison.includes('W8A8')&&comparison.includes('选中轮相对对照模型')&&comparison.includes('+10 个百分点'),'quantization comparison missing or reversed')
+  const group={batchId:'group-one',location:'local',modelConfig:'m1',status:'completed',createdAt:runs[0].createdAt,catalogVersion:version,
+    items:[{dataset:'aime2024',runId:'score-18',status:'completed'},{dataset:'aime2024',runId:'score-15',status:'completed'}]}
+  batches.push(group)
+  batchRuns.push(...runs.slice(0,2).map(r=>({...r,batchId:group.batchId})))
+  button('任务中心').click();await wait();button('刷新').click()
+  await until(()=>button('汇总报告'),'missing parent task')
+  assert(document.querySelectorAll('.tc-row').length===runs.length-1,'children duplicated in session')
+  button('汇总报告').click()
+  await until(()=>document.body.textContent?.includes('已核验 2/2')&&button('Excel 报告'),'missing grouped results')
+  assert(gets.some(q=>q.get('reportBatch')==='group-one'),'batch not requested')
+  button('查看子任务').click();await until(()=>button('返回汇总报告'),'child unavailable')
+  button('返回汇总报告').click();await until(()=>button('查看子任务'),'lost parent scope')
 }
 scenario().then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})

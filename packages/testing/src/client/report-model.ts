@@ -1,3 +1,5 @@
+import type {BatchRecord} from './accuracy-queue'
+import type {SuiteRow} from './suite-tables'
 import {replaySuite,suiteSummary} from '../../dsh/domain/evalscope-suite.js'
 import { verifiedScore } from '../../dsh/domain/verified-score.js'
 import { verifyFixedRun, fixedPerformanceUnits } from '../../dsh/domain/fixed-performance-cases.js'
@@ -19,6 +21,10 @@ type Acceptance = {passed:number;failed:number;measured:number;unverified:number
 export interface ReportRow {
   id:string;model:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
   criteria:Record<string,unknown>;verified:boolean;metrics:Metric[];acceptance:Acceptance
+  taskIndex?:number
+  caseResults?:{id:string;status:keyof Acceptance}[]
+  rampDetails?:{concurrency:number;scenario:Scenario;prefix:number[];requests:number[];input:number[];output:number[];tokens:number[];matches:number[]}[]
+  suite?:{config:Record<string,unknown>;rows:SuiteRow[];highest:number|null}
   incorrectIds?:number[]
   samples?:Sample[];cards?:number;limits?:Partial<Record<FixedMetric,number>>;thresholds?:number[];evaluator:string
 }
@@ -26,7 +32,7 @@ export interface ReportRow {
 type Raw = Record<string,any>
 const blank=():Acceptance=>({passed:0,failed:0,measured:0,unverified:0})
 const positive=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n)&&n>0
-function summarize(run:Raw,score:number|null):Acceptance {
+function summarize(run:Raw,score:number|null,results:NonNullable<ReportRow['caseResults']>):Acceptance {
   const binding=run.caseCoverage
   const counts=blank()
   if(!Array.isArray(binding?.cases))return counts
@@ -42,12 +48,13 @@ function summarize(run:Raw,score:number|null):Acceptance {
         if(c.threshold===null)status='measured'
         else if(Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=100)status=score>=c.threshold?'passed':'failed'
       }
+      if(typeof c.id==='string')results.push({id:c.id,status:['passed','failed','measured'].includes(status)?status:'unverified'})
       if(status==='passed'||status==='failed'||status==='measured'){
         counts[status as keyof Acceptance]++;counts.unverified--
       }
     }
     return counts
-  }catch{return {...blank(),unverified:binding.cases.length}}
+  }catch{results.length=0;return {...blank(),unverified:binding.cases.length}}
 }
 
 function normalize(r:Raw):ReportRow {
@@ -70,6 +77,7 @@ function normalize(r:Raw):ReportRow {
       const checked=replaySuite(p,r.suiteResult.rows)
       const rows=checked.rows.filter(row=>!row.warm)
       load=`${p.suite.source} · ${p.suite.scenario} · 并发 ${p.suite.levels.join('/')}`
+      base.suite={config:p.suite,rows,highest:checked.highest}
       summary=suiteSummary(p,checked.rows,checked)
       Object.assign(criteria,{计划:JSON.stringify(p.suite),配置摘要:rows[0].identity})
       for(const row of rows){
@@ -99,6 +107,11 @@ function normalize(r:Raw):ReportRow {
         return {scenario:g.scenario,concurrency,values,exceeded}
       }))
       if(result.ramp){
+        base.rampDetails=levels.flatMap(({groups,concurrency}:Raw)=>groups.map((g:Raw)=>({
+          concurrency,scenario:g.scenario,prefix:[g.prefixCount,g.prefixTokens],requests:[g.successful,g.failed],
+          input:[g.minInputTokens,g.maxInputTokens],output:[g.minOutputTokens,g.maxOutputTokens],
+          tokens:[g.promptTokens,g.completionTokens],matches:[g.inputMatchRatio,g.outputMatchRatio],
+        })))
         const ramp=result.ramp
         load+=` · TTFT ≤ ${p.slaTtftMs} ms / TPOT ≤ ${p.slaTpotMs} ms/token`
         summary=`共同达标最高档：${ramp.highestPassingConcurrency??'无'} · ${ramp.stopReason==='limit_reached'?'达到计划上限':'首个违约档 '+ramp.levels.at(-1)?.concurrency}`
@@ -144,11 +157,12 @@ function normalize(r:Raw):ReportRow {
       }
     }
   }catch{return base}
-  const acceptance=summarize(r,score)
+  const caseResults:NonNullable<ReportRow['caseResults']>=[]
+  const acceptance=summarize(r,score,caseResults)
   if(accuracy&&acceptance.passed+acceptance.failed)base.thresholds=Array.from(new Set<number>(r.caseCoverage.cases
     .filter((c:Raw)=>c.kind==='accuracy'&&c.dataset===r.dataset&&c.scope==='full'&&Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=100)
     .map((c:Raw)=>c.threshold)))
-  return {...base,verified:true,criteria,load,metrics,summary,acceptance}
+  return {...base,caseResults,verified:true,criteria,load,metrics,summary,acceptance}
 }
 
 export function reportRows(runs:readonly unknown[],sessionId:string):ReportRow[]{
@@ -310,4 +324,41 @@ export function analysisDraft(rows:ReportRow[],label:string){
   if(!anchor?.verified||rows.some(r=>differences(anchor,r).length))throw Error('仅支持已核对的同条件记录。')
   const series=rows.slice(-6).map((r,i)=>({轮次:i+1,摘要:r.summary,本次验收:acceptanceText(r.acceptance),指标:r.metrics.find(m=>m.label===label)??null}))
   return `请只分析以下已脱敏的 POC 实测结果，不调用工具或启动测试。按时间从早到晚，结合验收结论解释变化和下一步排查建议。缺测不作零值；不推断未测并发、模型版本或瓶颈原因。\n${anchor.mode} · ${anchor.dataset} · ${anchor.load}\n${JSON.stringify(series)}`
+}
+
+// The journal defines order and scope. Only a matching verified run supplies metrics.
+export function batchRows(batch:BatchRecord,runs:readonly unknown[],sessionId:string):ReportRow[]{
+  if(!sessionId||batch.sessionId&&batch.sessionId!==sessionId)return []
+  const members=new Map<string,Raw>()
+  for(const value of runs){
+    const r=value as Raw
+    if(r?.sessionId===sessionId&&r.batchId===batch.batchId&&r.modelConfig===batch.modelConfig&&
+       r.location===batch.location&&r.target===batch.target&&r.port===batch.port&&
+       (r.catalogVersion??r.caseCoverage?.catalogVersion??batch.catalogVersion)===batch.catalogVersion)members.set(r.runId,r)
+  }
+  const states={queued:'等待中',running:'执行中',completed:'缺少匹配记录',failed:'执行失败',incomplete:'证据不完整',skipped:'未提交',interrupted:'执行中断'}
+  const used=new Set<string>()
+  return batch.items.map((item,index)=>{
+    const r=item.runId&&!used.has(item.runId)?members.get(item.runId):undefined
+    if(item.runId)used.add(item.runId)
+    const load=item.load,performance=load?.testType==='performance'
+    const fixed=performance&&'performanceMode' in load
+    const matches=r&&(!fixed||!!load.ramp===!!r.performance?.ramp)&&(r.performanceMode??r.dataset)===item.dataset&&r.testType===(load?.testType??'accuracy')&&
+      (!load||Object.entries(load).every(([key,value])=>['testType','dataset','performanceMode'].includes(key)||r.performance?.[key]===value))
+    const row=matches?reportRows([r],sessionId)[0]:undefined
+    const ids=new Set<string>(item.caseIds??(matches?r?.caseCoverage?.cases?.map((c:Raw)=>c.id):[])??[])
+    const results=new Map(row?.caseResults?.map(c=>[c.id,c.status]))
+    const complete=item.status==='completed'&&row?.verified
+    const caseResults=[...ids].map(id=>({id,status:complete?results.get(id)??'unverified':'unverified' as const}))
+    if(complete){
+      const acceptance=blank()
+      for(const c of caseResults)acceptance[c.status]++
+      return {...row,taskIndex:index+1,caseResults,acceptance}
+    }
+    const state=item.status==='completed'&&row?'证据未通过核验':states[item.status]
+    return {id:matches?r!.runId:'',model:batch.modelConfig,time:Date.parse(batch.createdAt),taskIndex:index+1,
+      mode:fixed?load.ramp?'内置并发摸高':'内置定长对照':performance?'AISBench 性能':'AISBench 精度',
+      dataset:fixed?'合成 token':datasets.get(item.dataset)??'未知数据集',state,load:'',summary:state,
+      verified:false,criteria:{},metrics:[],evaluator:'',acceptance:{...blank(),unverified:ids.size},caseResults}
+  })
 }

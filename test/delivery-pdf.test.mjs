@@ -27,6 +27,19 @@ async function renderFixture(){
   const invalid=await rejected({...report,title:'a'.repeat(17000)})
   const incomplete=await rejected({...report,sections:[{heading:'测试',notes:[],tables:[{headers:['a'],rows:[['1','2']]}]}]})
   if(!invalid||!incomplete)throw Error('unbounded or malformed content accepted')
+  const charts=Array.from({length:13},(_,i)=>({title:'并发曲线 '+i,points:[
+    {c:1,v:9},{c:2,v:null},{c:4,v:6},{c:8,v:12},
+  ]}))
+  let dots=0,segments=0
+  const proto=CanvasRenderingContext2D.prototype
+  const {arc,lineTo}=proto
+  proto.arc=function(...args){dots++;return arc.apply(this,args)}
+  proto.lineTo=function(...args){segments++;return lineTo.apply(this,args)}
+  await makePdf({...report,sections:[{heading:'性能',notes:[],charts,tables:[table]}]})
+  proto.arc=arc;proto.lineTo=lineTo
+  if(dots!==39||segments!==13||charts.some(chart=>!calls.includes(chart.title))||!calls.includes('统计行号')){
+    throw Error('missing charts, bridged gaps or missing details')
+  }
   table.rows.push(['长行','跨页验证','均值','—','甲'.repeat(1100)+'末'])
   calls.length=0
   const pdf=await makePdf(report)
@@ -70,7 +83,7 @@ test('browser creates bounded Chinese A4 PDF with repeated headers, split cells 
     await run(python,['-B','-c',check,file,String(pages)])
     const zip=join(dir,'report.zip')
     await writeFile(zip,Buffer.from(stdout.match(/data-archive="([A-Za-z0-9+/=]+)"/)[1],'base64'))
-    const verify=['import sys,zipfile,hashlib,json','z=zipfile.ZipFile(sys.argv[1])','assert z.testzip() is None','assert set(z.namelist())=={"report.docx","report.pdf","evidence.json","SHA256SUMS"}','lines=z.read("SHA256SUMS").decode().splitlines()','assert len(lines)==3','for row in lines:','    digest,path=row.split()','    assert hashlib.sha256(z.read(path)).hexdigest()==digest','assert json.loads(z.read("evidence.json"))["title"].endswith("验收报告")'].join('\n')
+    const verify=['import sys,zipfile,hashlib,json','z=zipfile.ZipFile(sys.argv[1])','assert z.testzip() is None','assert set(z.namelist())=={"report.xlsx","report.docx","report.pdf","evidence.json","SHA256SUMS"}','lines=z.read("SHA256SUMS").decode().splitlines()','assert len(lines)==4','for row in lines:','    digest,path=row.split()','    assert hashlib.sha256(z.read(path)).hexdigest()==digest','assert json.loads(z.read("evidence.json"))["title"].endswith("验收报告")'].join('\n')
     await run(python,['-B','-c',verify,zip])
   }else t.diagnostic('Set DSH_TEST_PYTHON with pypdf and Pillow for independent parse and image checks.')
 })
