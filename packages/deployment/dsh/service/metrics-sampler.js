@@ -1,5 +1,6 @@
 import { validateSshPort, validateTarget } from '../domain/ssh-target.js'
 import { parseNpuSmi } from '../domain/npu-status.js'
+import {nodePoint,checkTrend} from '../../dist/host/node-metrics.js'
 
 export { parseNpuSmi } from '../domain/npu-status.js'
 
@@ -39,9 +40,12 @@ const metricsCommand = ['sh', '-c', `'npu-smi info || exit $?
 printf "\\n%s\\n" ${memoryMarker}
 timeout 2s free -m || :
 printf "\\n%s\\n" ${diskMarker}
-timeout 2s df -BG / || :'`]
+timeout 2s df -BG / || :
+head -n 1 /proc/stat
+grep -E "^(MemTotal|MemAvailable):" /proc/meminfo || :'`]
 
-export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = Date.now }) {
+export function createMetricsSampler({ run, history, ttl = 30000, timeout = 25000, now = Date.now }) {
+  const counters=new Map()
   const cache = new Map()
   const pending = new Map()
   const keyOf = (target, port) => JSON.stringify([target, port])
@@ -70,7 +74,18 @@ export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = 
       const [mem, disk] = resources.split(diskMarker)
       const parsed = parseNpuSmi(npu)
       if (!parsed.devices.length) return fail('npu-smi 未返回 NPU 状态，可能是驱动或权限问题。')
-      return reading(target, parsed, now(), mem, disk)
+      const result=reading(target, parsed, now(), mem, disk)
+      if(history){
+        const key=keyOf(target,port)
+        const {point,counter}=nodePoint(stdout,counters.get(key),result.sampledAt,parsed)
+        counters.set(key,counter)
+        const recent=history.history('deploy',key,1,2)
+        checkTrend(point,recent[0])
+        history.add('deploy',key,point)
+        history.prune('deploy',key,result.sampledAt-7*86400000)
+        result.history=history.history('deploy',key)
+      }
+      return result
     } catch (error) {
       return fail(error?.message ?? 'npu-smi 采集失败')
     }
@@ -97,6 +112,6 @@ export function createMetricsSampler({ run, ttl = 30000, timeout = 25000, now = 
 
   return {
     sample,
-    clear() { cache.clear(); pending.clear() },
+    clear() { cache.clear(); pending.clear(); counters.clear() },
   }
 }

@@ -144,7 +144,7 @@ export function ReportCenter({batches,onOpenBatch,runs,sessionId,appendDraft,onO
       <div className="rc-bar"><small>{checked.length?`已勾选 ${picked.length} 轮 · `:null}待导出精度与性能 {deliveryRows.length} 条 · 可附加长稳 {stability.length} 条</small>
         {keys.some(k=>filters[k])&&<button type="button" className="text-button" onClick={()=>{setChecked([]);setFilters({mode:'',model:'',dataset:'',state:''});setSelected('');setNotice('')}}>清除筛选</button>}
       </div>
-      <details className="rc-notes"><summary>统计与导出说明</summary>单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在客户交付中单独勾选。未核验项可查看，但不导出成绩。</details>
+      <details className="rc-notes"><summary>统计与导出说明</summary>单次运行按已绑定用例计数，不代表项目去重结果。长稳观测需在报告导出中单独勾选。未核验项可查看，但不导出成绩。</details>
       <p>下方仅列出本会话最近 30 次运行中的测试记录。完整批次请从上方主任务进入。勾选下方运行可合并导出，未勾选时使用当前筛选。{checked.length>0&&<button className="text-button" onClick={()=>setChecked([])}>取消全部勾选</button>}</p>
       {missing?<p role="alert">部分已勾选的记录不在当前列表，请取消勾选后重新选择。</p>:<DeliveryPanel rows={deliveryRows} key={JSON.stringify(checked)} stability={stability} selected={!!checked.length}/>}
       {rows.length?<>

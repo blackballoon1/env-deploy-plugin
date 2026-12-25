@@ -20,13 +20,13 @@ const states = new Map(Object.entries({completed:'已完成',running:'执行中'
 type Metric = {label:string;unit:string;value:number}
 type Acceptance = {passed:number;failed:number;measured:number;unverified:number}
 export interface ReportRow {
-  id:string;model:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
+  id:string;model:string;serviceModel?:string;time:number;mode:string;dataset:string;state:string;load:string;summary:string
   criteria:Record<string,unknown>;verified:boolean;metrics:Metric[];acceptance:Acceptance
   taskIndex?:number;reused?:boolean
   commands?:string[];serviceKey?:string
   caseResults?:{id:string;status:keyof Acceptance;detail?:string}[]
   rampDetails?:{concurrency:number;scenario:Scenario;prefix:number[];requests:number[];input:number[];output:number[];tokens:number[];matches:number[]}[]
-  suite?:{config:Record<string,unknown>;rows:SuiteRow[];highest:number|null}
+  suite?:{separateWarmup?:number;config:Record<string,unknown>;rows:SuiteRow[];highest:number|null}
   incorrectIds?:number[]
   samples?:Sample[];cards?:number;limits?:Partial<Record<FixedMetric,number>>;thresholds?:number[];evaluator:string
 }
@@ -98,7 +98,8 @@ function normalize(r:Raw):ReportRow {
       const checked=replaySuite(p,r.suiteResult.rows)
       const rows=checked.rows.filter(row=>!row.warm)
       load=`${p.suite.source} · ${p.suite.scenario} · 并发 ${p.suite.levels.join('/')}`
-      base.suite={config:p.suite,rows,highest:checked.highest}
+      const separateWarmup=checked.rows.filter(row=>row.warm).reduce((n,row)=>n+row.count,0)
+      base.suite={config:p.suite,rows,highest:checked.highest,separateWarmup}
       summary=suiteSummary(p,checked.rows,checked)
       if(rows.length===1)summary+=' E2E 吞吐 '+Number(rows[0].totalRate.toFixed(3))+' token/s'
       Object.assign(criteria,{计划:JSON.stringify(suiteLoad(p.suite,p.nativeWarmup===true).suite),原生预热:p.nativeWarmup===true,配置摘要:rows[0].identity})
@@ -192,7 +193,7 @@ function normalize(r:Raw):ReportRow {
   })
   const endpoint=commandInputs(r.commandInputs?.[stages[0]?.index??0])
   const serviceKey=JSON.stringify([endpoint.model,endpoint.url,r.modelId,r.modelVersion,r.quantization])
-  return {...base,caseResults,verified:true,criteria,load,metrics,summary,acceptance,commands,serviceKey}
+  return {...base,serviceModel:p?.suite?.serviceUrl?base.model:endpoint.model??r.modelId,caseResults,verified:true,criteria,load,metrics,summary,acceptance,commands,serviceKey}
 }
 
 export function reportRows(runs:readonly unknown[],sessionId:string):ReportRow[]{

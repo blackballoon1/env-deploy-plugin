@@ -56,3 +56,24 @@ test('different lengths and services stay separate, repeat runs remain visible',
  assert.equal(items[0].charts.length,0)
  assert.doesNotMatch(JSON.stringify(doc),/服务启动命令|HIDDEN|http:/)
 })
+
+test('named detail and HTML reports use recorded models while anonymous delivery hides them',async()=>{
+ const htmlBuild=await build({entryPoints:['packages/testing/src/client/acceptance-report.ts'],format:'esm',bundle:true,write:false})
+ const {acceptanceReport}=await import('data:text/javascript;base64,'+Buffer.from(htmlBuild.outputFiles[0].contents).toString('base64'))
+ const perf=fixedRun(32)
+ perf.commandInputs[0].model='qwen3.6'
+ const rows=reportRows([perf,{...run,modelId:'qwen3.6'}],'s')
+ const named=reportDocument(rows,[],new Date(),true,'',true)
+ assert.deepEqual(named.sections[0].tables[0].rows.map(r=>r[1]),['qwen3.6','qwen3.6'])
+ const {content,filename}=acceptanceReport(named,rows)
+ assert.equal(filename,'qwen3.6-模型上架验收测试报告v1.0.html')
+ assert.match(content,/性能测试 .*qwen3.6/)
+ assert.match(content,/精度验收 .*qwen3.6/)
+ assert.match(content,/未通过 1/)
+ assert.doesNotMatch(content,/HIDDEN|<script|M1|http:\/\//)
+ assert.doesNotMatch(acceptanceReport(reportDocument(rows),rows).content,/qwen3.6|HIDDEN/)
+ const mixed=reportDocument([{...rows[0],model:'qwen3.6',serviceModel:undefined},
+  {...rows[1],serviceModel:'Qwen/other'}, {...rows[1],serviceModel:'/private/path',model:'<script>'}],[],new Date(),false,'',true)
+ assert.deepEqual(mixed.sections[0].tables[0].rows.map(r=>r[1]),['qwen3.6','Qwen/other','未提供'])
+ assert.match(acceptanceReport(mixed,[...rows,rows[1]]).filename,/^多模型-/)
+})

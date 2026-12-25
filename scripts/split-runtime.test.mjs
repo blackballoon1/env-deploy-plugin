@@ -56,7 +56,8 @@ for(const kind of ['testing','deployment']) {
       }
       return
     }
-    assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','poc_ssh_exec','poc_ssh_scp','remove_poc_test_evaluator','run_ascend_evaluation','run_poc_script'])
+    assert.ok(skills.map.get('bare-metal-soak').content)
+    assert.deepEqual([...tools.map.keys()].sort(),['connect_poc_test_evaluator','list_poc_test_evaluators','poc_ssh_exec','poc_ssh_scp','remove_poc_test_evaluator','run_ascend_evaluation','run_poc_script','run_poc_soak'])
     const server=createServer((req,res)=>{
       const endpoint=webServer.map.get(new URL(req.url,'http://localhost').pathname)
       return endpoint.handler(req,res,req.headers['x-test-guest']?{principal:{kind:'guest'}}:peer)

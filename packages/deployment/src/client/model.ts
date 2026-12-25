@@ -103,6 +103,7 @@ export interface NpuMetrics {
 }
 
 export interface MachineMetrics {
+  history?: import('../../../shared/ResourceTrends').Point[]
   machineId: string
   collectedAt: string | null
   sampledAt?: number

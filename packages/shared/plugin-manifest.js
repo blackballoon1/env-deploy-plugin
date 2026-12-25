@@ -11,7 +11,7 @@ export const pluginDefinitions = Object.freeze({
   testing: Object.freeze({
     packageName: 'dsh-plugin-ascend-test', patchId: 'ascend-test',
     route: '/model-testing', loaderId: 'dsh-plugin-ascend-test', localeNamespace: 'ascendTest',
-    skillNames: Object.freeze(['vllm-ascend-test-execution', 'llm-serving-perf']),
+    skillNames: Object.freeze(['vllm-ascend-test-execution', 'llm-serving-perf', 'bare-metal-soak']),
   }),
 })
 

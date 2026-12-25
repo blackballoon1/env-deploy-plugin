@@ -26,6 +26,7 @@ import {registerDeploymentTaskTool} from './tools/deployment-task-tool.js'
 import {registerInferenceVerificationTool} from './tools/inference-verification-tool.js'
 import {registerDeploymentPreviewTool} from './tools/deployment-preview.js'
 import {createMetricsSampler} from './service/metrics-sampler.js'
+import {metricStore} from '../dist/host/metric-store.js'
 import {metricsResource} from './infrastructure/http/metrics-resource.js'
 import {sshConnectionsResource} from './infrastructure/http/ssh-connections-resource.js'
 import {ownerResource} from './infrastructure/http/workbench-access.js'
@@ -63,7 +64,8 @@ export async function apply(ctx){
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/plugin-update`,auth:'required',resource:ownerResource(ctx.connection,pluginUpdateResource(version,'deployment'))}))
  for(const skillName of definition.skillNames){const directory=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',directory),text=await readFile(file,'utf8'),[,front,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:front.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(directory)},source:'runtime'}))}
  const ssh=await createSshService();ctx.effect(()=>()=>ssh.dispose());const {dispose:_dispose,listConnections,registerConnection,...sshOperations}=ssh;ctx.provide('ascendDeploymentSsh',Object.freeze(sshOperations))
- const metrics=createMetricsSampler({run:ssh.run});ctx.effect(()=>()=>metrics.clear())
+ const history=metricStore(join(process.env.DSH_PROFILE_DIR||process.env.DSH_HOME||join(homedir(),'.dsh'),'deploy-metrics'))
+ const metrics=createMetricsSampler({run:ssh.run,history});ctx.effect(()=>()=>{metrics.clear();history.close()})
  ctx.effect(()=>registerTool(ctx,registerAscendTool,lookupDeployment))
  ctx.effect(()=>registerTool(ctx,registerOfficialScriptTool,lookupDeployment))
  const taskClient=await setupTaskClient(ctx,ssh),workbench=createWorkbenchService(taskClient),deploymentTasks=createDeploymentTaskService({request:taskClient,lookup:lookupDeployment,lookupSnapshot:createOfficialSnapshotLookup(parseTutorialHtml)})

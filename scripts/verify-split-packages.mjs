@@ -38,6 +38,8 @@ for(const [kind,key] of [['deploy','deployment'],['test','testing']]) {
    const required=kind==='test'?['dsh/evaluation-worker.py','dsh/fixed-prefix-worker.py','dsh/stability-worker.py','dsh/shared/delivery-zip.js','skills/vllm-ascend-test-execution/stability.md','skills/vllm-ascend-test-execution/mixed-queue.md','resources/baselines/poc-offline-v1.xlsx','resources/baselines/poc-offline-v2.xlsx']:['dist/host/ascend-docs.js','dist/host/THIRD_PARTY_NOTICES.txt','skills/vllm-ascend-deployment/scripts/official_docs.py']
    for(const p of ['cordis.patch.yml','dsh/client.js','dsh/host.js','dist/build-manifest.json',...required])assert.ok(paths.includes(p),`Missing ${p}`)
    if(kind==='test'){
+     assert.ok(paths.includes('dsh/soak-worker.py'))
+     assert.ok(paths.includes('skills/bare-metal-soak/SKILL.md'))
      const manifest=JSON.parse(await readFile(join(installed,'dist/build-manifest.json'),'utf8'))
      for(const module of ['src/client/DeliveryPanel.tsx','src/client/delivery-docx.ts','src/client/delivery-pdf.ts','src/client/report-reports.ts'])assert.ok(manifest.uiModules.includes(module),`Report delivery module missing from bundle: ${module}`)
    }
@@ -47,7 +49,9 @@ for(const [kind,key] of [['deploy','deployment'],['test','testing']]) {
     assert.doesNotMatch(p,/__pycache__|\.py[co]$/)
     if(kind==='test') assert.doesNotMatch(p,/\/task-store\.js$/)
   }
-  assert.deepEqual(await readFile(join(installed,'dist/host/plugin-manifest.js')),await readFile(join(root,'packages/shared/plugin-manifest.js')))
+  for(const module of ['plugin-manifest.js','node-metrics.js','metric-store.js']){
+    assert.deepEqual(await readFile(join(installed,'dist/host',module)),await readFile(join(root,'packages/shared',module)))
+  }
   run(['--check',join(installed,'dsh/client.js')],cwd)
   hashes.push(`${createHash('sha256').update(await readFile(archive)).digest('hex')}  ${file}`)
   archives.push(archive)

@@ -13,6 +13,7 @@ const runs:any[] = [], posts:any[] = [], gets:URLSearchParams[] = []
 let version = 'catalog-a', mode:'current'|'legacy'|'broken'='current'
 let release:(()=>void)|undefined, holdNext=false, badRampBudget=false, allowRamp=false
 let management=false,record:any,staged:any
+let mockSoak=false
 const fixedRule={performanceMode:'fixed_prefix',scenario:'multi',concurrency:4,inputTokens:4096,outputTokens:128,numPrompts:12,multiPrefixes:3,metrics:['ttftMeanMs','outputTokensPerSecond']}
 const managedCases=[{id:'REL-1',title:'服务恢复时间',module:'客户可靠性',schema:'poc-v2',kind:'reliability',steps:'检查服务是否恢复'},{id:'PERF-2',title:'长文本缓存',module:'缓存测试',schema:'poc-v2',kind:'performance',performanceRule:fixedRule},{id:'ACC-8',title:'精度验收',module:'精度',kind:'accuracy',dataset:'gsm8k',scope:'full',threshold:95}]
 const match={id:'PERF-MATCH',title:'自然长度吞吐',reason:'数据集、并发及请求数符合已确认规则'}
@@ -21,6 +22,15 @@ const mismatch={id:'PERF-FIXED',title:'固定长度',reason:'不支持固定输�
 window.fetch = async (url, init) => {
   const route = new URL(String(url), 'https://invalid.local/')
   if(route.pathname==='/write-token')return Response.json({writeToken:'mock'})
+  if(route.pathname==='/test-machines'){
+    const {operation}=JSON.parse(String(init?.body))
+    assert(operation.action==='status','unexpected real load')
+    if(!mockSoak)return Response.json({jobs:[],history:{}})
+    const job={id:'soak-1',created:1000,ended:31000,completed:512,failed:0,alerts:[],alertCount:0,status:'completed',
+      config:{load:{target:'test@ssh'},parallel:512,number:1000000,nodes:[{role:'混部',target:'test@ssh'}]}}
+    const points=[1000,31000].map(at=>({at,alerts:[],cpu:40,ram:55,health:100,ttft:5,tpot:1,qps:3,devices:[{id:0,hbm:65,utilization:80}]}))
+    return Response.json({job,jobs:[job],history:{'服务':points,'混部 · test@ssh':points}})
+  }
   if (route.pathname !== '/evaluations') throw Error(`Unexpected fetch: ${url}`)
   if (init?.method === 'POST') {
     if(route.searchParams.get('action')==='preview'){
@@ -219,7 +229,12 @@ async function scenario(){
   assert(!document.body.textContent?.includes('环境快照 ·'),'stale plan inspection')
   await filter('搜索用例','恢复');assert(document.querySelectorAll('.case-table tbody tr').length===1,'search missing');await filter('搜索用例','');await filter('能力筛选','unsupported');assert(document.querySelectorAll('.case-table tbody tr').length===1,'filter missing');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('录入结果 / 状态').click();await wait();await change('验收结论','passed');await change('执行时间','2026-01-01T10:00');await change('经办人','陈工');await change('证据引用','报告 021');const note=document.querySelector('textarea[name=note]') as HTMLTextAreaElement;note.value='恢复正常';button('确认保存记录').click();await until(()=>document.querySelector('.case-badges')?.textContent?.includes('已完成'),'manual status missing');assert(posts.at(-1).action==='record_case'&&posts.at(-1).confirmed&&posts.at(-1).modelConfig==='winch_glm53_chat'&&record.executedAt.endsWith('Z')&&record.note==='恢复正常','manual record scope incorrect')
   button('历史与证据').click();await until(()=>document.querySelector('.case-inspector')?.textContent?.includes('报告 021'),'history evidence missing');button('返回列表').click();await wait();await filter('能力筛选','');await filter('搜索用例','PERF-2');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('配置规则').click();await wait();button('预览新规则').click();await until(()=>document.body.textContent?.includes('待启用：规则草稿'),'rule preview missing');assert(posts.at(-1).performanceRule.multiPrefixes===3&&posts.at(-1).performanceRule.scenario==='multi','rule preview lost fixed scenario');button('收起预览').click();await wait();button('带入测试参数').click();await until(()=>button('预览测试计划'),'fixed prefill unavailable');assert(field('每条输入').value==='4096'&&field('目标输出').value==='128'&&field('多前缀组').value==='3','prefill load incorrect');button('预览测试计划').click();await until(()=>document.querySelector('.prefix-load-form')?.textContent?.includes('指定负载匹配'),'fixed matches missing');button('返回原用例').click();await until(()=>document.querySelector('.case-inspector[data-case="PERF-2"]'),'original case missing after return');assert((document.querySelector('[aria-label=搜索用例]') as HTMLInputElement).value==='PERF-2','lost search');button('返回列表').click();await wait();await filter('用例模块','');await filter('搜索用例','ACC-8');document.querySelector<HTMLElement>('.case-table tbody button')!.click();await wait();button('带入测试参数').click();await ready();assert(field('数据集').value==='gsm8k','accuracy prefill missing');assert(posts.slice(before).every(p=>['plan','case_history','record_case','rule_preview'].includes(p.action)),'case management started traffic or activated draft')
+  mockSoak=true
   button('长稳测试').click();await wait();assert(!document.querySelector('form') && !document.querySelector('article'),'performance leaked into stability')
+  await until(()=>document.querySelectorAll('.rt-grid svg').length===8,'missing high load trends')
+  assert(button('预览长稳计划')&&document.body.textContent?.includes('HBM 显存使用率'),'missing load setup')
+  mockSoak=false
+  button('低频巡检').click();await wait()
   assert(button('预览测试计划')&&document.body.textContent?.includes('最多 60 次请求'),'stability estimate missing')
   const count=posts.length
   runs.unshift({runId:'stable',sessionId:'mock-session',modelConfig:'m1',testType:'stability',status:'completed',createdAt:'2026-02-01T00:00:00Z',stabilityResult:{durationSeconds:10,intervalSeconds:5,windowSeconds:10,maxConsecutiveErrors:2,completed:2,failed:1,elapsedMs:10000,trendPct:null,errorRate:50,stopReason:'duration',errors:{http:1},windows:[{index:0,completed:2,failed:1,meanMs:100,p95Ms:100}]}})
@@ -261,6 +276,13 @@ async function scenario(){
   assert(document.querySelectorAll('.tc-row').length===runs.length-1,'children duplicated in session')
   button('汇总报告').click()
   await until(()=>document.body.textContent?.includes('已核验 2/2')&&button('Excel 报告'),'missing grouped results')
+  const originalClick=HTMLAnchorElement.prototype.click
+  let download=''
+  HTMLAnchorElement.prototype.click=function(){download=this.download}
+  try{
+    button('模型上架验收报告（HTML）').click()
+    await until(()=>download==='demo-模型上架验收测试报告v1.0.html','wrong exported model or missing acceptance report')
+  }finally{HTMLAnchorElement.prototype.click=originalClick}
   assert(gets.some(q=>q.get('reportBatch')==='group-one'),'batch not requested')
   button('查看子任务').click();await until(()=>button('返回汇总报告'),'child unavailable')
   button('返回汇总报告').click();await until(()=>button('查看子任务'),'lost parent scope')

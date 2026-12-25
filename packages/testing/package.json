@@ -17,6 +17,7 @@
     "resources",
     "skills/vllm-ascend-test-execution",
     "skills/llm-serving-perf",
+    "skills/bare-metal-soak",
     "!dsh/infrastructure/ssh/ssh-credentials.js",
     "!dsh/infrastructure/storage/task-store.js",
     "!**/__pycache__/**"

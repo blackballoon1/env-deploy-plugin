@@ -41,7 +41,7 @@ export function suiteCharts(s:Record<string,unknown>,expanded=false){
 export function suiteTables(s:Record<string,unknown>,formal:SuiteRow[],highest?:number|null){
   const config=['E2E 吞吐为输入与输出合计的 token/s，输出吞吐仅统计生成的 token。',`EvalScope 1.16.0 · ${s.source} · ${s.strategy} · ${s.scenario}`,
     `输入 ${String(s.lengths)||'自然'} · 权重 ${String(s.weights)||'—'} · 输出${s.exact?'目标':'上限'} ${s.output} · 思考请求${s.thinking?'开启':'关闭'}`,
-    `TTFT ${s.ttftStat} ≤ ${s.ttft??'不限'} ms · TPOT ${s.tpotStat} ≤ ${s.tpot??'不限'} ms/token`,
+    [`TTFT ${s.ttftStat} ${s.ttft==null?'未设门槛':'≤ '+s.ttft+' ms'}`,`TPOT ${s.tpotStat} ${s.tpot==null?'未设门槛':'≤ '+s.tpot+' ms/token'}`].join(' · '),
     `总卡 ${s.cards??'未知'} · D 卡 ${s.decodeCards??'未单列'} · 预热 ${s.warmup??(formal[0]?.warmupNum!=null?'等于当前档并发':'随档位调整')} · 并发 ${s.levels}`]
   if(['single','multi','three'].includes(String(s.scenario)))config.push(`目标共享 ${s.share}% · 前缀数 ${s.scenario==='single'?1:s.prefixes}，实测以服务返回为准。`)
   const byLength={headers:['并发','场景','轮次','输入 token','样本数','实际占比 %','TTFT P95 ms','TPOT P95 ms/token'],

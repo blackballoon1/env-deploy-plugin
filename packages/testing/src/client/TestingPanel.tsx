@@ -1,4 +1,5 @@
 import {StabilityForm,StabilityReport,type StabilityResult} from './Stability'
+import {Soak} from './Soak'
 import {LoadMatrix} from './LoadMatrix'
 import {batchProgress,reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
 import {ProjectTasks} from './ProjectTasks'
@@ -116,6 +117,7 @@ function Report({run,onVerify,verifying,model,machine}:{model:string;machine:str
 export function TestingPanel({ sessionId, machines = [], machineSettings, onContext, refreshKey=0 }: {sessionId?: string; machines?: TargetMachine[]; machineSettings?:React.ReactNode; onContext?:(session:string|undefined,c:DraftContext)=>void; refreshKey?:string|number}) {
   const [kind, setKind] = useState<TestType|'home'|'overview'|'reports'|'tasks'>('home')
   const [chosenTest,setLastTest]=useState<TestType>()
+  const [highLoad,setHighLoad]=useState(true)
   const executing=kind==='accuracy'||kind==='performance'||kind==='stability'
   const [batches,setBatches]=useState<BatchRecord[]>([])
   const [matrix,setMatrix]=useState(false)
@@ -421,8 +423,13 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     {executing&&<nav className="log-mode-switch" aria-label="测试类型">{(Object.keys(types) as TestType[]).map(k=><button type="button" disabled={batchBusy} key={k} aria-pressed={kind===k} className={kind===k?'primary-button':'secondary-button'} onClick={()=>changeKind(k)}>{types[k]}</button>)}</nav>}
     {(kind==='home'||kind==='tasks')&&(!sessionId?<p className="slot-empty">请在 DSH 会话内打开测试工作台。</p>:loadError?<p role="alert" className="eval-error">无法刷新，以下可能为上次记录：{loadError}</p>:!runs?<p role="status">正在读取评测记录…</p>:null)}
     {reuseError&&<p role="alert" className="eval-error">{reuseError}</p>}
-    {executing&&<BatchCenter {...batchProps} history={false}/>}
-    {kind==='home'?sessionId&&<>
+    {kind==='stability'&&<nav className="log-mode-switch" aria-label="长稳模式">
+      <button className={highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(true)}>高并发打流</button>
+      <button className={!highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(false)}>低频巡检</button>
+    </nav>}
+    {sessionId&&(kind==='tasks'||kind==='reports'||kind==='stability'&&highLoad)&&<Soak key={sessionId+kind} sessionId={sessionId} targets={targets} runs={runs??[]} mode={kind}/>}
+    {executing&&!(kind==='stability'&&highLoad)&&<BatchCenter {...batchProps} history={false}/>}
+    {kind==='stability'&&highLoad?(!sessionId&&<p>请在 DSH 会话内打开长稳测试。</p>):kind==='home'?sessionId&&<>
       <section className="surface overview-hero"><header className="overview-title"><div><span className="overview-kicker">POC · QUALITY OVERVIEW</span><h2>测试总览</h2><p>查看测试覆盖、验收结果与当前待办</p></div><select aria-label="统计范围" value={statsModel} onChange={e=>setConfig(e.target.value)}><option value="">项目范围（不汇总模型）</option>{configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}</select></header>
         <div className="overview-catalog"><span className="overview-catalog-mark"><ClipboardCheck size={17}/></span><span><strong>{catalog?.name??'正在读取测试清单'}</strong><small>{catalog?`当前基线 · ${shortVersion(catalog.version)}`:'测试覆盖与结果统计'}</small></span><button className="secondary-button" onClick={()=>changeKind('overview')}>查看用例 <span aria-hidden="true">→</span></button></div>
         {current&&<><Rates data={current}/><p className="overview-footnote">尚未覆盖 {(current.applicable??current.total)-current.covered} 项 <i/> 未通过 {current.failed??'—'} 项 <i/> 仅测量 {current.measured??'—'} 项</p></>}

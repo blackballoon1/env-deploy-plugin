@@ -188,7 +188,7 @@ function evaluationRunner(sshStream) {
   }
 }
 
-export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopStability, writeStopMarker, executeRun = evaluationRunner(sshStream), platform = process.platform} = {}) {
+export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopStability, writeStopMarker, soakBusy=()=>false, executeRun = evaluationRunner(sshStream), platform = process.platform} = {}) {
   if (!rootDir) throw new Error('需要私有评测记录目录。')
   const active = new Map(), activeSessions = new Set(), controllers=new Map()
   const lifecycle = new AbortController()
@@ -484,7 +484,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
   const describeModel=name=>evaluationCatalog(rootDir).find(m=>m.name===name)
   const reserve=(scope,opts)=>lease(scope,opts.sshTargets?.find(m=>m.target===scope.target),describeModel(scope.modelConfig))
   const queues=createAccuracyBatches({folder,signal:lifecycle.signal,validatedRequest,describeModel,reserve,getRun:get,
-    busy:id=>activeSessions.has(id)||active.size>=8,submit,grantPreview,previews})
+    busy:id=>soakBusy(id)||activeSessions.has(id)||active.size>=8,submit,grantPreview,previews})
   // The public start never forwards a caller-supplied queue ticket or callback.
   async function start(sessionId,input,opts={}) {
     if(queues.has(sessionId)) throw Error('本会话已有测试队列，不能同时提交单项任务。')
@@ -530,6 +530,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
   }
   async function submit(sessionId,input,opts,queue) {
     if (input?.confirmed !== true) throw new Error('开始真实推理前需要明确确认。')
+    if(soakBusy(sessionId))throw Error('当前会话正在执行高并发长稳，请先停止打流。')
     const request=validatedRequest(sessionId,input,opts)
     const {performance,location,target,port,modelConfig,dataset,projectKey}=request, {catalog}=opts
     if (activeSessions.has(sessionId) || active.size >= 8) throw new Error('本会话已有任务，或 Host 已达并发上限。')
@@ -607,5 +608,5 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       return reviewed
     } finally { verifying.delete(runId) }
   }
-  return {start, stop, batch:queues.batch, recover:queues.recover, planFixed, planPrompt, planStability, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort();return queues.drain() }}
+  return {start, stop, busy:id=>activeSessions.has(id)||queues.has(id), batch:queues.batch, recover:queues.recover, planFixed, planPrompt, planStability, get, list, verifyExisting, localAvailable: platform === 'linux', configDetails: () => evaluationCatalog(rootDir), configs: () => listEvaluationModelConfigs(rootDir), datasets: availableDatasets, dispose: () => { lifecycle.abort(); for(const controller of controllers.values())controller.abort();return queues.drain() }}
 }

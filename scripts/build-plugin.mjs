@@ -11,7 +11,7 @@ const definition = pluginDefinitions[kind]
 const {name, version} = JSON.parse(await readFile(join(dir,'package.json'),'utf8'))
 if (name !== definition.packageName) throw Error('Package identity mismatch')
 await mkdir(join(dir,'dist/host'),{recursive:true})
-for (const module of ['plugin-manifest.js','plugin-update.js']) {
+for (const module of ['plugin-manifest.js','plugin-update.js','node-metrics.js','metric-store.js']) {
   await copyFile(join(root,'packages/shared',module),join(dir,'dist/host',module))
 }
 const defaults = {absWorkingDir:dir, bundle:true, format:'esm', metafile:true}

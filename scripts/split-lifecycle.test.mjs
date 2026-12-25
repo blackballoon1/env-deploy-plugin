@@ -50,7 +50,7 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
     t.after(async()=>{for(const k of loaded.keys())await unload(k)})
     await load(first); await load(other(first))
     const before=inventories()
-    assert.equal(skills.map.size,5)
+    assert.equal(skills.map.size,6)
     const perf = [...skills.map.values()].find(skill=>skill.name==='llm-serving-perf').content
     assert.match(perf,/suite\.serviceUrl/)
     assert.match(perf,/ask_user_question/)
@@ -61,6 +61,7 @@ for (const first of Object.keys(entries)) for (const remove of Object.keys(entri
     assert.match(perf,/安装授权与推理授权分开/)
     await unload(remove)
     assert.equal([...skills.map.values()].some(skill=>skill.name==='llm-serving-perf'),remove!=='test')
+    assert.equal([...skills.map.values()].some(skill=>skill.name==='bare-metal-soak'),remove!=='test')
     assert.equal([...skills.map.values()].some(skill=>skill.name==='huawei-cloud-modelarts-vllm-ascend-model-deploy'),remove!=='deploy')
     const [,route,tool]=entries[other(remove)]
     assert.ok(!tools.map.has(entries[remove][2]))

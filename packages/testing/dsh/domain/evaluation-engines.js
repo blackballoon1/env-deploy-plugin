@@ -24,6 +24,7 @@ export function modelConfigIssue(code,name) {
 
 const probe = new URL('../environment-worker.py',import.meta.url)
 export const workerFiles = Object.freeze({
+  soak:new URL('../soak-worker.py',import.meta.url),
   inspect_aisbench:probe, inspect_evalscope:probe, inspect_fixed:probe,
   stability:new URL('../stability-worker.py',import.meta.url),
   aisbench:new URL('../evaluation-worker.py',import.meta.url),

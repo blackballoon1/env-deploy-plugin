@@ -1,3 +1,4 @@
+import {validServiceModel} from '../../dsh/domain/evalscope-suite.js'
 import {coreHeaders,suiteTable,cells,headers,suiteCurves,suiteTables,groups} from './suite-tables'
 import {groupNames,type ReportRow} from './report-model'
 import type {StabilityResult} from './stability-plan'
@@ -134,11 +135,21 @@ export function serviceTemplate(input:string){
   return args.join(' ')
 }
 
-export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date(),expanded=false,startup=''):ReportDocument{
+// Keep internal identifiers, filesystem paths and credentials out of public labels.
+export function exportModelName(row:ReportRow):string{
+  for(const name of [row.serviceModel,row.model]){
+    if(typeof name==='string'&&validServiceModel(name)&&!name.startsWith('/')&&
+      !/^(?:sk-|bearer|[a-z]:|[0-9a-f]{32,}$)|(?:api[-_]?key|token|password|secret)|\d+\.\d+\.\d+\.\d+/i.test(name))return name
+  }
+  return '未提供'
+}
+
+export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],now=new Date(),expanded=false,startup='',showNames=false):ReportDocument{
   if(!rows.length&&!stability.length)throw Error('没有可导出的测试记录。')
   const modelIds=new Map([...new Set(rows.map(r=>r.model))].map((model,i)=>[model,`M${i+1}`]))
   const sections:Section[]=[]
-  if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集 / 运行条件','状态','实测结果','绑定用例 / 来源'],rows:rows.map((r,i)=>[String(i+1),modelIds.get(r.model)??'—',r.mode,[r.dataset,r.load].filter(Boolean).join(' · '),r.state,r.summary===r.state?'—':r.summary||'—',r.suite?(r.reused?'复用历史运行':'场景测量'):[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'—'])}]})
+  const label=(r:ReportRow)=>showNames?exportModelName(r):modelIds.get(r.model)??'—'
+  if(rows.length)sections.push({heading:'运行总览',notes:['本次范围内的精度与性能运行按序号列出。验收按运行计次，不按用例编号去重。'],tables:[{headers:['序号','模型','类型','数据集 / 运行条件','状态','实测结果','绑定用例 / 来源'],rows:rows.map((r,i)=>[String(i+1),label(r),r.mode,[r.dataset,r.load].filter(Boolean).join(' · '),r.state,r.summary===r.state?'—':r.summary||'—',r.suite?(r.reused?'复用历史运行':'场景测量'):[r.acceptance.passed&&`通过 ${r.acceptance.passed}`,r.acceptance.failed&&`未通过 ${r.acceptance.failed}`,r.acceptance.measured&&`仅测量 ${r.acceptance.measured}`,r.acceptance.unverified&&`待核验 ${r.acceptance.unverified}`].filter(Boolean).join(' · ')||'—'])}]})
   const batch=rows.some(r=>r.taskIndex!=null)
   const items=testItems(rows)
   if(batch)for(const item of items){
@@ -164,7 +175,7 @@ export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],n
   let acc=0,perf=0
   for(const item of items){
     const r=item[0].row
-    const ref=`${item.length===1?'运行 '+(item[0].index+1):item.length+' 次运行'} · ${modelIds.get(r.model)}`
+    const ref=`${item.length===1?'运行 '+(item[0].index+1):item.length+' 次运行'} · ${label(r)}`
     if(r.mode.includes('精度')){
       const section=accuracySection(r,acc++)
       section.heading+=' · '+ref
@@ -219,7 +230,7 @@ export function reportDocument(rows:ReportRow[],stability:StabilityResult[]=[],n
   if(service)sections.push({heading:'服务启动命令（用户提供）',notes:[service,'仅保留可识别的启动方式及部分配置参数。'],tables:[]})
   if(commands.length)sections.push({heading:'测试驱动命令',notes:['根据已核验运行参数重建的脱敏模板。变量需按原环境补齐，每档使用对应的输入文件和独立工作目录。',...commands],tables:[]})
   const passed=rows.reduce((s,r)=>s+r.acceptance.passed,0),failed=rows.reduce((s,r)=>s+r.acceptance.failed,0),measured=rows.reduce((s,r)=>s+r.acceptance.measured,0),pending=rows.reduce((s,r)=>s+r.acceptance.unverified,0)
-  return {title:batch?'昇腾大模型 POC 主任务汇总报告':'昇腾大模型 POC 测试报告',subtitle:'测试结果与客户验收记录 · 脱敏导出版',generated:`生成时间 ${now.toISOString().slice(0,19).replace('T',' ')} UTC`,sections,
+  return {title:batch?'昇腾大模型 POC 主任务测试结果明细':'昇腾大模型 POC 测试结果明细',subtitle:'测试结果与客户验收记录 · 脱敏导出版',generated:`生成时间 ${now.toISOString().slice(0,19).replace('T',' ')} UTC`,sections,
     summary:[...(batch?[`主任务共 ${rows.length} 组，未核验 ${rows.filter(r=>!r.verified).length} 组。未核验项不计入通过项。`]:[]),`已核验性能测试 ${perf} 项、精度测试 ${acc} 项，共 ${rows.filter(r=>r.verified).length} 次运行。另有 ${rows.filter(r=>!r.verified).length} 次未核验，长稳观测 ${stability.length} 条。`,...(passed+failed+measured+pending?[`运行内绑定验收计次：通过 ${passed}、未通过 ${failed}、仅测量 ${measured}、待核验 ${pending}。`,`判定项通过率：${percent(passed,passed+failed)}；运行项覆盖率：${percent(passed+failed+measured,passed+failed+measured+pending)}。该值不能代替按项目用例去重后的覆盖率。`]:[]),failed?'未通过记录需按其门槛复核，确认修复后再单独重测。':pending?'仍有待核验证据，不能宣称整体验收通过。':'本报告只描述已观测项目范围，不推断项目整体结果。'],
-    footnotes:['模型和部署环境未被独立版本快照锁定；相同模型配置名不表示相同硬件、权重或部署状态。','长稳观测仅在勾选后附加，不作为通过项。','报告仅包含脱敏指标和命令模板，不含运行编号、模型配置名、评测机地址、原始日志、路径、题面或响应文本。','证据包中的 SHA-256 只校验导出文件完整性，不证明评测结果本身的真实性。']}
+    footnotes:['模型和部署环境未被独立版本快照锁定；相同模型配置名不表示相同硬件、权重或部署状态。','长稳观测仅在勾选后附加，不作为通过项。',(showNames?'模型取自运行记录的服务名、模型标识或配置名。':'模型名称已匿名化。')+'不含运行编号、评测机地址、原始日志、题面或响应文本。','证据包中的 SHA-256 只校验导出文件完整性，不证明评测结果本身的真实性。']}
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import {ResourceTrends} from '../../../shared/ResourceTrends'
 import { Activity, Clock3, Cpu, Gauge, RefreshCw, Server, Thermometer, Zap } from 'lucide-react'
 import type { NpuMetrics } from './model'
 import type { MonitoringMachine } from './machine-inventory.js'
@@ -42,6 +43,7 @@ export function Monitoring({ machines, machineId, onMachineChange, resolvingConn
   resolvingConnections: boolean
 }) {
   const [now, setNow] = useState(Date.now)
+  const [hours,setHours] = useState(0)
   const machine = machines.find((item) => item.id === machineId)
     ?? (machineId ? machines.find((item) => item.aliases?.includes(machineId)) : undefined)
     ?? machines[0]
@@ -106,6 +108,10 @@ export function Monitoring({ machines, machineId, onMachineChange, resolvingConn
 
     {!resolvingConnections && error && <p className="muted monitoring-error">{error}{sample ? '（下方为上一次成功采集的结果）' : ''}</p>}
 
+    {sample?.history?.length ? <>
+      <p>监控页打开期间每 30 秒采集所选机器，保留最近 7 天记录。</p>
+      <ResourceTrends key={machine?.id} history={{[name]:sample.history.filter(p=>!hours||p.at>=at-hours*3600000)}} hours={hours} setHours={setHours}/>
+    </>:null}
     <div className="section-heading"><h3><Activity size={17} /> NPU 设备</h3>
       {stale ? <Badge status="warning">数据过期</Badge>
         : devices.length ? <span>{devices.length} 张设备</span> : <Badge status="pending">采集状态未知</Badge>}

@@ -11,6 +11,9 @@ import {createCaseCatalog,templateWorkbookPath} from './case-catalog.js'
 import {ownerResource} from './infrastructure/http/workbench-access.js'
 import {apiHandler} from './infrastructure/http/api-handler.js'
 import {createTestEvaluator} from './test-evaluator.js'
+import {metricStore} from '../dist/host/metric-store.js'
+import {createSoak} from './soak.js'
+import {registerSoak} from './tools/soak.js'
 import {registerTestMachineTool} from './tools/test-machine.js'
 import {assertSplitPluginCompatibility,pluginDefinitions} from '../dist/host/plugin-manifest.js'
 import {pluginUpdateResource} from '../dist/host/plugin-update.js'
@@ -29,9 +32,12 @@ export async function apply(ctx){
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/plugin-update`,auth:'required',resource:ownerResource(ctx.connection,pluginUpdateResource(version,'testing'))}))
  for(const skillName of definition.skillNames){const dir=new URL(`../skills/${skillName}/`,import.meta.url),file=new URL('SKILL.md',dir),text=await readFile(file,'utf8'),[,meta,content]=text.split(/^---\r?$/m);ctx.effect(()=>ctx.skills.register({name:skillName,description:meta.match(/^description: (.+)$/m)?.[1]??skillName,content:content.trim(),path:fileURLToPath(file),resourceBase:{kind:'directory',path:fileURLToPath(dir)},source:'runtime'}))}
  const evaluator=createTestEvaluator({profileDir,onRegistered:id=>evaluation.recover(id)}),targets=evaluator.targets,records=createCaseRecords(join(profileDir,'model-deployment-case-records')),catalogs=createCaseCatalog(join(profileDir,'model-deployment-catalogs')),projects=evaluationProjects(ctx,join(profileDir,'model-deployment-project-index'))
-   const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run,
+   const service=createEvaluationService({rootDir:join(profileDir,'model-deployment-evaluations'),sshStream:evaluator.run,soakBusy:id=>soak.busy(id),
      sshStopStability:(target,{runId,sessionId,port})=>evaluator.requestStabilityStop(sessionId,target,{runId,port})})
   const writeToken=randomBytes(32).toString('hex')
+  const soak=createSoak({store:metricStore(join(profileDir,'poc-soak')),evaluator,evaluationBusy:service.busy})
+  ctx.effect(()=>()=>soak.dispose())
+  ctx.effect(()=>registerSoak(ctx,soak))
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/write-token`,auth:'required',resource:ownerResource(ctx.connection,async request=>{
     if(request.method!=='GET')return new Response(null,{status:405})
     return Response.json({writeToken},{headers:{'cache-control':'no-store','cross-origin-resource-policy':'same-origin','x-content-type-options':'nosniff'}})
@@ -50,6 +56,11 @@ export async function apply(ctx){
      if(!sameOriginWrite(request,url,writeToken))return Response.json({error:'评测机请求来源校验失败，请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。'},{status:403})
      if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'评测机登记需要 JSON 请求。'},{status:415})
     const input=await readBoundedJson(request);if(input.sessionId!==session.id)return Response.json({error:'请求会话与当前会话不匹配。'},{status:403})
+    if(input.action==='soak'){
+      if(request.headers.get('x-poc-write-token')!==writeToken)return Response.json({error:'请从当前工作台操作。'},{status:403})
+      try{return Response.json(await soak.action(session.id,input.operation),{headers:{'cache-control':'no-store'}})}
+      catch(error){return Response.json({error:error.message},{status:400})}
+    }
     if(input.action==='prepare_evalscope'){
       if(request.headers.get('x-poc-write-token')!==writeToken||!input.bindingId)return Response.json({error:'请在当前工作台确认安装。'},{status:403})
       const job=evaluator.maintenance(session.id,input.target,input.bindingId).prepareEvalScope(input,request.signal)

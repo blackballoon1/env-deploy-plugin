@@ -1,5 +1,7 @@
 # 长稳测试：持续低频负载下的服务稳定性
 
+工作台选「低频巡检」。持续高并发场景用 [高并发打流](../bare-metal-soak/SKILL.md)。
+
 入口：「POC 测试 → 测试执行 → 长稳测试」或 `run_ascend_evaluation`。先用 `options` 核对当前版本是否提供 `engines.stability`；旧版没有执行器时只读历史，不用定时任务、脚本或性能压测代跑。
 
 ## 适用范围与准备
