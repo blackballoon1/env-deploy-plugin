@@ -1,3 +1,4 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {accuracyEnvironment,type EnvironmentSnapshot} from './EnvironmentCheck'
 import {useLayoutEffect,useRef,useState} from 'react'
 import {batchDuration,checkedBatchLoad,initialSelection,isBatchActive,previewAccuracy,reusableDatasets,reusableLoads,startAccuracy,stopAccuracy,type BatchRecord,type BatchRequest,type QueuePlan,type QueueScope,type ReuseMode} from './accuracy-queue'
@@ -111,8 +112,10 @@ function BatchSelection(props:Props&{selected:string[];setSelected:(ids:string[]
   function choose(ids:string[]){setSelected(ids);clear()}
   return <div className="eval-form accuracy-batch">
     <p>服务端按勾选顺序串行运行。离开页面后仍会继续；可在任务中心停止后续项目。</p>
+    <ExecutionDetails title="成绩与快捷选择规则">
     <p>成绩取本会话最近记录中同评测端、模型配置和清单的两次尝试。仅显示核验分数；差距为最新成绩减门槛。题量为标准全量，不代表本机已备齐。</p>
     <p>快捷选择依据当前模型的项目用例判定，仅选可核验且无阻塞的已关联数据集。未测要求全部关联项待执行且无本地尝试；未达标要求至少一项明确失败。预览会列出同一负载的全部关联项。</p>
+    </ExecutionDetails>
     <VerificationHint/>
     {unavailable.length>0&&<div role="alert" className="eval-error">以下已选项在当前范围不可用：{unavailable.map(id=>labels[id]??id).join('、')}。请检查环境或移除后再预览。
       <button className="secondary-button" type="button" disabled={busy} onClick={()=>choose(selected.filter(id=>enabled.includes(id)))}>移除不可用项</button></div>}

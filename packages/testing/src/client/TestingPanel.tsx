@@ -1,4 +1,6 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {StabilityForm,StabilityReport,type StabilityResult} from './Stability'
+import {taskCode} from './task-label'
 import {Soak} from './Soak'
 import {LoadMatrix} from './LoadMatrix'
 import {batchProgress,reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
@@ -427,7 +429,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       <button className={highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(true)}>高并发打流</button>
       <button className={!highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(false)}>低频巡检</button>
     </nav>}
-    {sessionId&&(kind==='tasks'||kind==='reports'||kind==='stability'&&highLoad)&&<Soak key={sessionId+kind} sessionId={sessionId} targets={targets} runs={runs??[]} mode={kind}/>}
+    {sessionId&&(kind==='tasks'||kind==='reports'&&!openRun&&!reportBatch||kind==='stability'&&highLoad)&&<Soak key={sessionId+kind} sessionId={sessionId} machines={sshRows} runs={runs??[]} mode={kind}/>}
     {executing&&!(kind==='stability'&&highLoad)&&<BatchCenter {...batchProps} history={false}/>}
     {kind==='stability'&&highLoad?(!sessionId&&<p>请在 DSH 会话内打开长稳测试。</p>):kind==='home'?sessionId&&<>
       <section className="surface overview-hero"><header className="overview-title"><div><span className="overview-kicker">POC · QUALITY OVERVIEW</span><h2>测试总览</h2><p>查看测试覆盖、验收结果与当前待办</p></div><select aria-label="统计范围" value={statsModel} onChange={e=>setConfig(e.target.value)}><option value="">项目范围（不汇总模型）</option>{configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}</select></header>
@@ -444,7 +446,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       projectView={<ProjectTasks sessionId={sessionId} configs={configs} request={request} open={openReport}/>}/>:kind==='reports'?<>
       {!sessionId?<p className='slot-empty'>请在 DSH 会话内打开测试报告。</p>:loadError?<p role='alert' className='eval-error'>{runs?'刷新失败，以下为上次记录：':'读取报告失败：'}{loadError} <button type='button' className='text-button' onClick={()=>setRefresh(i=>i+1)}>重试</button></p>:!runs?<p role='status'>正在读取测试报告…</p>:null}
       {openRun&&<section id="report-detail" className="surface">
-        <header className="card-header"><h2>运行详情</h2><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>setOpenRun('')}>{reportBatch?'返回汇总报告':'全部报告'}</button></header>
+        <header className="card-header"><h2>运行详情 · {taskCode(openRun)}</h2><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>setOpenRun('')}>{reportBatch?'返回汇总报告':'全部报告'}</button></header>
         {verifyMessage&&<p role="status">{verifyMessage}</p>}
         {parent&&progress?.position&&<p role="status" className="prefix-insight">
           批次已完成 {progress.done}/{parent.items.length} · {progress.position}
@@ -456,12 +458,12 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         <div className="rc-bar"><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>changeKind('reports')}>全部报告</button></div>
         {parent&&members?<BatchReport key={parent.batchId} batch={parent} runs={members} sessionId={sessionId} onOpenRun={setOpenRun}/>:<p role="status">正在读取主任务和子任务记录…</p>}
       </>}
-      {!reportBatch&&!openRun&&sessionId&&runs?.some(row=>row.stabilityResult)&&<section className="surface"><h2>长稳报告 · 本会话</h2>
+      {!reportBatch&&!openRun&&sessionId&&runs?.some(row=>row.stabilityResult)&&<details className="surface"><summary>低频巡检 · {runs.filter(r=>r.stabilityResult).length} 份窗口报告</summary>
         {runs.filter(row=>row.testType==='stability'&&row.stabilityResult).map(row=><details className="batch-record" key={row.runId}>
-          <summary>{modelLabel(row.modelConfig)} · {new Date(row.createdAt).toLocaleString()} · {statuses[row.status]}</summary>
+          <summary>{taskCode(row.runId)} · {modelLabel(row.modelConfig)} · {row.stabilityResult?.durationSeconds} 秒 · {new Date(row.createdAt).toLocaleString()} · {statuses[row.status]}</summary>
           <StabilityReport result={row.stabilityResult!}/><button className="secondary-button" onClick={()=>openReport(row.runId)}>查看长稳记录</button>
         </details>)}
-      </section>}
+      </details>}
       {!reportBatch&&!openRun&&sessionId&&runs&&<ReportCenter key={sessionId} runs={runs} batches={batches} onOpenBatch={openBatch} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel inspection={statsModel===config&&draftMachine&&!loadError&&snapshot?{snapshot,machine:draftMachine}:undefined} memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
@@ -481,7 +483,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
 
         {activeRun?.dataset==='evalscope_suite'&&activeRun.status==='running'&&<button type="button" className="secondary-button" onClick={()=>setStopRun(activeRun)}>当前批次后停止</button>}
       <h3 className="execution-load">测试参数</h3>
-      <p className="execution-hint">预览不发起推理请求。确认执行后，可在任务中心查看进度和报告。</p>
+      <p className="execution-hint">预览不发推理请求，确认后才执行。</p>
     {kind==='stability'?catalog&&<>
         <StabilityForm onSubmitted={id=>submitted(id,false)} key={probeKey} scope={{sessionId,modelConfig:config,location,...(location==='ssh'?{target}:{}),catalogVersion:catalog.version}}
           request={request} summary={`${selectedModelLabel(config)} · ${draftMachine??'请选择评测机'}`} lock={setBatchBusy} refresh={()=>setRefresh(i=>i+1)}
@@ -500,7 +502,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         prompt={prompt} onPrompt={promptConfigured===undefined?undefined:()=>{setPrefixMode(false);setPromptMode(true);setSelectedCase(undefined)}}
         onChange={(fixed,ramp)=>{setPromptMode(false);if(fixed)capturePrefix(selectPrefixMode(fixedPrefix,ramp));setPrefixMode(fixed)}}/>}
       <form className="eval-form" onSubmit={fixedMode||prompt||batch ? e=>e.preventDefault() : review}>
-      {!prompt&&<p>{fixedMode ? '内置定长执行器 · 三组依次运行。' : isPerformance ? 'AISBench · 题目保留自然长度，不指定共享前缀。' : 'AISBench · 使用已配置的模型服务和数据集发起真实请求，不部署或重启服务。'}</p>}
+      {!prompt&&!fixedMode&&<ExecutionDetails title="AISBench 执行说明"><p>{isPerformance ? 'AISBench · 题目保留自然长度，不指定共享前缀。' : 'AISBench · 使用已配置的模型服务和数据集发起真实请求，不部署或重启服务。'}</p></ExecutionDetails>}
       <div className="preparation-fields">
         {!prompt&&<>{kind==='accuracy'&&!selectedCase&&<button type="button" disabled={batchBusy||saving} className="secondary-button" aria-pressed={batch} onClick={()=>setBatchMode(!batch)}>{batch?'切回单项测试':'批量测试 · 多选数据集'}</button>}
         {!fixedMode && !batch && <label>数据集<select value={dataset} onChange={e => setDataset(e.target.value)}>{isPerformance && !performance?.datasets.length && <option value="">暂无性能数据集</option>}{Object.entries(isPerformance ? performanceDatasets : accuracyDatasets).filter(([id])=>!isPerformance || performance?.datasets.includes(id)).map(([id,name]) => <option key={id} value={id} disabled={!isPerformance && !enabledDatasets.includes(id)}>{name}{id === 'livecodebench' && !enabledDatasets.includes(id) ? '（未配置离线评分）' : ''}</option>)}</select></label>}
@@ -510,15 +512,15 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         </>}</>}
       </div>
       {!prompt&&<>{isPerformance && !fixedMode && !validPerformance && <p role="status">{performance?.datasets.length ? `并发数须为 1–${performance.maxConcurrency} 的整数；样本数须为 1–${maxSamples} 的整数且不少于并发数。` : '暂无可用性能配置；不能发起性能评测。'}</p>}
-      {isPerformance && !fixedMode && dataset === 'textvqa' && <p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p>}
+      {isPerformance && !fixedMode && dataset === 'textvqa' && <ExecutionDetails title="TextVQA 图文数据准备"><p>TextVQA 走图文请求，需要评测机已准备好 <code>ais_bench/datasets/textvqa/textvqa_json/textvqa_val.jsonl</code> 与同数据根下的 <code>train_images/</code> 原始 JPEG；缺数据时提交会在预检阶段失败，不会向模型发请求。</p></ExecutionDetails>}
 
       {batch&&catalog&&<AccuracyBatch onSubmitted={id=>submitted(id,true)} key={probeKey}
         environment={snapshot} catalog={catalog} coverage={current} runs={runs??[]} port={sshRows.find(row=>row.target===target)?.port}
         scope={{sessionId,modelConfig:config,location,...(location==='ssh'?{target}:{}),catalogVersion:catalog.version}}
         summary={`${selectedModelLabel(config)} · ${draftMachine}`} labels={accuracyDatasets} enabled={enabledDatasets} initial={accuracyDataset} initialDatasets={initialBatch?.version===catalog.version&&initialBatch.model===config?initialBatch.datasets:undefined}
         ready={canStart} request={request} lock={setBatchBusy} refresh={()=>setRefresh(i=>i+1)}/>}
-      {!batch && !fixedMode && <><p>{planFor===planKey?planText:isPerformance?'正在读取性能计划…':'正在匹配用例…'}（仅预览，不消耗推理资源）</p>
-      {isPerformance && validPerformance && !loadError && planFor===planKey && <PerformanceMapping plan={performancePlan}/>}
+      {!batch && !fixedMode && <>{planFor!==planKey?<p role="status">{isPerformance?"正在读取性能计划…":"正在匹配用例…"}</p>:!isPerformance&&(plan.length?<ExecutionDetails title={"计划验证 "+plan.length+" 条用例"}><p>{planText}</p></ExecutionDetails>:<p>{planText}</p>)}
+      {isPerformance && validPerformance && !loadError && planFor===planKey && <ExecutionDetails title={performancePlan?"性能用例匹配 · "+performancePlan.matched.length+" 条":"性能用例匹配"}><PerformanceMapping plan={performancePlan}/></ExecutionDetails>}
       <button type="submit" className="primary-button" disabled={!canStart}>{saving ? '正在提交…' : running ? '本会话已有任务在执行' : '预览测试计划'}</button>
       {submitError?.kind === kind && <p role="alert" className="eval-error">提交未确认：{submitError.message}</p>}
       </>}
@@ -526,12 +528,15 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
     </form>
     {prompt&&<PromptForm evaluator={sshRows.find(row=>row.target===target)} direct={directSuite} onSubmitted={id=>submitted(id,false)} key={directSuite?JSON.stringify([sessionId,target,sshRows.find(row=>row.target===target)?.bindingId]):probeKey} sessionId={sessionId} config={config} location={directSuite?'ssh':location} target={target} machine={directSuite&&target?machineLabel(target):draftMachine??'请选择评测机'} catalogVersion={catalog?.version} configured={!!promptConfigured} ready={!!runs&&!loadError&&!running&&(directSuite?targets.includes(target):configs.includes(config)&&(location==='local'?localAvailable:targets.includes(target)))} refresh={()=>setRefresh(i=>i+1)}/>}
     {fixedMode && <FixedPrefixForm onSubmitted={id=>submitted(id,false)} allowRamp={performance?.fixedPrefixRamp===true} key={probeKey+String(!!fixedPrefix?.ramp)} catalogVersion={catalog?.version} requestedCards={selectedCase?.cards} initialLoad={fixedPrefix} onLoadChange={capturePrefix} sessionId={sessionId} config={config} location={location} target={target} ready={(!selectedCase||selectedCase.version===catalog?.version) && !!runs && !loadError && !running && configs.includes(config) && (location==='local'?localAvailable:targets.includes(target))} refresh={()=>setRefresh(i=>i+1)}/>}</>}</>}</>}</section>
-    {sessionId && <section className="surface"><header className="card-header"><div className="card-title"><ClipboardCheck size={18}/><h2>{types[kind]} · 本会话记录</h2></div><button className="secondary-button" onClick={() => setRefresh(i => i+1)}>刷新</button></header>
+    {sessionId && <section className="surface">
       {loadError && <p role="status" className="slot-empty eval-error">无法刷新：{loadError}{runs && '（保留上次读取的记录）'}</p>}
-      {!visible?.length && !loadError && <p className="slot-empty">{runs ? '本会话尚无评测记录。' : '正在读取评测记录…'}</p>}
       {kind==="accuracy" && verifyMessage && <p role="status">{verifyMessage}</p>}
+      <ExecutionDetails key={kind} title={types[kind]+" · 本会话记录（"+(visible?.length??0)+"）"} reveal={!!loadError}>
+      <button className="secondary-button" onClick={() => setRefresh(i => i+1)}>刷新</button>
+      {!visible?.length&&!loadError&&<p>{runs?"本会话尚无评测记录。":"正在读取评测记录…"}</p>}
       {visible&&runList(visible.slice(0,3))}
       <button className="text-button" onClick={()=>changeKind('tasks')}>查看全部任务</button>
+      </ExecutionDetails>
     </section>}
     <dialog ref={dialog} onClose={()=>{if(!dialog.current?.open)setReviewed('')}} className="surface approval-dialog" aria-labelledby="eval-confirm"><h2 id="eval-confirm">测试计划 · 确认发起真实评测？</h2><p>将在 {location === 'local' ? 'DSH Host 本地' : machineLabel(target)} 使用 {selectedModelLabel(config)} 运行 {datasets[dataset as keyof typeof datasets]} {isPerformance ? '性能评测' : '精度评测'}，消耗推理服务资源。</p><p>{catalog && shortVersion(catalog.version)} · {planText}</p>{isPerformance && planFor===planKey && !loadError && <PerformanceMapping plan={performancePlan}/>} {reviewed && reviewKey!==reviewed && <p role="alert">计划已更新，请取消并重新核对。</p>}<footer><button className="secondary-button" autoFocus onClick={() => dialog.current?.close()}>取消</button><button className="primary-button" disabled={!canStart || reviewed!==reviewKey} onClick={start}>确认执行</button></footer></dialog>
     </>}

@@ -1,3 +1,4 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {useState,useRef,useEffect} from 'react'
 import {workbenchFetch} from './workbench-fetch'
 import {serviceEndpoint,suiteLoad,suiteLimits,validServiceModel} from '../../dsh/domain/evalscope-suite.js'
@@ -115,6 +116,7 @@ export function EvalScopeForm({evaluator,direct=false,sessionId,config:saved,loc
     return <label>{label}<input type={text?'text':'number'} step="any" value={form[name]} placeholder={hint} onChange={e=>set({...form,[name]:e.target.value})}/></label>
   }
   const stat=(k:'ttftStat'|'tpotStat')=><label>统计口径<select value={form[k]} onChange={e=>set({...form,[k]:e.target.value})}>{stats.map(x=><option key={x} value={x}>{x.toUpperCase()}</option>)}</select></label>
+  const criteria=<div className="suite-fields">{field("ttft","TTFT 上限 ms","不限")}{stat("ttftStat")}{field("tpot","TPOT 上限 ms/token","不限")}{stat("tpotStat")}</div>
   return <form className="eval-form suite" onChange={()=>{review(undefined);warn('')}} onSubmit={e=>{e.preventDefault();void submit(false)}}>
     <fieldset disabled={busy||!!install}>
       <div className="perf-mode-picker">{goals.map(([id,name,desc])=><button key={id} type="button" className="perf-mode-card" aria-pressed={strategy===id} onClick={()=>{goal(id);review(undefined);warn('')}}><strong>{name}</strong><span>{desc}</span></button>)}</div>
@@ -140,16 +142,14 @@ export function EvalScopeForm({evaluator,direct=false,sessionId,config:saved,loc
       </div>
       <small>{source==='repeat'?'重复输入可能命中缓存，仅用于诊断。':source==='aime'?'锁定版 AIME 共 30 题，预热也占用题目。':(source==='gsm8k'?'gsm8k.jsonl · question 字段':'prompts.jsonl · prompt 字段')+(fixed?' · 需要本地分词器和聊天模板。混长按最短输入规划共享前缀。':' · 每次请求使用不同题面。')}</small>
       <h4>并发与预算</h4>
-      <p>单档并发 1–{suiteLimits.maxConcurrency}，每组正式请求最多 {suiteLimits.maxCount} 条，预热最多 {suiteLimits.maxWarmup} 条。</p>
       <div className="suite-fields">
         {strategy==='fixed'?field('fixed','并发数'):field('levels','递增档位','4,8,16',true)}
         {field('count','每组正式请求','当前并发 × 4')}{field('warmup','每组预热','默认等于当前档并发')}
         {strategy==='sla'&&field('rounds','边界总轮数（含首轮）')}
         {strategy==='sla'&&Number(form.rounds)>1&&field('variationPct','复测波动须小于（%）')}
       </div>
-      <h4>SLA 判据 · {strategy==='sla'?'至少填写一项':'可选'}</h4>
-      <div className="suite-fields">{field('ttft','TTFT 上限 ms','不限')}{stat('ttftStat')}{field('tpot','TPOT 上限 ms/token','不限')}{stat('tpotStat')}</div>
-      <details><summary>高级设置 · 卡数、超时与随机种子</summary><div className="suite-fields">{field('cards','推理总卡数','可选')}{field('decodeCards','PD 分离 D 卡数','混部留空')}{field('timeout','单请求超时（秒）')}{field('seed','种子')}</div></details>
+      {strategy==="sla"?<><h4>SLA 判据 · 至少填写一项</h4>{criteria}</>:<ExecutionDetails title={"SLA 判据 · "+([form.ttft&&"TTFT ≤ "+form.ttft+" ms",form.tpot&&"TPOT ≤ "+form.tpot+" ms/token"].filter(Boolean).join("，")||"可选")}>{criteria}</ExecutionDetails>}
+      <ExecutionDetails title="高级设置 · 卡数、超时与随机种子"><p>单档并发 1–{suiteLimits.maxConcurrency}，每组正式请求最多 {suiteLimits.maxCount} 条，预热最多 {suiteLimits.maxWarmup} 条。</p><div className="suite-fields">{field('cards','推理总卡数','可选')}{field('decodeCards','PD 分离 D 卡数','混部留空')}{field('timeout','单请求超时（秒）')}{field('seed','种子')}</div></ExecutionDetails>
     </fieldset>
     {(largeBudget||issue.includes('largeBudget'))&&<label><input type="checkbox" checked={largeBudget} disabled={busy} onChange={e=>allowLarge(e.target.checked)}/>允许预览超过 536870912 token 的预算，执行前仍需确认</label>}
     {issue?<p role="status">{issue}</p>:load&&<>

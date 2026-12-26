@@ -1,3 +1,4 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {useLayoutEffect,useRef,useState} from 'react'
 import {budgetFor,describeLoad,expandMatrix,preset,presets,previewMatrix,singleSubmission,validateLoads,type Load,type MatrixFields,type Review} from './load-matrix'
 import type {BatchRequest,QueueScope} from './accuracy-queue'
@@ -94,7 +95,7 @@ function Editor({scope,enabled,ready,request,refresh,summary,onSubmitted,lock,in
       {error&&<p className="eval-error" role="alert">{error}</p>}
       {loads&&budget&&<>
         <Budget value={budget}/>
-        <ol>{loads.map((load,i)=><li key={i}>{describeLoad(load)} {loads.length>1&&<button type="button" aria-label={`移除第 ${i+1} 项`} className="secondary-button" onClick={()=>reset(fields,loads.filter((_,j)=>i!==j))}>移除</button>}</li>)}</ol>
+        <ExecutionDetails title={"负载顺序与移除 · "+loads.length+" 项"} initiallyOpen={!!custom}><ol>{loads.map((load,i)=><li key={i}>{describeLoad(load)} {loads.length>1&&<button type="button" aria-label={`移除第 ${i+1} 项`} className="secondary-button" onClick={()=>reset(fields,loads.filter((_,j)=>i!==j))}>移除</button>}</li>)}</ol></ExecutionDetails>
         <p>模板仅在当前编辑视图保留（最多 4 个），不保存模型、评测机或授权。</p>
         <div className="matrix-actions">
           <button type="button" className="secondary-button" disabled={templates.length>=4||templates.some(t=>JSON.stringify(t)===JSON.stringify(loads))} onClick={()=>setTemplates([...templates,loads])}>暂存为模板</button>

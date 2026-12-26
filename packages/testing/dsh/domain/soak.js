@@ -19,7 +19,7 @@ export function soakConfig(raw,targets){
   const find=target=>{
     const row=targets.find(t=>t.target===target)
     if(!row?.bindingId)throw Error('请先在本会话登记打流机和全部监控节点。')
-    return {target,port:row.port,bindingId:row.bindingId}
+    return {target,hostname:row.hostname,port:row.port,bindingId:row.bindingId}
   }
   if(!Array.isArray(config.nodes)||!config.nodes.length||config.nodes.length>128)throw Error('请选择监控节点。')
   const seen=new Set()

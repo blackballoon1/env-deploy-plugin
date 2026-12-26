@@ -1,0 +1,19 @@
+.eval-panel .execution-details {
+  min-width:0; margin:6px 0; padding:0 12px; border:1px solid var(--border);
+  border-radius:9px; background:var(--surface); font-size:14px;
+}
+.eval-panel .execution-details > summary {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:9px 0; cursor:pointer; color:var(--text); font-weight:550; overflow-wrap:anywhere;
+}
+.execution-details > summary::-webkit-details-marker { display:none; }
+.execution-details > summary > span { flex:none; color:var(--blue); font-size:13px; }
+.execution-details:not([open]) > summary > span > span:last-child,
+.execution-details[open] > summary > span > span:first-child { display:none; }
+.execution-details > summary > span::after {
+  content:''; display:inline-block; width:6px; height:6px; margin:0 3px 3px 8px;
+  border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg);
+}
+.execution-details[open] > summary > span::after { transform:rotate(225deg); margin-bottom:0; }
+.eval-panel .execution-details[open] { padding-bottom:10px; }
+.eval-panel .execution-details > p { margin:5px 0; line-height:1.55; color:var(--soft); }

@@ -1,0 +1,12 @@
+.soak-list { max-height:260px; overflow:auto; }
+.soak-list button {
+  width:100%; display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px;
+  text-align:left; padding:12px 8px; background:transparent; color:var(--text);
+  border:0; border-top:1px solid var(--border); cursor:pointer; font:inherit;
+}
+.soak-list button:hover { background:var(--blue-subtle); }
+.soak-list button span:first-child { flex:1 1 280px; min-width:0; }
+.soak-list small { display:block; color:var(--muted); margin-top:5px; }
+.soak-list button span:last-child { color:var(--blue); }
+
+.soak-list b[data-alert=true] { color:var(--danger,#be4b2e); }

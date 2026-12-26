@@ -4,6 +4,7 @@ import type {Run} from './TestingPanel'
 import {batchRows,acceptanceText,suiteItem} from './report-model'
 import {suiteBatchTable} from './report-reports'
 import {DeliveryPanel} from './DeliveryPanel'
+import {taskCode,batchDescription} from './task-label'
 
 export function BatchReport({batch,runs,sessionId,onOpenRun}:{
   batch:BatchRecord;runs:Run[];sessionId:string;onOpenRun:(id:string)=>void
@@ -18,9 +19,9 @@ export function BatchReport({batch,runs,sessionId,onOpenRun}:{
   const totals=rows.flatMap(row=>row.caseResults??[]).map(c=>c.status)
   const count=(status:string)=>totals.filter(s=>s===status).length
   return <section className="surface report-center">
-    <header className="card-header"><h2>主任务汇总报告</h2><span>{new Date(batch.createdAt).toLocaleString()}</span></header>
+    <header className="card-header"><h2>主任务汇总报告 · {taskCode(batch.batchId)}</h2><span>{new Date(batch.createdAt).toLocaleString()}</span></header>
     <div className="rc-body">
-      <strong>{batch.modelConfig} · 已核验 {done}/{rows.length} 组 · {evalscope?suite?.title:`关联 ${cases.size} 条用例`}</strong>
+      <strong>{batch.modelConfig} · 已核验 {done}/{rows.length} 组 · {batchDescription(batch)}{!evalscope&&` · 关联 ${cases.size} 条用例`}</strong>
       {position&&<div role="status">{position}{current&&suite&&` · 当前并发 ${suite.plan.concurrency}`}</div>}
       {evalscope?<div>{batchBudget(batch)}</div>:<div>验收计次 · 通过 {count('passed')} · 未通过 {count('failed')} · 仅测量 {count('measured')} · 待核验 {count('unverified')}</div>}
       <progress value={done} max={rows.length||1} aria-label="已核验子任务"/>

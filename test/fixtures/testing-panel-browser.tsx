@@ -27,9 +27,11 @@ window.fetch = async (url, init) => {
     assert(operation.action==='status','unexpected real load')
     if(!mockSoak)return Response.json({jobs:[],history:{}})
     const job={id:'soak-1',created:1000,ended:31000,completed:512,failed:0,alerts:[],alertCount:0,status:'completed',
-      config:{load:{target:'test@ssh'},parallel:512,number:1000000,nodes:[{role:'混部',target:'test@ssh'}]}}
+      config:{model:'demo-soak',load:{target:'test@ssh'},parallel:512,number:1000000,nodes:[{role:'P',target:'test@ssh'},{role:'D',target:'ssh-opaque',hostname:'10.0.0.9'}]}}
     const points=[1000,31000].map(at=>({at,alerts:[],cpu:40,ram:55,health:100,ttft:5,tpot:1,qps:3,devices:[{id:0,hbm:65,utilization:80}]}))
-    return Response.json({job,jobs:[job],history:{'服务':points,'混部 · test@ssh':points}})
+    const jobs=[512,256].map((parallel,i)=>({...job,id:'soak-'+(i+1),parallel,model:'demo-soak',seconds:3600,output:1024,file:'sample.jsonl'}))
+    const selected=jobs.find(j=>j.id===operation.id)??jobs[0]
+    return Response.json({job:{...selected,config:{...selected.config,parallel:selected.parallel}},jobs,history:{'服务':points,'P · test@ssh':points,'D · ssh-opaque':points}})
   }
   if (route.pathname !== '/evaluations') throw Error(`Unexpected fetch: ${url}`)
   if (init?.method === 'POST') {
@@ -90,6 +92,11 @@ async function submittedReport(id:string){
   await until(()=>document.querySelector('#report-detail article'),'report did not open '+id)
   assert(button('测试报告').getAttribute('aria-pressed')==='true'&&!document.querySelector('.execution-target'),'report opened execution form')
 }
+function fold(title:string){
+  const panel=Array.from(document.querySelectorAll<HTMLDetailsElement>('details.execution-details')).find(d=>d.querySelector('summary')?.textContent?.includes(title))
+  if(!panel)throw Error('missing fold '+title)
+  return panel
+}
 async function scenario(){
   createRoot(document.querySelector('#root')!).render(<><DraftLaunch choices={[{title:'测性能',text:'草稿 A'},{title:'测精度',text:'草稿 B'}]} sessionId="mock-session" hint="已带入 glm5.3 · 192.0.2.9:22"/><DraftLaunch choices={[{title:'测试不可用宿主',text:'独立浏览草稿'}]} sessionId="mock-session"/><TestingPanel onContext={(_,context)=>{draftContext=context}} sessionId="mock-session" machines={[{target:"test@ssh",address:"192.0.2.5",port:2222}]}/></>)
   await until(()=>button('测性能'),'template chips missing');assert(document.body.textContent?.includes('已带入 glm5.3 · 192.0.2.9:22')===false,'hint shown before preview');button('测性能').click();await wait();const preview=document.querySelector<HTMLTextAreaElement>('textarea[aria-label],.draft-preview textarea')!;assert(preview?.value==='草稿 A','template preview missing');(document.querySelector('.draft-preview textarea') as HTMLTextAreaElement).value='修改后的草稿';document.querySelector('.draft-preview textarea')!.dispatchEvent(new Event('input',{bubbles:true}));await wait();assert(document.body.textContent?.includes('只填入草稿'),'preview actions missing')
@@ -106,6 +113,10 @@ async function scenario(){
   const inspection=document.querySelector('.environment-list')?.textContent
   assert(inspection?.includes('锁定测试集规模 1319 题')&&inspection.includes('缺失或不符 1 项')&&inspection.includes('train_images · 抽查 · 缺失'),'dataset details missing')
   button('批量测试 · 多选数据集').click();await wait()
+  const rules=fold('成绩与快捷选择规则')
+  assert(!rules.open&&!rules.querySelector('p')?.checkVisibility(),'accuracy rules not collapsed')
+  rules.querySelector('summary')!.click()
+  assert(rules.open&&rules.querySelector('p')?.checkVisibility(),'cannot open accuracy rules')
   assert(document.querySelector('.accuracy-batch')?.textContent?.includes('题集摘要匹配 · 训练集缺失'),'inspection not bound to dataset')
   await change('待测模型服务','winch_glm53_chat')
   assert(!document.querySelector('.accuracy-batch')?.textContent?.includes('题集摘要匹配'),'stale inspection after scope change')
@@ -147,10 +158,12 @@ async function scenario(){
   const modeButton=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>('.perf-mode-card')).find(b=>b.textContent?.includes(label))!
   assert(modeButton('固定并发')?.getAttribute('aria-pressed')==='true','EvalScope should be default')
   await change('并发数','768')
+  assert(!fold('SLA 判据').open&&!fold('高级设置').open,'optional settings expanded')
   assert(!button('预览测试计划').disabled&&document.body.textContent?.includes('各档每组正式请求 3072 条。最多 3840 次请求'),'768 concurrency preview budget')
   await change('并发数','4097')
   assert(button('预览测试计划').disabled,'invalid suite concurrency')
   modeButton('SLA 自动摸高').click();await wait()
+  assert(field('TTFT 上限 ms').checkVisibility(),'mandatory SLA inputs hidden')
   assert(button('预览测试计划').disabled,'missing SLA')
   await change('TTFT 上限 ms','2000')
   button('预览测试计划').click()
@@ -232,10 +245,87 @@ async function scenario(){
   mockSoak=true
   button('长稳测试').click();await wait();assert(!document.querySelector('form') && !document.querySelector('article'),'performance leaked into stability')
   await until(()=>document.querySelectorAll('.rt-grid svg').length===8,'missing high load trends')
+  assert(!fold('资源与服务趋势').open&&!fold('告警与磁盘保护').open,'optional soak sections expanded')
+  fold('资源与服务趋势').querySelector('summary')!.click()
+  await wait()
+  assert(document.querySelector('.rt-grid svg')?.checkVisibility(),'soak charts hidden')
+  const plots=[...document.querySelectorAll<SVGSVGElement>('.rt-grid svg')]
+  for(const [i,plot] of plots.entries()){
+    const labels=[...plot.querySelectorAll('.rt-axes text')].map(el=>el.textContent)
+    assert(labels[0]===(i===1?'req/s':i>=6?'ms':'%')&&labels[1]==='0','missing metric unit or baseline')
+    assert(labels.slice(6).length===3&&labels.slice(6).every(t=>/^\d\d:\d\d:\d\d$/.test(t!)),'time ticks missing')
+    if(labels[0]==='%')assert(labels.slice(1,6).join(',')==='0,25,50,75,100','percent scale incorrect')
+    plot.style.width='260px'
+    const boxes=[...plot.querySelectorAll('.rt-axes text')].map(el=>el.getBoundingClientRect())
+    assert(boxes.every((a,j)=>boxes.slice(j+1).every(b=>a.right<=b.left||b.right<=a.left||a.bottom<=b.top||b.bottom<=a.top)),'axis labels overlap')
+    plot.style.removeProperty('width')
+  }
+  const nodeSelect=document.querySelector<HTMLSelectElement>('.resource-trends select[aria-label="节点"]')!
+  assert([...nodeSelect.options].map(o=>o.text).join(',')==='全部节点,P 节点,D 节点,192.0.2.5,10.0.0.9','expected registered and saved IP addresses')
+  nodeSelect.value='D';nodeSelect.dispatchEvent(new Event('change',{bubbles:true}));await wait()
+  const trendText=document.querySelector('.rt-grid')!.textContent!
+  assert(trendText.includes('10.0.0.9 #0')&&!trendText.includes('192.0.2.5')&&!trendText.includes('ssh-opaque'),'D node legend or filtering incorrect')
   assert(button('预览长稳计划')&&document.body.textContent?.includes('HBM 显存使用率'),'missing load setup')
+  {
+    const original=HTMLAnchorElement.prototype.click
+    let file='',content=''
+    HTMLAnchorElement.prototype.click=function(){
+      file=this.download
+      void fetchBlob(this.href).then(text=>{content=text})
+    }
+    async function fetchBlob(url:string){
+      const request=new XMLHttpRequest()
+      return new Promise<string>(resolve=>{
+        request.open('GET',url)
+        request.responseType='arraybuffer'
+        request.onload=()=>resolve(new TextDecoder().decode(request.response))
+        request.send()
+      })
+    }
+    try{
+      button('导出长稳 Excel 报告').click()
+      await until(()=>content.startsWith('PK'),'missing soak workbook')
+      assert(file.endsWith('.xlsx')&&content.includes('xl/charts/chart3.xml')&&content.includes('100.00%'),'missing soak performance')
+      assert(['demo-soak','P 节点 1','D 节点 2','HBM'].every(s=>content.includes(s)),'missing nodes after filtering')
+      assert(!content.includes('10.0.0.9')&&!content.includes('ssh-opaque')&&!content.includes('test@ssh'),'leaked node identity')
+    }finally{HTMLAnchorElement.prototype.click=original}
+  }
+  for(const page of ['任务中心','测试报告']){
+    button(page).click()
+    await until(()=>document.querySelectorAll('.soak-list button').length===2,'soak task list missing')
+    assert(!document.querySelector('.rt-grid'),'unexpected auto-expanded soak trends')
+    const input=document.querySelector<HTMLInputElement>('[aria-label="搜索打流任务"]')!
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'256')
+    input.dispatchEvent(new Event('input',{bubbles:true}));await wait()
+    const matches=document.querySelectorAll<HTMLButtonElement>('.soak-list button')
+    assert(matches.length===1&&matches[0].textContent?.includes('#soak-2'),'wrong soak task filter')
+    matches[0].click()
+    await until(()=>document.querySelector<HTMLSelectElement>('[aria-label="长稳记录"]')?.value==='soak-2'&&button('导出长稳 Excel 报告'),'wrong soak detail')
+    const original=HTMLAnchorElement.prototype.click
+    let downloaded=false
+    HTMLAnchorElement.prototype.click=function(){downloaded=this.download.endsWith('.xlsx')}
+    try{
+      button('导出长稳 Excel 报告').click()
+      await until(()=>downloaded,'selected task export failed')
+    }finally{HTMLAnchorElement.prototype.click=original}
+    button('返回打流任务列表').click()
+    await until(()=>document.querySelectorAll('.soak-list button').length===1,'soak filter lost')
+  }
   mockSoak=false
+  button('测试执行').click();await wait()
+  button('长稳测试').click();await wait()
   button('低频巡检').click();await wait()
   assert(button('预览测试计划')&&document.body.textContent?.includes('最多 60 次请求'),'stability estimate missing')
+  const windowPanel=fold('统计窗口')
+  assert(!windowPanel.open&&field('运行时长').checkVisibility(),'stability fields incorrectly folded')
+  windowPanel.querySelector('summary')!.click()
+  await change('统计窗口','120')
+  windowPanel.querySelector('summary')!.click()
+  assert(!windowPanel.open&&field('统计窗口').value==='120'&&windowPanel.querySelector('summary')?.textContent?.includes('120'),'lost stability window')
+  await change('运行时长','60')
+  await until(()=>windowPanel.open&&button('预览测试计划').disabled,'invalid window did not reopen')
+  await change('运行时长','600')
+  fold('本会话记录').querySelector('summary')!.click()
   const count=posts.length
   runs.unshift({runId:'stable',sessionId:'mock-session',modelConfig:'m1',testType:'stability',status:'completed',createdAt:'2026-02-01T00:00:00Z',stabilityResult:{durationSeconds:10,intervalSeconds:5,windowSeconds:10,maxConsecutiveErrors:2,completed:2,failed:1,elapsedMs:10000,trendPct:null,errorRate:50,stopReason:'duration',errors:{http:1},windows:[{index:0,completed:2,failed:1,meanMs:100,p95Ms:100}]}})
   button('刷新').click();await until(()=>document.querySelector('.poc-run-list button'),'recent stability task missing');document.querySelector<HTMLButtonElement>('.poc-run-list button')!.click();await until(()=>document.querySelector('article')?.textContent?.includes('HTTP 错误：1 次'),'missing stability details')
@@ -274,6 +364,11 @@ async function scenario(){
   button('任务中心').click();await wait();button('刷新').click()
   await until(()=>button('汇总报告'),'missing parent task')
   assert(document.querySelectorAll('.tc-row').length===runs.length-1,'children duplicated in session')
+  assert(document.querySelector('.tc-list')?.textContent?.includes('#group-on'),'missing batch code')
+  button('测试报告').click();await wait()
+  await change('搜索运行记录','#group-on')
+  assert(document.querySelectorAll('.rc-item').length===2,'batch search mixed unrelated runs')
+  button('任务中心').click();await until(()=>button('汇总报告'),'missing batch after report search')
   button('汇总报告').click()
   await until(()=>document.body.textContent?.includes('已核验 2/2')&&button('Excel 报告'),'missing grouped results')
   const originalClick=HTMLAnchorElement.prototype.click

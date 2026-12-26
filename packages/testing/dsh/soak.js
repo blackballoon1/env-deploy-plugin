@@ -180,7 +180,9 @@ export function createSoak({store,evaluator,now=Date.now,evaluationBusy=()=>fals
           if(rows.length)history[name]=rows
         }
       }
-      return {jobs:jobs.map(j=>({id:j.id,model:j.config.model,created:j.created,status:summary(j).status})),job:job&&summary(job),history}
+      return {jobs:jobs.map(j=>({id:j.id,model:j.config.model,created:j.created,status:summary(j).status,
+        parallel:j.config.parallel,output:j.config.output,seconds:j.config.seconds,file:j.config.file,
+        completed:j.completed,failed:j.failed,alertCount:j.alertCount})),job:job&&summary(job),history}
     }
     if(!job||!input.id||!active.has(job.status))throw Error('请选择活动任务。')
     if(input.action==='attach'&&!live.has(job.id)){

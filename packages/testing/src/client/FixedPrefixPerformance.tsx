@@ -1,3 +1,4 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {coreHeaders,fmt} from './suite-tables'
 import {PerformanceMapping,readPerformancePlan,type PerformancePlan} from './PerformanceMapping'
 import {defaultPrefixLoad, type PrefixDraft, type PrefixLoad} from './dialogue-templates'
@@ -90,7 +91,7 @@ export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,
     setLoad(enabled?{...next,ramp:true}:next)
   }
   const validSla=!load.ramp||allowRamp&&(load.slaTtftMs??0)>0&&(load.slaTpotMs??0)>0
-  return <form className="eval-form prefix-load-form" onSubmit={e=>{e.preventDefault();if(validSla)void submit(false)}}><fieldset disabled={busy}><legend>定长上下文与前缀缓存测试</legend><p>通过受信模型服务的流式 completions 接口发送合成 token。三组依次运行；不修改服务缓存配置。实际覆盖以已匹配规则和本次核验证据为准。</p>
+  return <form className="eval-form prefix-load-form" onSubmit={e=>{e.preventDefault();if(validSla)void submit(false)}}><fieldset disabled={busy}><legend>定长上下文与前缀缓存测试</legend><ExecutionDetails title="三组对照与覆盖说明"><p>通过受信模型服务的流式 completions 接口发送合成 token。三组依次运行；不修改服务缓存配置。实际覆盖以已匹配规则和本次核验证据为准。</p></ExecutionDetails>
     <div className="prefix-presets" role="group" aria-label="输入与目标输出长度预设">
       <span>输入 / 目标输出</span>
       {[2,8,32,128].map(k=><button key={k} type="button" aria-pressed={load.inputTokens===k*1024&&load.outputTokens===1024} onClick={()=>{setPreview(undefined);setError('');setLoad({...load,inputTokens:k*1024,outputTokens:1024})}}>{k}K / 1K</button>)}
@@ -100,7 +101,7 @@ export function FixedPrefixForm({catalogVersion,requestedCards,sessionId,config,
     {load.ramp&&<p>请填写两项平均延迟上限。逐档对照三组，首个违约档测完即停止。</p>}
     <div className="preparation-fields">{fields.map(([id,label,min,max])=><label key={id}>{load.ramp && id==='concurrency'?'爬升并发上限':load.ramp && id==='numPrompts'?'每档每组正式请求数':label}<input type="number" required min={id==='outputTokens'&&load.ramp?2:id==='numPrompts'?Math.max(load.concurrency,2*load.multiPrefixes):min} max={max} step={1} value={load[id]||''} onChange={e=>setLoad({...load,[id]:Number(e.target.value)})}/></label>)}
     {load.ramp && ([['slaTtftMs','平均 TTFT 上限（ms）'],['slaTpotMs','平均 TPOT 上限（ms/token）']] as const).map(([id,label])=><label key={id}>{label}<input type="number" required min={0} step="any" value={load[id]??''} onChange={e=>setLoad({...load,[id]:e.target.value===''?undefined:Number(e.target.value)})}/></label>)}
-    <label>已核实的物理卡数（选填）<input type="number" min={1} max={512} step={1} value={cards} onChange={e=>{setCards(e.target.value);setChecked(false)}}/></label>{cards && <label><input required type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我已核实这是本次推理服务使用的物理卡数</label>}</div></fieldset>
+    </div><ExecutionDetails title={cards?"物理卡数 · "+cards+(checked?" 张，已核实":" 张，待核实"):"物理卡数（选填）"} initiallyOpen={!!requestedCards}><div className="preparation-fields"><label>已核实的物理卡数（选填）<input type="number" min={1} max={512} step={1} value={cards} onChange={e=>{setCards(e.target.value);setChecked(false)}}/></label>{cards && <label><input required type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>我已核实这是本次推理服务使用的物理卡数</label>}</div></ExecutionDetails></fieldset>
     <button className="secondary-button" disabled={!ready||busy||!validSla} type="submit">预览测试计划</button>
     {reviewed&&<div role="status"><strong>确认本次真实负载</strong><p>{config} · {location==='ssh'?target:'DSH Host 本地'}。每条输入 {load.inputTokens}、目标输出 {load.outputTokens} token。无共享、单前缀 90%、{load.multiPrefixes} 前缀 90% 三组。</p>
       {load.ramp && <p>计划并发档位：{reviewed.levels!.join(' → ')}。每档每组 {load.numPrompts} 条正式请求。<SlaCriteria load={load}/></p>}

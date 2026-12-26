@@ -1,3 +1,4 @@
+import {ExecutionDetails} from './ExecutionDetails'
 import {useLayoutEffect,useRef,useState} from 'react'
 import type {BatchRequest,QueueScope} from './accuracy-queue'
 import {estimateStability,keys,limits,reviewStability,type StabilityLoad,type StabilityResult} from './stability-plan'
@@ -44,14 +45,19 @@ function Editor({scope,ready,request,refresh,summary,onSubmitted,lock}:Props){
       if(pending.current===controller){pending.current=null;setBusy(false);if(confirm){lockRef.current(false);refresh()}}
     }
   }
+  const advanced=(key:keyof typeof fields)=>key==="windowSeconds"||key==="maxConsecutiveErrors"
+  function input(key:keyof typeof fields){
+    const [label,min,max]=limits[key]
+    return <label key={key}>{label}<input type="number" step={1} min={min} max={max} value={fields[key]} onChange={event=>{setFields({...fields,[key]:event.target.value});setNotice("")}}/></label>
+  }
   return <section className="poc-stability" aria-label="长稳负载">
-    <p>固定提示词 · 单并发 · 非流式 · 每次最多输出 32 token。使用评测端 evalscope-models.json 中的模型映射，不依赖 EvalScope。</p>
+    <ExecutionDetails title="巡检方式 · 单并发，非流式"><p>固定提示词 · 单并发 · 非流式 · 每次最多输出 32 token。使用评测端 evalscope-models.json 中的模型映射，不依赖 EvalScope。</p></ExecutionDetails>
     <fieldset disabled={busy||!!approval}>
       <legend>负载与停止条件</legend>
-      <div className="stability-grid">{keys.map(key=>{
-        const [label,min,max]=limits[key]
-        return <label key={key}>{label}<input type="number" step={1} min={min} max={max} value={fields[key]} onChange={event=>{setFields({...fields,[key]:event.target.value});setNotice('')}}/></label>
-      })}</div>
+      <div className="stability-grid">{keys.filter(k=>!advanced(k)).map(input)}</div>
+      <ExecutionDetails title={"统计窗口 "+fields.windowSeconds+" 秒 · 连续失败 "+fields.maxConsecutiveErrors+" 次停止"} reveal={!!current.error}>
+        <div className="stability-grid">{keys.filter(advanced).map(input)}</div>
+      </ExecutionDetails>
       {current.load?<p role="status">最多 {current.maxRequests} 次请求 · {current.windows} 个统计窗口 · 连续失败 {current.load.maxConsecutiveErrors} 次即停止</p>:<p className="eval-error" role="alert">{current.error}</p>}
       <button type="button" className="secondary-button" disabled={!ready||!current.load} onClick={()=>void send()}>{busy?'处理中…':'预览测试计划'}</button>
     </fieldset>

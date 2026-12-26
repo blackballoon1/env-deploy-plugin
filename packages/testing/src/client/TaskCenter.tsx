@@ -5,6 +5,7 @@ import {batchProgress,batchKind,isBatchActive,type BatchRecord} from './accuracy
 import {groups} from './suite-tables'
 import {reportRows,suiteItem} from './report-model'
 import './task-center.css'
+import {batchDescription,taskCode} from './task-label'
 
 const states:Record<string,string>={queued:'等待中',skipped:'已跳过',running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
 const types:Record<string,string>={batch:'全部批次',accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
@@ -41,7 +42,7 @@ export function TaskCenter(props:Props){
       {['本会话任务','批次任务','项目任务'].map((name,index)=><button key={name} aria-pressed={tab===index} onClick={()=>setTab(index)}>{name}
         {index===1&&active>0&&<small>{active} 进行中或排队</small>}</button>)}
     </div>
-    {tab===0?<><p className="tc-note">本会话运行记录 · 按主任务和最近加载的独立运行统计</p>
+    {tab===0?<><p className="tc-note">本会话运行记录 · 统计主任务和最近加载的独立运行，高并发打流单独列出</p>
       {props.runs&&<TaskList rows={tasks} open={props.open} session={props}/>}</>:
       tab===1?props.batches.length?props.batchView():<p className="tc-empty">本会话暂无批次任务</p>:props.projectView}
   </section>
@@ -71,7 +72,9 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
     const batch=parents.get(r.runId),kind=batch&&batchKind(batch)
     if(type&&r.testType!==type&&!((type==='performance'||type==='accuracy')&&kind?.[type]))return false
     if(!query.trim())return true
-    return [model(r),r.modelConfig,r.runId,dataset(r,local.get(r.runId)),r.dataset,r.engine,kind?.label,
+    const run=local.get(r.runId)
+    return [model(r),r.modelConfig,r.runId,taskCode(r.runId),dataset(r,run),r.dataset,r.engine,kind?.label,
+      types[r.testType],run?.performance?.concurrency,run?.stability&&'低频巡检',batch&&batchDescription(batch),
       batch?.items.map(item=>[item.dataset,item.runId,suiteItem(item)?.label].join(' ')).join(' ')].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   })
   const visible=scoped.filter(r=>matches(r.status,status))
@@ -83,7 +86,7 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
     </button>)}</div>
     <div className="tc-list">
       <div className="tc-tools">
-        <label><Search size={16}/><input type="search" aria-label="搜索任务" placeholder="搜索模型、数据集或运行 ID" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+        <label><Search size={16}/><input type="search" aria-label="搜索任务" placeholder="模型、数据集、并发或编号" value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).filter(([key])=>session||key!=='batch').map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="任务状态" value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option>{Object.entries({...states,attention:'需关注'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="时间排序" value={order} onChange={e=>setOrder(e.target.value)}><option value="new">最新优先</option><option value="old">最早优先</option></select>
@@ -95,21 +98,22 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
           const {done,current,position}=batchProgress(batch)
           const cases=new Set(batch.items.flatMap(i=>i.caseIds??[])).size
           const show=()=>session?.openBatch?.(batch.batchId)
-          const {evalscope,label}=batchKind(batch)
-          const title=evalscope?suiteItem(current??batch.items[0])?.title:undefined
+          const {label}=batchKind(batch)
+          const title=batchDescription(batch)
           const concurrency=current&&suiteItem(current)?.plan.concurrency
           const shown=expanded===r.runId
           return <Fragment key={r.runId}><div className="tc-grid tc-row">
-            <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong>{shown?'▾':'▸'} {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
+            <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong title={r.runId}>{shown?'▾':'▸'} {taskCode(r.runId)} · {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
             <span>{label}</span><div><Badge status={r.status}/>{position&&<small>{position}</small>}{concurrency&&<small>当前并发 {concurrency}</small>}</div>
             <time dateTime={r.createdAt}>{shortDate(r.createdAt)}</time>
             <div className="tc-actions"><button onClick={show}>汇总报告</button></div>
           </div>{shown&&session?.batchView(r.runId)}</Fragment>
         }
         const run=local.get(r.runId)
-        const info=[dataset(r,run),r.engine,run?.performance&&`${run.suiteProgress?.c??run.performance.concurrency} 并发`,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
+        const p=run?.performance
+        const info=[r.testType==='stability'?'低频巡检':dataset(r,run),run?.stability&&run.stability.durationSeconds+' 秒',p&&`${run?.suiteProgress?.c??p.concurrency} 并发 · ${p.numPrompts} 请求`,p?.inputTokens&&`输入 ${p.inputTokens} / 输出 ${p.outputTokens??'—'}`,r.engine,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
         return <div key={r.runId} className="tc-grid tc-row">
-          <button className="tc-name" onClick={()=>setSelected(r.runId)}><strong title={model(r)}>{model(r)}</strong><small title={info}>{info}</small></button>
+          <button className="tc-name" onClick={()=>setSelected(r.runId)}><strong title={model(r)+' · '+r.runId}>{taskCode(r.runId)} · {model(r)}</strong><small title={info}>{info}</small></button>
           <span>{types[r.testType]??r.testType}</span>
           <div><Badge status={r.status}/>{r.status==='running'&&r.phase&&<small>{phases[r.phase]}</small>}</div>
           <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{shortDate(r.createdAt)}</time>
