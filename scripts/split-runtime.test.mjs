@@ -76,6 +76,10 @@ for(const kind of ['testing','deployment']) {
     const post=(input,source=origin)=>({method:'POST',headers:{origin:source,'content-type':'application/json'},body:JSON.stringify(input)})
     assert.equal((await fetch(machines,{headers:{'x-test-guest':'1'}})).status,403)
     assert.deepEqual(await (await fetch(machines)).json(),{machines:[]})
+    assert.deepEqual(await (await fetch(machines+'&saved=1')).json(),{machines:[],canRemember:process.platform==='win32',saved:[]})
+    for(const action of ['remember','restore','forget']){
+      assert.equal((await fetch(machines,post({sessionId:session.id,action,target:'test'}))).status,403)
+    }
     assert.equal((await fetch(machines,post({sessionId:session.id,action:'maintenance',enabled:true}))).status,403)
     assert.equal((await fetch(machines,post({sessionId:'other'}))).status,403)
     assert.equal((await fetch(machines,post({sessionId:session.id},'https://other.invalid'))).status,403)

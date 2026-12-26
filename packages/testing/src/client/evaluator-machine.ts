@@ -7,7 +7,7 @@ export interface TargetMachine {
   maintenance?: boolean
 }
 
-export async function machineResponse(response: Response, action: 'list'|'bind'|'remove') {
+export async function machineResponse(response: Response, action: 'list'|'bind'|'remove'|'remember') {
   const data = await response.json().catch(() => null)
   const status = `HTTP ${response.status}`
   if (!response.ok) {
@@ -17,6 +17,7 @@ export async function machineResponse(response: Response, action: 'list'|'bind'|
     throw Error(`评测机请求失败（${status}）。`)
   }
   const valid = action === 'list' ? Array.isArray(data?.machines)
+    : action === 'remember' ? data?.remembered === true
     : action === 'remove' ? data?.removed === true : Boolean(data?.machine?.target)
   if (!valid) throw Error(`评测机返回的数据不完整（${status}），请刷新后核对绑定状态。`)
   return data

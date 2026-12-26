@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import {contextDraft,type DraftContext} from '../../packages/testing/src/client/dialogue-templates'
 import { DraftLaunch } from '../../packages/testing/src/client/DraftLaunch'
 import { TestingPanel } from '../../packages/testing/src/client/TestingPanel'
+import {TestMachines} from '../../packages/testing/src/client/TestMachines'
 
 // This fixture never reaches a backend: all fetches must match the mock route.
 let missingTraining=true,removedModel=false
@@ -439,4 +440,42 @@ async function checkCommand(){
   assert(copied===host.querySelector('code')?.textContent&&copied.includes('stage-000/input.txt')&&copied.includes('--number 64'),'copied command is not the selected stage')
   assert(!host.querySelector('details')?.open&&host.querySelector('summary')?.textContent==='测试配置','configuration should be collapsed')
 }
-scenario().then(checkCommand).then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})
+async function checkLogins(){
+  const host=document.createElement('div')
+  document.body.append(host)
+  const root=createRoot(host),previous=window.fetch
+  const endpoint={target:'sample',username:'tester',hostname:'example.invalid',port:22}
+  let bound=true,remembered=false
+  const actions:string[]=[]
+  window.fetch=async(url,options)=>{
+    if(!String(url).includes('test-machines'))return previous(url,options)
+    const machine={...endpoint,bindingId:'current'}
+    if(!options?.body)return Response.json({canRemember:true,machines:bound?[machine]:[],saved:remembered?[{...endpoint,revision:'r'}]:[]})
+    const data=JSON.parse(String(options.body))
+    assert(!('password' in data)&&!('privateKey' in data),'UI resent credentials')
+    actions.push(data.action)
+    if(data.action==='remember'){remembered=true;return Response.json({remembered:true})}
+    if(data.action==='restore'){bound=true;return Response.json({machine})}
+    if(data.action==='forget'){remembered=false;return Response.json({removed:true})}
+    throw Error('unexpected login operation')
+  }
+  const find=(name:string)=>Array.from(host.querySelectorAll('button')).find(b=>b.textContent===name&&!b.disabled)
+  const toggle=()=>host.querySelector<HTMLButtonElement>('.machine-toggle')!.click()
+  try{
+    root.render(<TestMachines sessionId="mock-session" onMachines={()=>{}}/>)
+    await until(()=>host.textContent?.includes('已绑定 1 台'),'binding missing')
+    toggle()
+    await until(()=>find('记住登录'),'save action missing')
+    find('记住登录')!.click()
+    await until(()=>find('忘记登录'),'save failed')
+    bound=false
+    toggle();await wait();toggle()
+    await until(()=>find('重新连接'),'saved login unavailable')
+    find('重新连接')!.click()
+    await until(()=>find('开启运维')&&find('忘记登录'),'restore did not return to evaluation only')
+    find('忘记登录')!.click()
+    await until(()=>find('记住登录'),'forget failed')
+    assert(actions.join(',')==='remember,restore,forget','unexpected login actions')
+  }finally{root.unmount();host.remove();window.fetch=previous}
+}
+scenario().then(checkCommand).then(checkLogins).then(()=>document.title='UI PASS',e=>{document.title=`UI FAIL: ${e.message}`})

@@ -51,11 +51,17 @@ export async function apply(ctx){
  ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/evaluations`,auth:'required',handler:apiHandler(ownerResource(ctx.connection,evaluation.resource))}))
   ctx.effect(()=>ctx.webServer.register({kind:'exact',path:`${route}/test-machines`,auth:'required',handler:apiHandler(safe(async(request,peer)=>{
     const url=new URL(request.url),sessionId=url.searchParams.get('sessionId'),session=await owner(sessionId);if(peer?.session?.id&&peer.session.id!==session.id)return Response.json({error:'请求会话与当前登录会话不匹配。'},{status:403})
-    if(request.method==='GET')return Response.json({machines:targets.get(session.id)},{headers:{'cache-control':'no-store'}})
+    if(request.method==='GET')return Response.json({machines:targets.get(session.id),
+      ...(url.searchParams.get('saved')==='1'&&evaluator.savedLogins(session.id))},{headers:{'cache-control':'no-store'}})
      if(request.method!=='POST')return Response.json({error:'评测机接口仅支持查询和提交。'},{status:405,headers:{allow:'GET, POST'}})
      if(!sameOriginWrite(request,url,writeToken))return Response.json({error:'评测机请求来源校验失败，请重新打开 POC 测试工作台；若使用代理，请检查转发的工作台地址。'},{status:403})
      if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')??''))return Response.json({error:'评测机登记需要 JSON 请求。'},{status:415})
     const input=await readBoundedJson(request);if(input.sessionId!==session.id)return Response.json({error:'请求会话与当前会话不匹配。'},{status:403})
+    if(['remember','restore','forget'].includes(input.action)){
+      if(request.headers.get('x-poc-write-token')!==writeToken)return Response.json({error:'请从当前工作台管理登录。'},{status:403})
+      try{return Response.json(await evaluator.loginAction(session.id,input,request.signal),{headers:{'cache-control':'no-store'}})}
+      catch{return Response.json({error:input.action==='restore'?'连接失败，请检查网络、凭据和主机密钥。密钥变更后请先核实机器身份，再重新登记。':'未能更新保存的登录，请刷新列表并检查 Windows 账户权限。'},{status:400,headers:{'cache-control':'no-store'}})}
+    }
     if(input.action==='soak'){
       if(request.headers.get('x-poc-write-token')!==writeToken)return Response.json({error:'请从当前工作台操作。'},{status:403})
       try{return Response.json(await soak.action(session.id,input.operation),{headers:{'cache-control':'no-store'}})}
