@@ -1,0 +1,8 @@
+.soak-detail {
+  width:min(1100px,95vw); max-height:92vh; padding:0 16px 16px; box-sizing:border-box;
+  background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:14px;
+  overflow:auto; overscroll-behavior:contain;
+}
+.soak-detail::backdrop { background:color-mix(in srgb,var(--text) 30%,transparent); }
+.soak-detail > header { position:sticky; top:0; z-index:1; padding:12px 0; background:var(--surface); }
+.soak-detail .soak-panel { margin:0; }

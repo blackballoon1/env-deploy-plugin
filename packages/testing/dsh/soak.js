@@ -171,6 +171,10 @@ export function createSoak({store,evaluator,now=Date.now,evaluationBusy=()=>fals
     const job=input.id?jobs.find(j=>j.id===input.id):jobs[0]
     if(input.id&&!job)throw Error('当前会话找不到长稳任务。')
     if(input.action==='status'){
+      const summaries=jobs.map(j=>({id:j.id,model:j.config.model,created:j.created,status:summary(j).status,
+        parallel:j.config.parallel,output:j.config.output,seconds:j.config.seconds,file:j.config.file,
+        completed:j.completed,failed:j.failed,alertCount:j.alertCount}))
+      if(input.listOnly===true)return {jobs:summaries}
       const history={}
       if(job){
         const hours=[1,6,24].includes(input.hours)?input.hours:0
@@ -180,9 +184,7 @@ export function createSoak({store,evaluator,now=Date.now,evaluationBusy=()=>fals
           if(rows.length)history[name]=rows
         }
       }
-      return {jobs:jobs.map(j=>({id:j.id,model:j.config.model,created:j.created,status:summary(j).status,
-        parallel:j.config.parallel,output:j.config.output,seconds:j.config.seconds,file:j.config.file,
-        completed:j.completed,failed:j.failed,alertCount:j.alertCount})),job:job&&summary(job),history}
+      return {jobs:summaries,job:job&&summary(job),history}
     }
     if(!job||!input.id||!active.has(job.status))throw Error('请选择活动任务。')
     if(input.action==='attach'&&!live.has(job.id)){

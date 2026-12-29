@@ -16,7 +16,8 @@ export const fixedNames = {outputTokensPerSecond:'输出吞吐',ttftMeanMs:'平�
 export type Scenario=keyof typeof groupNames
 export type FixedMetric=keyof typeof fixedNames
 export type Sample={success:number;input:number;output:number;scenario:Scenario;concurrency:number;values:Record<FixedMetric,number|null>;exceeded:FixedMetric[]}
-const states = new Map(Object.entries({completed:'已完成',running:'执行中',incomplete:'证据不完整',failed:'执行失败',cancelled:'已取消',queued:'等待中'}))
+const states = new Map(Object.entries({completed:'已完成',running:'执行中',incomplete:'证据不完整',failed:'执行失败',cancelled:'已取消',queued:'等待中',stopping:'停止中'}))
+export const reportState=(status:string)=>states.get(status)??'未确认'
 type Metric = {label:string;unit:string;value:number}
 type Acceptance = {passed:number;failed:number;measured:number;unverified:number}
 export interface ReportRow {
@@ -79,7 +80,7 @@ function normalize(r:Raw):ReportRow {
   const p=r.performance,accuracy=r.testType==='accuracy',fixed=!accuracy&&p?.mode==='fixed_prefix',prompt=r.engine==='evalscope'
   const dataset=fixed?'合成 token':datasets.get(r.dataset)??'未知数据集'
   const mode=accuracy?'AISBench 精度':fixed?p.ramp?'内置并发摸高':'内置定长对照':prompt?'EvalScope 性能':'AISBench 性能'
-  const state=states.get(r.status)??'未确认'
+  const state=reportState(r.status)
   const base:ReportRow={id:r.runId,model:typeof r.modelConfig==='string'?r.modelConfig:'',time:Date.parse(r.createdAt),mode,dataset,state,
     evaluator:r.location==='local'?'本地':r.location==='ssh'?`SSH · ${r.target}${r.port?`:${r.port}`:''}`:'未知',
     load:'',summary:r.status==='completed'?'未通过证据核对':state,criteria:{},verified:false,metrics:[],acceptance:blank()}
@@ -206,7 +207,7 @@ export function reportRows(runs:readonly unknown[],sessionId:string):ReportRow[]
     try{
       if(r.testType==='stability'){
         const result=r.stabilityResult
-        rows.push({id:r.runId,model:typeof r.modelConfig==='string'?r.modelConfig:'',time:Date.parse(r.createdAt),mode:'长稳观测',dataset:'连续服务',state:states.get(r.status)??'未确认',evaluator:r.location==='local'?'本地':r.location==='ssh'?`SSH · ${r.target}${r.port?`:${r.port}`:''}`:'未知',load:result?`${result.durationSeconds} 秒 · 每 ${result.intervalSeconds} 秒 · 窗口 ${result.windowSeconds} 秒`:'运行证据待完成',summary:result?`已测 ${result.completed} 次 · 失败 ${result.failed} · ${result.stopReason==='duration'?'到时':result.stopReason==='manual'?'手动停止':'提前停止'}`:'长稳运行记录',criteria:{},verified:false,metrics:[],acceptance:blank()})
+        rows.push({id:r.runId,model:typeof r.modelConfig==='string'?r.modelConfig:'',time:Date.parse(r.createdAt),mode:'长稳观测',dataset:'连续服务',state:reportState(r.status),evaluator:r.location==='local'?'本地':r.location==='ssh'?`SSH · ${r.target}${r.port?`:${r.port}`:''}`:'未知',load:result?`${result.durationSeconds} 秒 · 每 ${result.intervalSeconds} 秒 · 窗口 ${result.windowSeconds} 秒`:'运行证据待完成',summary:result?`已测 ${result.completed} 次 · 失败 ${result.failed} · ${result.stopReason==='duration'?'到时':result.stopReason==='manual'?'手动停止':'提前停止'}`:'长稳运行记录',criteria:{},verified:false,metrics:[],acceptance:blank()})
       }else rows.push(normalize(r))
     }catch{ /* malformed legacy record; never use as evidence */ }
   }

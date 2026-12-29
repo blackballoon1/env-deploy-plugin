@@ -5,18 +5,20 @@ import {batchProgress,batchKind,isBatchActive,type BatchRecord} from './accuracy
 import {groups} from './suite-tables'
 import {reportRows,suiteItem} from './report-model'
 import './task-center.css'
+import type {SoakListProps,SoakRecord} from './soak-records'
 import {batchDescription,taskCode} from './task-label'
 
 const states:Record<string,string>={queued:'等待中',skipped:'已跳过',running:'执行中',stopping:'停止中',completed:'已完成',failed:'执行失败',incomplete:'结果不完整',cancelled:'已停止'}
-const types:Record<string,string>={batch:'全部批次',accuracy:'精度测试',performance:'性能测试',stability:'长稳测试'}
+const types:Record<string,string>={batch:'全部批次',accuracy:'精度测试',performance:'性能测试',stability:'长稳测试',soak:'高并发打流'}
 const phases:Record<string,string>={submitted:'已提交',preflight:'环境预检',evaluating:'正在评测',collecting:'结果核验'}
 const datasets:Record<string,string>={evalscope_suite:'EvalScope 性能',fixed_prefix:'定长对照',ramp:'SLA 摸高',evalscope_prompt:'重复提示词',evalscope_aime2024:'AIME 2024 真实题面',textvqa:'TextVQA',ceval:'C-Eval',math500:'MATH-500',livecodebench:'LiveCodeBench'}
 const cards=[['','全部任务',ListChecks],['running','执行中',Activity],['completed','已完成',CircleCheck],['attention','需关注',TriangleAlert]] as const
 interface Summary {
+  soak?:SoakRecord
   runId:string; status:string; testType:string; modelConfig?:string; dataset?:string; engine?:string
   createdAt:string; finishedAt?:string; phase?:string; currentSession?:boolean; currentCatalog?:boolean
 }
-interface Props {
+interface Props extends SoakListProps {
   openBatch?:(id:string)=>void
   submission?:{id:string;batch:boolean}
   runs?:Run[]; batches:BatchRecord[]; batchView:(id?:string)=>ReactNode; projectView:ReactNode
@@ -30,7 +32,8 @@ export function TaskCenter(props:Props){
     runId:b.batchId,testType:'batch',createdAt:b.createdAt,modelConfig:b.modelConfig,
     status:b.status==='stopped'?'cancelled':b.status==='interrupted'?'incomplete':b.status,
   }))
-  const tasks=[...parents,...(props.runs??[]).filter(run=>!children.has(run.runId))]
+  const highLoad=props.soaks.map(soak=>({soak,runId:soak.id,modelConfig:soak.model,testType:"soak",status:soak.status,createdAt:new Date(soak.time).toISOString()}))
+  const tasks=[...parents,...highLoad,...(props.runs??[]).filter(run=>!children.has(run.runId))]
   const active=props.batches.filter(isBatchActive).length
   return <section className="tc" aria-label="任务中心">
     <header className="tc-head"><h2>任务中心</h2>
@@ -42,13 +45,13 @@ export function TaskCenter(props:Props){
       {['本会话任务','批次任务','项目任务'].map((name,index)=><button key={name} aria-pressed={tab===index} onClick={()=>setTab(index)}>{name}
         {index===1&&active>0&&<small>{active} 进行中或排队</small>}</button>)}
     </div>
-    {tab===0?<><p className="tc-note">本会话运行记录 · 统计主任务和最近加载的独立运行，高并发打流单独列出</p>
-      {props.runs&&<TaskList rows={tasks} open={props.open} session={props}/>}</>:
+    {tab===0?<><p className="tc-note">本会话运行记录 · 按主任务、独立运行和高并发打流任务统计</p>
+      {(props.runs||highLoad.length>0)&&<TaskList rows={tasks} open={props.open} session={props}/>}</>:
       tab===1?props.batches.length?props.batchView():<p className="tc-empty">本会话暂无批次任务</p>:props.projectView}
   </section>
 }
-function matches(status:string,filter:string){
-  return !filter||(filter==='attention'?status==='failed'||status==='incomplete':status===filter)
+function matches({status,soak}:Summary,filter:string){
+  return !filter||(filter==='attention'?status==='failed'||status==='incomplete'||!!soak?.attention:status===filter)
 }
 function dataset(row:Summary,run?:Run){
   const key=run?.performance?.mode==='fixed_prefix'?(run.performance.ramp?'ramp':'fixed_prefix'):row.dataset
@@ -59,35 +62,40 @@ function Badge({status}:{status:string}){
 }
 function shortDate(value:string){
   const date=new Date(value)
+  if(!Number.isFinite(date.getTime()))return "未知时间"
   return date.toLocaleDateString('zh-CN',{month:'2-digit',day:'2-digit',...(date.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})})+' '+date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})
 }
 export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open'];session?:Props;at?:string}){
   const [query,setQuery]=useState(''),[type,setType]=useState(''),[status,setStatus]=useState(''),[order,setOrder]=useState('new')
+  const [modelFilter,filterModel]=useState('')
   const [selected,setSelected]=useState('')
   const [expanded,setExpanded]=useState('')
   const local=new Map(session?.runs?.map(run=>[run.runId,run]))
   const parents=new Map(session?.batches.map(b=>[b.batchId,b]))
-  const model=(r:Summary)=>r.modelConfig?(session?.modelLabel(r.modelConfig)??r.modelConfig):'未知模型'
+  const model=(r:Summary)=>r.soak?.model??(r.modelConfig?(session?.modelLabel(r.modelConfig)??r.modelConfig):'未知模型')
   const scoped=rows.filter(r=>{
     const batch=parents.get(r.runId),kind=batch&&batchKind(batch)
-    if(type&&r.testType!==type&&!((type==='performance'||type==='accuracy')&&kind?.[type]))return false
+    if(modelFilter&&model(r)!==modelFilter)return false
+    const inGroup=type==='stability'?!!r.soak:(type==='performance'||type==='accuracy')&&kind?.[type]
+    if(type&&r.testType!==type&&!inGroup)return false
     if(!query.trim())return true
     const run=local.get(r.runId)
-    return [model(r),r.modelConfig,r.runId,taskCode(r.runId),dataset(r,run),r.dataset,r.engine,kind?.label,
+    return [r.soak?.load,r.soak?.dataset,r.soak?.detail,r.soak&&'长稳测试',model(r),r.modelConfig,r.runId,taskCode(r.runId),dataset(r,run),r.dataset,r.engine,kind?.label,
       types[r.testType],run?.performance?.concurrency,run?.stability&&'低频巡检',batch&&batchDescription(batch),
       batch?.items.map(item=>[item.dataset,item.runId,suiteItem(item)?.label].join(' ')).join(' ')].join(' ').toLowerCase().includes(query.trim().toLowerCase())
   })
-  const visible=scoped.filter(r=>matches(r.status,status))
-    .sort((a,b)=>(Date.parse(b.createdAt)-Date.parse(a.createdAt))*(order==='new'?1:-1))
+  const visible=scoped.filter(r=>matches(r,status))
+    .sort((a,b)=>((Date.parse(b.createdAt)||0)-(Date.parse(a.createdAt)||0))*(order==='new'?1:-1))
   const current=rows.find(r=>r.runId===selected)
   return <>
     <div className="tc-counts">{cards.map(([key,label,Icon])=><button key={key} aria-pressed={key===status} data-state={key} onClick={()=>setStatus(status===key?'':key)}>
-      <Icon size={17}/><span>{label}</span><strong>{scoped.filter(r=>matches(r.status,key)).length}</strong>
+      <Icon size={17}/><span>{label}</span><strong>{scoped.filter(r=>matches(r,key)).length}</strong>
     </button>)}</div>
     <div className="tc-list">
       <div className="tc-tools">
         <label><Search size={16}/><input type="search" aria-label="搜索任务" placeholder="模型、数据集、并发或编号" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-        <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).filter(([key])=>session||key!=='batch').map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+        <select aria-label="测试类型" value={type} onChange={e=>setType(e.target.value)}><option value="">全部类型</option>{Object.entries(types).filter(([key])=>session||key!=='batch'&&key!=='soak').map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
+        {session&&<select aria-label="任务模型" value={modelFilter} onChange={e=>filterModel(e.target.value)}><option value="">全部模型</option>{Array.from(new Set(rows.map(model))).map(name=><option key={name}>{name}</option>)}</select>}
         <select aria-label="任务状态" value={status} onChange={e=>setStatus(e.target.value)}><option value="">全部状态</option>{Object.entries({...states,attention:'需关注'}).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select>
         <select aria-label="时间排序" value={order} onChange={e=>setOrder(e.target.value)}><option value="new">最新优先</option><option value="old">最早优先</option></select>
       </div>
@@ -110,17 +118,18 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
           </div>{shown&&session?.batchView(r.runId)}</Fragment>
         }
         const run=local.get(r.runId)
+        const show=()=>r.soak?session?.onOpenSoak(r.runId):setSelected(r.runId)
         const p=run?.performance
-        const info=[r.testType==='stability'?'低频巡检':dataset(r,run),run?.stability&&run.stability.durationSeconds+' 秒',p&&`${run?.suiteProgress?.c??p.concurrency} 并发 · ${p.numPrompts} 请求`,p?.inputTokens&&`输入 ${p.inputTokens} / 输出 ${p.outputTokens??'—'}`,r.engine,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
+        const info=r.soak?r.soak.load+' · '+r.soak.dataset:[r.testType==='stability'?'低频巡检':dataset(r,run),run?.stability&&run.stability.durationSeconds+' 秒',p&&`${run?.suiteProgress?.c??p.concurrency} 并发 · ${p.numPrompts} 请求`,p?.inputTokens&&`输入 ${p.inputTokens} / 输出 ${p.outputTokens??'—'}`,r.engine,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
         return <div key={r.runId} className="tc-grid tc-row">
-          <button className="tc-name" onClick={()=>setSelected(r.runId)}><strong title={model(r)+' · '+r.runId}>{taskCode(r.runId)} · {model(r)}</strong><small title={info}>{info}</small></button>
-          <span>{types[r.testType]??r.testType}</span>
-          <div><Badge status={r.status}/>{r.status==='running'&&r.phase&&<small>{phases[r.phase]}</small>}</div>
+          <button className="tc-name" onClick={show}><strong title={model(r)+' · '+r.runId}>{taskCode(r.runId)} · {model(r)}</strong><small title={info}>{info}</small>{r.soak&&<small className={r.soak.attention?"tc-warning":""} title={r.soak.summary}>{r.soak.summary}</small>}</button>
+          <span>{session&&r.testType==="stability"?"低频巡检":types[r.testType]??r.testType}</span>
+          <div><Badge status={r.status}/>{r.soak&&<small title={r.soak.detail}>{r.soak.detail}</small>}{r.status==='running'&&r.phase&&<small>{phases[r.phase]}</small>}</div>
           <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{shortDate(r.createdAt)}</time>
-          <div className="tc-actions"><button onClick={()=>setSelected(r.runId)}>详情</button>{run&&r.status==='completed'&&<button onClick={()=>open(r.runId)}>报告</button>}</div>
+          <div className="tc-actions"><button onClick={show}>{r.soak?"查看详情":"详情"}</button>{run&&r.status==='completed'&&<button onClick={()=>open(r.runId)}>报告</button>}</div>
         </div>
       })}
-      {!visible.length?<div className="tc-empty">{rows.length?<>没有匹配的任务　<button onClick={()=>{setQuery('');setType('');setStatus('')}}>清除筛选</button></>:'暂无运行记录'}</div>:<p className="tc-note">显示 {visible.length} / {rows.length} 条</p>}
+      {!visible.length?<div className="tc-empty">{rows.length?<>没有匹配的任务　<button onClick={()=>{setQuery('');setType('');setStatus('');filterModel('')}}>清除筛选</button></>:'暂无运行记录'}</div>:<p className="tc-note">显示 {visible.length} / {rows.length} 条</p>}
     </div>
     {current&&<TaskDrawer row={current} model={model(current)} run={local.get(selected)} session={session} at={at} close={()=>setSelected('')} open={open}/>}
   </>

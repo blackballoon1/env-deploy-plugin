@@ -1,7 +1,8 @@
 import {ExecutionDetails} from './ExecutionDetails'
 import {StabilityForm,StabilityReport,type StabilityResult} from './Stability'
 import {taskCode} from './task-label'
-import {Soak} from './Soak'
+import {Soak,SoakDialog} from './Soak'
+import {useSoakRecords} from './soak-records'
 import {LoadMatrix} from './LoadMatrix'
 import {batchProgress,reusableLoads,type MixedLoad,type ReuseMode} from './accuracy-queue'
 import {ProjectTasks} from './ProjectTasks'
@@ -204,6 +205,10 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
   const currentChildId=progress?.current?.runId
   const members=batchData?.id===reportBatch?batchData.runs:undefined
   const [openRun,setOpenRun]=useState(""), [verifying,setVerifying]=useState(""), [verifyMessage,setVerifyMessage]=useState("")
+  const [soakId,setSoakId]=useState('')
+  const listing=kind==='tasks'||kind==='reports'&&!openRun&&!reportBatch
+  const soakIndex=useSoakRecords(listing?sessionId:undefined,refresh)
+  const soakProps={soaks:soakIndex?.records??[],onOpenSoak:setSoakId}
   const [stopRun,setStopRun]=useState<Run>()
   const [stopBusy,setStopBusy]=useState(false),[stopNotice,setStopNotice]=useState('')
   const detail=(reportBatch?members:runs)?.find(row=>row.runId===openRun)
@@ -429,7 +434,9 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
       <button className={highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(true)}>高并发打流</button>
       <button className={!highLoad?'primary-button':'secondary-button'} onClick={()=>setHighLoad(false)}>低频巡检</button>
     </nav>}
-    {sessionId&&(kind==='tasks'||kind==='reports'&&!openRun&&!reportBatch||kind==='stability'&&highLoad)&&<Soak key={sessionId+kind} sessionId={sessionId} machines={sshRows} runs={runs??[]} mode={kind}/>}
+    {listing&&sessionId&&soakIndex?.error&&<p role="alert" className="eval-error">高并发打流记录刷新失败，列表可能不完整。{soakIndex.error} <button type="button" className="text-button" onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}
+    {listing&&sessionId&&soakId&&<SoakDialog key={sessionId+soakId} sessionId={sessionId} recordId={soakId} machines={sshRows} runs={[]} mode={kind} close={()=>{setSoakId("");setRefresh(i=>i+1)}}/>}
+    {sessionId&&kind==="stability"&&highLoad&&<Soak key={sessionId+kind} sessionId={sessionId} machines={sshRows} runs={runs??[]} mode={kind}/>}
     {executing&&!(kind==='stability'&&highLoad)&&<BatchCenter {...batchProps} history={false}/>}
     {kind==='stability'&&highLoad?(!sessionId&&<p>请在 DSH 会话内打开长稳测试。</p>):kind==='home'?sessionId&&<>
       <section className="surface overview-hero"><header className="overview-title"><div><span className="overview-kicker">POC · QUALITY OVERVIEW</span><h2>测试总览</h2><p>查看测试覆盖、验收结果与当前待办</p></div><select aria-label="统计范围" value={statsModel} onChange={e=>setConfig(e.target.value)}><option value="">项目范围（不汇总模型）</option>{configs.map(c=><option key={c} value={c}>{modelLabel(c)}</option>)}</select></header>
@@ -440,7 +447,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         {activeRun?runList([activeRun]):running?'批次进行中':runs?'当前没有运行中的任务。':null}
       </section>
       {(()=>{const failed=runs?.filter(r=>r.status==='failed'||r.status==='incomplete').length??0;const items=[pendingCatalog&&'有待确认的清单版本，请在用例管理中核对。',runs&&!localAvailable&&!targets.length&&'本地评测不可用，请先登记远程评测机。',failed>0&&`最近记录中有 ${failed} 次运行失败或证据不完整。`].filter(Boolean) as string[];return items.length>0&&<section className="surface overview-card overview-pending"><header className="card-header"><div className="card-title"><span className="overview-alert-dot"/><h2>待处理事项</h2><small>{items.length}</small></div></header><ul>{items.map(item=><li key={item}>{item}</li>)}</ul></section>})()}
-    </>:kind==='tasks'?sessionId&&<TaskCenter openBatch={openBatch} submission={submission} key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
+    </>:kind==='tasks'?sessionId&&<TaskCenter {...soakProps} openBatch={openBatch} submission={submission} key={sessionId} runs={runs} batches={batches.filter(b=>!b.sessionId||b.sessionId===sessionId)}
       modelLabel={modelLabel} machineLabel={machineLabel} refresh={batchProps.refresh} create={()=>changeKind(lastTest)} open={openReport}
       stop={loadError||batchBusy||stopBusy?undefined:setStopRun} batchView={id=><BatchCenter key={id} {...batchProps} history embedded={id}/>}
       projectView={<ProjectTasks sessionId={sessionId} configs={configs} request={request} open={openReport}/>}/>:kind==='reports'?<>
@@ -458,13 +465,7 @@ export function TestingPanel({ sessionId, machines = [], machineSettings, onCont
         <div className="rc-bar"><button className="secondary-button" onClick={()=>changeKind('tasks')}>返回任务中心</button><button className="text-button" onClick={()=>changeKind('reports')}>全部报告</button></div>
         {parent&&members?<BatchReport key={parent.batchId} batch={parent} runs={members} sessionId={sessionId} onOpenRun={setOpenRun}/>:<p role="status">正在读取主任务和子任务记录…</p>}
       </>}
-      {!reportBatch&&!openRun&&sessionId&&runs?.some(row=>row.stabilityResult)&&<details className="surface"><summary>低频巡检 · {runs.filter(r=>r.stabilityResult).length} 份窗口报告</summary>
-        {runs.filter(row=>row.testType==='stability'&&row.stabilityResult).map(row=><details className="batch-record" key={row.runId}>
-          <summary>{taskCode(row.runId)} · {modelLabel(row.modelConfig)} · {row.stabilityResult?.durationSeconds} 秒 · {new Date(row.createdAt).toLocaleString()} · {statuses[row.status]}</summary>
-          <StabilityReport result={row.stabilityResult!}/><button className="secondary-button" onClick={()=>openReport(row.runId)}>查看长稳记录</button>
-        </details>)}
-      </details>}
-      {!reportBatch&&!openRun&&sessionId&&runs&&<ReportCenter key={sessionId} runs={runs} batches={batches} onOpenBatch={openBatch} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
+      {!reportBatch&&!openRun&&sessionId&&(runs||soakProps.soaks.length>0)&&<ReportCenter {...soakProps} key={sessionId} runs={runs??[]} batches={batches} onOpenBatch={openBatch} sessionId={sessionId} appendDraft={appendDraft} onOpenRun={openReport}/>}
     </>:kind==='overview' ? <>{sessionId ? <>{submitError?.kind==='overview'&&<p role="alert" className="eval-error">{submitError.message}</p>}<CaseCatalogPanel inspection={statsModel===config&&draftMachine&&!loadError&&snapshot?{snapshot,machine:draftMachine}:undefined} memory={caseMemory.current} returnId={returnTo?.version===catalog?.version?returnTo?.id:undefined} onPrefill={prefill} draftContext={draftContext} sessionId={sessionId} catalog={catalog} pendingCatalog={pendingCatalog} coverage={coverage} modelLabel={modelLabel} config={statsModel} configs={configs} setConfig={setConfig} onChange={()=>setRefresh(i=>i+1)} onOpenRun={openReport} onBatch={prefillBatch} onMatrix={prefillMatrix}/></> : <p className="slot-empty">请在 DSH 会话内打开用例管理。查看清单无需 SSH 机器。</p>}{loadError && <p className="eval-error" role="alert">无法刷新用例：{loadError} <button onClick={()=>setRefresh(i=>i+1)}>重试</button></p>}</> : <>    <section className="surface"><header className="card-header"><div className="card-title"><Target size={18}/><h2>{types[kind]}</h2></div></header>
     {selectedCase&&selectedCase.kind===kind&&<div className="case-focus">来自用例 {selectedCase.id} · {selectedCase.version===catalog?.version?'已预填。修改负载后以最新预览的关联编号为准。':'基线已改变，请返回用例管理重新选择。'}{selectedCase.cards&&`要求 ${selectedCase.cards} 张物理卡，请核实后勾选。`}<button onClick={()=>changeKind('overview')}>返回原用例</button></div>}
     {!sessionId ? <p className="slot-empty">请在 DSH 会话内打开测试工作台。独立预览不会执行评测。</p> : <>

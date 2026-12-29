@@ -15,6 +15,7 @@ let version = 'catalog-a', mode:'current'|'legacy'|'broken'='current'
 let release:(()=>void)|undefined, holdNext=false, badRampBudget=false, allowRamp=false
 let management=false,record:any,staged:any
 let mockSoak=false
+let stoppedSoak=''
 const fixedRule={performanceMode:'fixed_prefix',scenario:'multi',concurrency:4,inputTokens:4096,outputTokens:128,numPrompts:12,multiPrefixes:3,metrics:['ttftMeanMs','outputTokensPerSecond']}
 const managedCases=[{id:'REL-1',title:'服务恢复时间',module:'客户可靠性',schema:'poc-v2',kind:'reliability',steps:'检查服务是否恢复'},{id:'PERF-2',title:'长文本缓存',module:'缓存测试',schema:'poc-v2',kind:'performance',performanceRule:fixedRule},{id:'ACC-8',title:'精度验收',module:'精度',kind:'accuracy',dataset:'gsm8k',scope:'full',threshold:95}]
 const match={id:'PERF-MATCH',title:'自然长度吞吐',reason:'数据集、并发及请求数符合已确认规则'}
@@ -25,12 +26,18 @@ window.fetch = async (url, init) => {
   if(route.pathname==='/write-token')return Response.json({writeToken:'mock'})
   if(route.pathname==='/test-machines'){
     const {operation}=JSON.parse(String(init?.body))
+    if(mockSoak&&operation.action==='stop'&&operation.confirmed){
+      stoppedSoak=operation.id
+      return Response.json({id:operation.id,status:'stopping'})
+    }
     assert(operation.action==='status','unexpected real load')
     if(!mockSoak)return Response.json({jobs:[],history:{}})
     const job={id:'soak-1',created:1000,ended:31000,completed:512,failed:0,alerts:[],alertCount:0,status:'completed',
       config:{model:'demo-soak',load:{target:'test@ssh'},parallel:512,number:1000000,nodes:[{role:'P',target:'test@ssh'},{role:'D',target:'ssh-opaque',hostname:'10.0.0.9'}]}}
     const points=[1000,31000].map(at=>({at,alerts:[],cpu:40,ram:55,health:100,ttft:5,tpot:1,qps:3,devices:[{id:0,hbm:65,utilization:80}]}))
-    const jobs=[512,256].map((parallel,i)=>({...job,id:'soak-'+(i+1),parallel,model:'demo-soak',seconds:3600,output:1024,file:'sample.jsonl'}))
+    const jobs=[512,256].map((parallel,i)=>({...job,id:'soak-'+(i+1),parallel,model:'demo-soak',seconds:3600,output:1024,file:'sample.jsonl',
+      ...(i?{created:Date.parse('2099-01-01'),status:stoppedSoak?'stopping':'running',alertCount:1}:{})}))
+    if(operation.listOnly)return Response.json({jobs})
     const selected=jobs.find(j=>j.id===operation.id)??jobs[0]
     return Response.json({job:{...selected,config:{...selected.config,parallel:selected.parallel}},jobs,history:{'服务':points,'P · test@ssh':points,'D · ssh-opaque':points}})
   }
@@ -293,15 +300,29 @@ async function scenario(){
   }
   for(const page of ['任务中心','测试报告']){
     button(page).click()
-    await until(()=>document.querySelectorAll('.soak-list button').length===2,'soak task list missing')
-    assert(!document.querySelector('.rt-grid'),'unexpected auto-expanded soak trends')
-    const input=document.querySelector<HTMLInputElement>('[aria-label="搜索打流任务"]')!
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'256')
-    input.dispatchEvent(new Event('input',{bubbles:true}));await wait()
-    const matches=document.querySelectorAll<HTMLButtonElement>('.soak-list button')
-    assert(matches.length===1&&matches[0].textContent?.includes('#soak-2'),'wrong soak task filter')
-    matches[0].click()
-    await until(()=>document.querySelector<HTMLSelectElement>('[aria-label="长稳记录"]')?.value==='soak-2'&&button('导出长稳 Excel 报告'),'wrong soak detail')
+    const tasks=page==='任务中心'
+    const items=()=>Array.from(document.querySelectorAll(tasks?'.tc-row':'.rc-item'))
+    await until(()=>items().length>2&&items()[0].textContent?.includes('#soak-2'),page+' soak not sorted with existing runs')
+    assert(!document.querySelector('.rt-grid,.soak-list'),'unexpected separate soak panel')
+    if(tasks){
+      assert(Number(document.querySelector('.tc-counts strong')!.textContent)===items().length,'task total excludes soak')
+      await filter('测试类型','soak')
+      assert(items().length===2,'soak type filter')
+      await filter('任务模型','demo-soak')
+      await filter('任务状态','attention')
+      assert(items().length===1&&items()[0].textContent?.includes('#soak-2'),'soak alert not counted')
+      await filter('任务状态','running')
+      await filter('搜索任务','256')
+    }else{
+      assert(Number(document.querySelector('.rc-stats b')!.textContent)===items().length,'report total excludes soak')
+      await filter('测试场景','高并发打流')
+      assert(items().length===2&&button('导出脱敏 JSON').disabled&&!button('Excel 报告'),'soak entered regular exports')
+      await filter('执行状态','执行中')
+      await filter('搜索运行记录','256')
+    }
+    assert(items().length===1&&items()[0].textContent?.includes('#soak-2'),'wrong soak task filter')
+    items()[0].querySelector<HTMLButtonElement>(tasks?'.tc-actions button':'button')!.click()
+    await until(()=>document.querySelector('dialog.soak-detail[open]')?.textContent?.includes('#soak-2')&&button('导出长稳 Excel 报告')&&button('停止打流'),'wrong soak detail')
     const original=HTMLAnchorElement.prototype.click
     let downloaded=false
     HTMLAnchorElement.prototype.click=function(){downloaded=this.download.endsWith('.xlsx')}
@@ -309,10 +330,24 @@ async function scenario(){
       button('导出长稳 Excel 报告').click()
       await until(()=>downloaded,'selected task export failed')
     }finally{HTMLAnchorElement.prototype.click=original}
-    button('返回打流任务列表').click()
-    await until(()=>document.querySelectorAll('.soak-list button').length===1,'soak filter lost')
+    if(!tasks){
+      const confirm=window.confirm
+      try{
+        window.confirm=()=>true
+        button('停止打流').click()
+        await until(()=>stoppedSoak==='soak-2'&&document.querySelector('.soak-detail')?.textContent?.includes('等待停流回执'),'stop targeted the wrong job')
+      }finally{window.confirm=confirm}
+    }
+    document.querySelector<HTMLButtonElement>('.soak-detail header button')!.click()
+    await until(()=>!document.querySelector('.soak-detail')&&items().length===(tasks?1:0),'soak filter lost or stopped job still running')
+    if(!tasks){
+      assert(document.querySelector<HTMLSelectElement>('[aria-label="执行状态"]')?.value==='执行中','empty filter incorrectly displays all')
+      await filter('执行状态','停止中')
+      assert(items().length===1&&items()[0].textContent?.includes('#soak-2'),'stopping report missing')
+    }
   }
   mockSoak=false
+  stoppedSoak=''
   button('测试执行').click();await wait()
   button('长稳测试').click();await wait()
   button('低频巡检').click();await wait()
@@ -352,6 +387,9 @@ async function scenario(){
   button('刷新').click();await until(()=>document.querySelector('.tc-list')?.textContent?.includes('AIME2024'),'missing comparison runs')
   button('测试报告').click()
   await until(()=>document.querySelector('.rc-comparison')?.textContent?.includes('+10 个百分点'),'initial baseline incorrect')
+  assert(!document.querySelector('.rc-comparison')!.checkVisibility(),'comparison hides the list')
+  button('查看对比').click();await wait()
+  assert(document.querySelector('.rc-comparison')!.checkVisibility(),'selected comparison did not open')
   assert(document.querySelector('.rc-comparison')?.textContent?.includes('转为答对 3'),'missing question-level comparison')
   await change('基准轮','score-18')
   assert(document.querySelector('.rc-comparison')?.textContent?.includes('-10 个百分点'),'baseline change ignored')

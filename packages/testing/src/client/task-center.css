@@ -38,6 +38,7 @@
 .tc-labels span:last-child { text-align:right }
 .tc-row { min-height:68px }
 .tc-row:is(:hover,:focus-within) { background:var(--canvas) }
+.tc-row small.tc-warning { color:var(--danger,#b45309) }
 .tc-name { text-align:left; min-width:0 }
 .tc-name strong,.tc-row small { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .tc-name strong { font-size:14px; color:var(--text); font-weight:600 }

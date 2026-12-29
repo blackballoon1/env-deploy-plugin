@@ -79,6 +79,8 @@ test('preflight covers P/D and load, stop requires receipt, recovery only attach
   await assert.rejects(act('stop',{id}))
   await act('stop',{id,confirmed:true})
   const {history,job,jobs}=await act('status',{id})
+  assert.deepEqual(await act('status',{listOnly:true}),{jobs})
+  assert.deepEqual(await act('status',{listOnly:true},'other'),{jobs:[]})
   assert.equal(jobs[0].parallel,config.parallel)
   assert.equal(jobs[0].file,config.file)
   assert.equal(jobs[0].completed,job.completed)

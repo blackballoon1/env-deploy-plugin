@@ -1,18 +1,14 @@
 import {ExecutionDetails} from './ExecutionDetails'
-import {useEffect,useState} from 'react'
+import {useEffect,useRef,useState} from 'react'
 import {ResourceTrends,type Point} from '../../../shared/ResourceTrends'
 import {replaySuite} from '../../dsh/domain/evalscope-suite.js'
 import type {Run} from './TestingPanel'
-import {workbenchFetch} from './workbench-fetch'
+import {soakRequest,soakStates as states,type JobSummary} from './soak-records'
 import {makeXlsx} from './delivery-xlsx'
 import {soakReport} from './soak-report'
 import {taskCode} from './task-label'
-import './soak-list.css'
+import './soak-detail.css'
 
-const states:Record<string,string>={checking:'检查节点',running:'打流中',stopping:'等待停流回执',unknown:'跟踪中断，远端状态待核实',
-  stopped:'已停止',completed:'已到时',low_disk:'磁盘空间不足',missing_data:'未找到合规样本',missing_evalscope:'未找到 EvalScope 1.16.0',
-  unhealthy:'健康预检失败',evalscope_error:'打流进程异常',missing_summary:'轮次汇总缺失',no_success:'整轮无成功请求',
-  incomplete_round:'轮次请求数不符',worker_error:'执行器异常',preflight_failed:'节点预检失败，未打流'}
 const initial={target:'',url:'',health:'',model:'',file:'prompts.jsonl',parallel:512,number:1000000,output:1024,seconds:3600,
   interval:30,stall:180,reserve:10,rise:10,degrade:50,failures:3,ignoreEos:false}
 const numbers={parallel:'固定并发',number:'每轮请求数',output:'输出 token 上限',seconds:'持续秒数（0 手动停止）',
@@ -23,7 +19,6 @@ type Config=typeof initial&{nodes:(Machine&{role:string})[];load:Machine}
 type Plan={config:Config;planId:string}
 export type Job={id:string;created:number;status:string;config:Config;model:string;round?:number;completed:number;failed:number;
   ended?:number;last?:number;alertCount:number;alerts:{name:string;at:number;text:string}[]}
-type JobSummary=Pick<Job,'id'|'created'|'status'|'model'|'completed'|'failed'|'alertCount'>&Pick<Config,'parallel'|'output'|'seconds'|'file'>
 type ResponseData={jobs:JobSummary[];job?:Job;history:Record<string,Point[]>}
 const identity=(j:JobSummary)=>`${taskCode(j.id)} · ${j.model} · ${j.parallel} 并发 · 输出上限 ${j.output} · ${j.seconds?j.seconds+' 秒':'手动停止'} · ${j.file}`
 function highest(r:Run){
@@ -39,14 +34,27 @@ function details(c:Config){
     监控 {c.nodes.map(n=>n.role+' '+n.target).join('、')} · 健康检查 {c.health}</p>
 }
 
-export function Soak({sessionId,machines,runs,mode}:{sessionId:string;machines:Machine[];runs:Run[];mode:string}){
+type Props={sessionId:string;machines:Machine[];runs:Run[];mode:string;recordId?:string}
+export function SoakDialog({close,...props}:Props&{recordId:string;close:()=>void}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{dialog.current?.showModal()},[])
+  function dismiss(){
+    dialog.current?.close()
+    close()
+  }
+  return <dialog ref={dialog} className="soak-detail" aria-label="高并发打流详情" onCancel={dismiss}>
+    <header><button className="secondary-button" type="button" onClick={dismiss}>返回列表</button></header>
+    <Soak {...props}/>
+  </dialog>
+}
+
+export function Soak({sessionId,machines,runs,mode,recordId}:Props){
   const targets=machines.map(m=>m.target)
   const [config,set]=useState(initial),[roles,assign]=useState<Record<string,string>>({})
   const [plan,preview]=useState<Plan>(),[error,fail]=useState(''),[busy,lock]=useState(false)
-  const [hours,range]=useState(0),[id,select]=useState(''),[tick,refresh]=useState(0)
+  const [hours,range]=useState(0),[id,select]=useState(recordId??''),[tick,refresh]=useState(0)
   const [data,show]=useState<ResponseData>(),[offline,network]=useState('')
-  const [query,search]=useState('')
-  const edit=mode==='stability',listing=!edit&&!id
+  const edit=mode==='stability'
   const job=id&&data?.job?.id!==id?undefined:data?.job
   const [exporting,setExporting]=useState(false)
   async function download(id:string){
@@ -76,27 +84,21 @@ export function Soak({sessionId,machines,runs,mode}:{sessionId:string;machines:M
       labels.set(m.role+' · '+m.target,host)
     }
   }
-  async function call(operation:object,signal?:AbortSignal){
-    const response=await workbenchFetch('./test-machines?'+new URLSearchParams({sessionId}),{
-      method:'POST',headers:{'content-type':'application/json'},signal,
-      body:JSON.stringify({sessionId,action:'soak',operation})})
-    const result=await response.json()
-    if(!response.ok)throw Error(result.error||'长稳操作失败')
-    return result
-  }
+  const call=(operation:object,signal?:AbortSignal)=>soakRequest(sessionId,operation,signal)
   useEffect(()=>{
     const controller=new AbortController()
     let timer:number
     async function load(){
       try{
-        const result=await call({action:'status',id,hours,compact:listing},controller.signal)
+        const result=await call({action:'status',id,hours},controller.signal)
+        if(id&&result.job?.id!==id)throw Error('未找到所选打流记录，请返回列表刷新。')
         if(!controller.signal.aborted){show(result);network('')}
       }catch(e){if(!controller.signal.aborted)network(String(e))}
       if(!controller.signal.aborted)timer=window.setTimeout(load,10000)
     }
     void load()
     return ()=>{controller.abort();clearTimeout(timer)}
-  },[sessionId,id,hours,tick,listing])
+  },[sessionId,id,hours,tick])
   async function act(action:string){
     lock(true);fail('')
     try{
@@ -104,30 +106,14 @@ export function Soak({sessionId,machines,runs,mode}:{sessionId:string;machines:M
       const result=await call(action==='plan'?{action,config:{...config,nodes}}:
         action==='start'?{action,planId:plan?.planId,confirmed:true}:{action,id:job?.id,confirmed:true})
       if(action==='plan')preview(result)
-      else{preview(undefined);select(result.id);refresh(t=>t+1)}
+      else{preview(undefined);if(edit)select(result.id);refresh(t=>t+1)}
     }catch(e){fail(String(e))}finally{lock(false)}
   }
   const choices=edit?runs.map(r=>({r,c:highest(r)})).filter(x=>x.c):[]
   const trends=job&&data&&<ResourceTrends key={job.id} history={data.history} labels={labels} hours={hours} setHours={range}/>
-  if(listing){
-    const jobs=data?.jobs??[]
-    if(!jobs.length&&!offline)return null
-    const visible=jobs.filter(j=>[identity(j),j.id,time(j.created),states[j.status]].join(' ').toLowerCase().includes(query.trim().toLowerCase()))
-    return <section className="surface soak-panel">
-      <div className="soak-bar"><h2>高并发打流 · {jobs.length} 个任务</h2>
-        <input type="search" aria-label="搜索打流任务" placeholder="模型、并发、样本或编号" value={query} onChange={e=>search(e.target.value)}/>
-      </div>
-      {offline&&<p role="alert">{offline}</p>}
-      <div className="soak-list">{visible.map(j=><button key={j.id} type="button" onClick={()=>{show(undefined);select(j.id);range(0);fail('')}}>
-        <span><strong>{identity(j)}</strong><small>{time(j.created)} · 已完成 {j.completed.toLocaleString()} · 失败 {j.failed} · 告警 {j.alertCount}</small></span>
-        <b data-alert={j.failed>0||j.alertCount>0||!['completed','stopped','running','checking','stopping'].includes(j.status)}>{states[j.status]}</b><span>{mode==='reports'?'查看报告':'查看任务'} ›</span>
-      </button>)}</div>
-      {!visible.length&&<p>没有匹配的打流任务</p>}
-    </section>
-  }
   return <section className="surface soak-panel">
     <h2>裸机高并发长稳{mode==='reports'?'报告':''}</h2>
-    {!edit&&<button className="text-button" onClick={()=>select('')}>返回打流任务列表</button>}
+    {id&&!job&&offline&&<button className="secondary-button" onClick={()=>refresh(t=>t+1)}>重新读取</button>}
     {id&&!job&&!offline&&<p role="status">正在读取打流任务…</p>}
     {edit&&<details open={!job||undefined}><summary>配置 EvalScope 循环打流</summary>
       <ExecutionDetails title="节点与样本准备"><p>在「评测机」登记打流机、全部 P / D 或混部节点和网关。样本放在打流机 EvalScope 工作目录的 soak-data 下，循环复用，不控制命中率。</p></ExecutionDetails>
@@ -159,8 +145,8 @@ export function Soak({sessionId,machines,runs,mode}:{sessionId:string;machines:M
         <button className="primary-button" disabled={busy} onClick={()=>act('start')}>确认开始打流</button></div></div>}
     </details>}
     {(error||offline)&&<p role="alert" className="eval-error">{error||offline}</p>}
-    {job&&data&&<><div className="soak-bar"><select aria-label="长稳记录" value={job.id} onChange={e=>{select(e.target.value);range(0);fail('')}}>
-      {data.jobs.map(j=><option key={j.id} value={j.id}>{identity(j)} · {time(j.created)} · {states[j.status]}</option>)}</select>
+    {job&&data&&<><div className="soak-bar">{edit?<select aria-label="长稳记录" value={job.id} onChange={e=>{select(e.target.value);range(0);fail('')}}>
+      {data.jobs.map(j=><option key={j.id} value={j.id}>{identity(j)} · {time(j.created)} · {states[j.status]}</option>)}</select>:<strong>{taskCode(job.id)} · {job.config.model} · {time(job.created)}</strong>}
       {job.status==='unknown'&&<button className="secondary-button" disabled={busy} onClick={()=>act('attach')}>恢复跟踪</button>}
       {['checking','running'].includes(job.status)&&<button className="secondary-button" disabled={busy||!!offline} onClick={()=>{if(window.confirm('停止本次打流？服务端可能仍有在途请求。'))void act('stop')}}>停止打流</button>}
       <button className="text-button" onClick={()=>refresh(t=>t+1)}>刷新</button>
