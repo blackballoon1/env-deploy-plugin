@@ -255,16 +255,20 @@ def inspect(args):
         if direct_model:
             if len(direct_model) > 120 or not re.fullmatch(r'/?[A-Za-z0-9_][A-Za-z0-9_.:+-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)*', direct_model):
                 raise ValueError('model')
-            if not configured:
-                cwd = Path.home() / '.dsh' / 'evalscope'
-                result['canCreateVenv'] = not (cwd / 'venv').exists()
-                candidate = cwd / 'venv/bin/python'
-                if candidate.is_file():
-                    python = candidate
-                    meta = small_file(cwd / 'venv/pyvenv.cfg', 65536).decode()
-                    match = re.search(r'^version\s*=\s*(\d+\.\d+\.\d+)', meta, re.M)
-                    if match:
-                        result['python'] = match[1]
+        home = Path.home() / '.dsh' / 'evalscope'
+        if not configured:
+            cwd = home
+            result['canCreateVenv'] = not args.get('explicitPython') and not (home / 'venv').exists()
+        # Inspect metadata only. Never execute a discovered binary during a probe.
+        candidate = home / 'venv/bin/python'
+        if not args.get('explicitPython') and candidate.is_file():
+            python = candidate
+            meta = small_file(home / 'venv/pyvenv.cfg', 65536).decode()
+            match = re.search(r'^version(?:_info)?\s*=\s*(\d+\.\d+\.\d+)', meta, re.M)
+            if not match:
+                raise ValueError('unknown venv version')
+            result['python'] = match[1]
+            result['homeVenv'] = True
         versions = distributions(('evalscope', 'aiohttp', 'openai', 'transformers', 'tokenizers'), python)
         if cwd:
             result['suiteFiles'] = dict(gsm8k=regular(cwd / 'gsm8k.jsonl'), custom=regular(cwd / 'prompts.jsonl'),

@@ -49,7 +49,7 @@ Suite 单档并发上限为 4096，按实际安装版本的 `engines.evalscope.s
 
 ## 环境与结果
 
-默认工作目录为评测账号 ~/.dsh/evalscope，优先使用其 venv/bin/python。若 Host 指定 DSH_EVALSCOPE_CWD，使用该目录和 Host 解释器。仅定长和混长使用工作目录 tokenizers/ 下的本地快速分词器与聊天模板。目录名用 URL 百分号编码的服务 ID，例如 /models 对应 %2Fmodels。不下载模型权重，不执行模型自定义代码。服务公布模型列表时核对 ID，公布上下文上限时校验容量。未公布上限时按实测核验，不能声称已核对容量。
+默认工作目录为评测账号 ~/.dsh/evalscope，解释器依次选择 Host 指定的 DSH_EVALSCOPE_PYTHON、评测账号 ~/.dsh/evalscope/venv/bin/python、系统 python3。DSH_EVALSCOPE_CWD 单独指定工作目录。仅定长和混长使用工作目录 tokenizers/ 下的本地快速分词器与聊天模板。目录名用 URL 百分号编码的服务 ID，例如 /models 对应 %2Fmodels。不下载模型权重，不执行模型自定义代码。服务公布模型列表时核对 ID，公布上下文上限时校验容量。未公布上限时按实测核验，不能声称已核对容量。
 
 按[评测机运维](../vllm-ascend-test-execution/accuracy.md#ssh-评测机运维)核实 maintenance、变更范围和授权。预检的 tokenizer 标志只说明 tokenizer.json 是否存在。由执行器在本地加载分词器和聊天模板。无需比对线上与本地文件版本，不列为待核实项，不索要仓库地址、Revision、SHA-256 或容器命令输出。计划和授权仍有效且参数未变时直接继续。
 
@@ -69,3 +69,5 @@ Suite 单档并发上限为 4096，按实际安装版本的 `engines.evalscope.s
 用户询问实际命令时，指向「运行详情」中的分阶段等效命令。插件使用 EvalScope Python API，旧记录缺失参数保留变量占位，不猜测密钥、地址或额外参数，查看命令不触发重跑。
 
 用 `batch_list` 查主任务和待执行档，`status(runId)` 查单项。SSH 批次断线后自动接回原任务，Host 重启后在原会话重新连接或登记原评测机。核验成功后续跑，禁止重复提交。请求失败停止升压。用户确认停止后，批次用 `batch_stop(batchId,confirmed=true)` 跳过后续任务，不代表在途请求已取消；单次运行用 `stop(runId,confirmed=true)`。只报实测达标档、复测各轮延迟、吞吐与稳定性，缺数据明确说明。共享比例是负载设置，缓存命中率仅按服务上报。未核实卡数不推算单卡值。用户明确要求持续跟踪时按约定频率查询。
+
+运行中用 status 查询当前子任务。suiteLive.warm 是本档已返回的原生预热数，completed 包含本批失败数 failed。任务中心显示含预热进度，SLA 摸高只看预算使用量。临时吞吐含预热耗时，不作验收依据。无快照时仅报告阶段和核验批次，不猜测进度。

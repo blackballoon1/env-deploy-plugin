@@ -63,6 +63,7 @@ function summarize(engine,result,opts,modelConfig,direct=false,fixed=false) {
     if(gaps.length) next.push(`核对 ${gaps.map(item=>item.id).join('、')} 的模板、数据根目录和锁定版本。GSM8K 性能另需训练集。`)
     if(row.datasets.some(item=>item.id==='livecodebench'&&!item.accuracy)) next.push('LiveCodeBench 未启用：需管理员锁定断网评分镜像，不能在宿主机执行生成代码。')
   } else if(engine==='evalscope') {
+    if(result.homeVenv===true)row.homeVenv=true
     row.suiteFiles={gsm8k:flag(result.suiteFiles?.gsm8k),custom:flag(result.suiteFiles?.custom),
       tokenizer:modelConfig?flag(result.suiteFiles?.tokenizer):null,
       transformers:version(result.dependencies?.transformers),tokenizers:version(result.dependencies?.tokenizers)}
@@ -86,6 +87,7 @@ async function checkEngine(engine,input,opts,sessionId,sshStream,port,signal) {
   if(interpreter!=='python3'&&(!interpreter.startsWith('/')||/[\x00-\x1f\x7f]/u.test(interpreter))) throw Error('invalid interpreter')
   const script=await readFile(workerFiles[kind],'utf8')
   const payload={engine,...(input.directModel&&{directModel:input.directModel}),modelConfig:input.modelConfig??null,cwd:(engine==='evalscope'?process.env.DSH_EVALSCOPE_CWD:process.env.DSH_AISBENCH_CWD)||'',
+    ...(engine==='evalscope'&&{explicitPython:interpreter!=='python3'}),
     ...(engine==='aisbench'&&{templates,gsm:process.env.DSH_AISBENCH_GSM8K_TEST||''})}
   signal.throwIfAborted()
   const child=input.location==='ssh' ? await sshStream(input.target,script,payload,{sessionId,port,kind,interpreter,signal}) :
@@ -128,6 +130,6 @@ export async function inspectEnvironment(input,opts,{sessionId,sshStream,signal}
     }))
     signal?.throwIfAborted()
     return {executes:false,checkedAt:new Date().toISOString(),location,...(target&&{target,port}),...(modelConfig&&{modelConfig}),engines:rows,
-      note:'只读快照。版本来自安装目录元数据，Python 为探测解释器。未加载工具、运行模型配置、检查全部依赖或连接推理服务；可运行性以正式预检为准。'}
+      note:'只读快照。版本来自安装目录元数据，Python 为探测解释器或虚拟环境元数据版本。未加载工具、运行模型配置、检查全部依赖或连接推理服务；可运行性以正式预检为准。'}
   } finally {checking.delete(sessionId)}
 }

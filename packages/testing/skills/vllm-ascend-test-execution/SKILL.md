@@ -63,7 +63,7 @@ SSH 空闲回收不撤销绑定。Windows Host 的用户可在「评测机」主
 
 **旧版 EvalScope 接口**（包括用户拼为 evcalscope）：支持独立重复提示词和 AIME 2024 真实题面性能压测。先确认目标、模型映射与评测机，`engines.evalscope.configured` 仅代表 Host 已指定目录，不是评测机检查成功。未配置先提示管理员准备环境。`plan` 传 `engine:evalscope, testType:performance, dataset:evalscope_prompt`、受信 modelConfig、location、SSH 时的 target、concurrency（1–64）、numPrompts（并发数至 256）。该模式重复同一英文提示词，可能命中缓存。真实题面模式改传 `dataset:evalscope_aime2024`，并发数 ≤ 请求数 ≤ 30，按原文件顺序取前 N 道题面，详见[环境手册](environment.md)。两种模式均最多输出 128 token/次，不计清单覆盖。禁止静默切换模式；确认后 `start` 原参数加 planId、catalogVersion、confirmed:true。按 runId 查 status；不与自然长度或定长结果混算。不能用于精度、定长或摸高。此分支不走 AISBench 环境检查。
 
-评测机需 Python ≥3.11、`evalscope[perf]==1.16.0`。Host 设置 `DSH_EVALSCOPE_PYTHON` 为评测机虚拟环境 Python 绝对路径（默认 python3），`DSH_EVALSCOPE_CWD` 为评测机管理员维护的绝对目录。模型配置名沿用 Host 允许清单；在该目录准备 `evalscope-models.json`，例如 `{"qwen_chat":{"model":"Qwen3","url":"http://127.0.0.1:8000/v1/chat/completions"}}`。须为可信网络直连、无鉴权、无跳转、支持流式 usage 的端点；不传密钥。不要自动安装或下载。预览不连接该接口。
+评测机需 Python ≥3.11、`evalscope[perf]==1.16.0`。Host 设置 `DSH_EVALSCOPE_PYTHON` 为评测机虚拟环境 Python 绝对路径（未指定时优先使用 ~/.dsh/evalscope/venv/bin/python，缺失时使用 python3），`DSH_EVALSCOPE_CWD` 为评测机管理员维护的绝对目录。模型配置名沿用 Host 允许清单；在该目录准备 `evalscope-models.json`，例如 `{"qwen_chat":{"model":"Qwen3","url":"http://127.0.0.1:8000/v1/chat/completions"}}`。须为可信网络直连、无鉴权、无跳转、支持流式 usage 的端点；不传密钥。不要自动安装或下载。预览不连接该接口。
 
 **ACSBench 或其他未注册工具**：先确认工具名称、版本、脱敏接口与产物样例；只可按照用例管理手册用 `record_case`、`method:external` 经明确确认登记已有报告，不冒充自动执行和自动核验。
 

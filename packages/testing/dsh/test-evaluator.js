@@ -1,3 +1,4 @@
+import {evalscopeLauncher} from './evalscope-launcher.js'
 import {trackedWorker} from './infrastructure/ssh/tracked-worker.js'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -118,6 +119,7 @@ export function createTestEvaluator({createClient,onRegistered,profileDir,logins
     const python = interpreterFor(kind)
     if (interpreter!==python || !Object.hasOwn(workers,kind) || script!==await readFile(workers[kind],'utf8')) throw Error('仅允许内置评测 worker 和受信解释器。')
     if (sessions.get(sessionId)?.get(target)!==binding) throw Error('评测机授权已变更。')
+    if(kind==='evalscope'&&python==='python3'&&!payload.discoverModels)script=evalscopeLauncher(script)
     if(tracking)script=trackedWorker(script,payload,tracking)
     return ssh.runWorker(binding.connection,{script,payload,interpreter,inspectOnly:kind.startsWith('inspect_')},{signal})
   }

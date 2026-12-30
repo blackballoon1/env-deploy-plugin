@@ -12,10 +12,12 @@ export function renderEvaluation(args, result) {
   if(args?.action==='status'&&result.dataset==='evalscope_suite'){
     const p=result.suiteProgress
     const detail=p&&result.status==='running'?`并发 ${p.c} · ${p.group} · 第 ${p.round} 轮 · ${p.warm?'预热':'正式'} ${p.count} 条`:result.suiteResult?.summary??result.note??result.status
+    const live=result.suiteLive
+    const counts=p&&live?.completed!=null?`预热已返回 ${live.warm}/${p.warmupNum??0}，本批已返回 ${live.completed}/${p.count}，失败 ${live.failed}，待核验。`:''
     const boundary=result.suiteResult?.highest
     const rows=(result.suiteResult?.rows??[]).filter(r=>!r.warm&&(!boundary||r.c===boundary))
     const metrics=rows.map(r=>`${r.group} 第${r.round}轮 并发 ${r.c}，成功 ${r.success}，平均输入 ${r.input.toFixed(2)} / 输出 ${r.output.toFixed(2)} token，输出吞吐 ${r.throughput.toFixed(2)} / E2E 吞吐 ${r.totalRate.toFixed(2)} token/s，Avg TTFT ${r.ttft.avg.toFixed(2)} ms，Avg TPOT ${r.tpot?.avg?.toFixed(2)??'—'} ms/token`).join('\n')
-    return text(`EvalScope（${result.runId}）${detail}。已核验 ${result.suiteResult?.rows?.length??0} 批。${taskCenter}${metrics?'\n'+metrics:''}`)
+    return text(`EvalScope（${result.runId}）${detail}。${counts}已核验 ${result.suiteResult?.rows?.length??0} 批。${taskCenter}${metrics?'\n'+metrics:''}`)
   }
   if (args?.action === 'batch_start' && result.batch?.batchId && result.batch.status === 'running') {
     const {batchId,items} = result.batch

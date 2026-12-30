@@ -40,13 +40,14 @@ type TestType = keyof typeof types
 export interface Run {
   commandInputs?:Record<number,{model?:string;url?:string;warmupNum?:number;maxPromptLength?:number;thinkingKey?:string}>
   sessionId?:string;batchId?:string;catalogVersion?:string;performanceMode?:string
+  suiteLive?:{updatedAt:string;completed?:number;failed?:number;warm?:number;elapsedMs?:number;rate?:number;ttft?:number}
   suiteResult?:{rows:SuiteRow[];summary?:string};suiteProgress?:Stage; caseCoverage?:RunCases;engine?:string
   runId: string; testType: TestType; status: keyof typeof statuses|'stopping'; location: 'local' | 'ssh'; target?: string; port?: number
   modelConfig: string; dataset: string; createdAt: string; finishedAt?: string; logs: string[]; phase?: keyof typeof phases
   evidence?: { expected?: number; valid?: number; correct?: number }
   stopReason?:string;stopRequestedAt?:string
   stability?:{durationSeconds:number};stabilityResult?:StabilityResult;progress?:{completed:number;failed:number;elapsedMs:number}
-  fixedPrefixResult?: PrefixEvidence; rampResult?: RampResult; performance?: { suite?:Record<string,unknown>;mode?:string; ramp?:true; slaTtftMs?:number; slaTpotMs?:number; cardCount?:number; cardCountSource?:string; inputTokens?:number;outputTokens?:number;multiPrefixes?:number; concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
+  fixedPrefixResult?: PrefixEvidence; rampResult?: RampResult; performance?: { total?:number; suite?:Record<string,unknown>;mode?:string; ramp?:true; slaTtftMs?:number; slaTpotMs?:number; cardCount?:number; cardCountSource?:string; inputTokens?:number;outputTokens?:number;multiPrefixes?:number; concurrency: number; numPrompts: number }; performanceEvidence?: { successful?: number; failed?: number }
   metrics: {dataset: string; metric: string; value: number; unit?: string; source: string}[]; artifactDir?: string; error?: string
 }
 

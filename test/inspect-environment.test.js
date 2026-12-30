@@ -9,6 +9,35 @@ import {tmpdir} from 'node:os'
 import {inspectEnvironment} from '../packages/testing/dsh/inspect-environment.js'
 import {evaluationBindings} from '../packages/testing/dsh/evaluation-api.js'
 import {workerFiles} from '../packages/testing/dsh/domain/evaluation-engines.js'
+import {evalscopeLauncher} from '../packages/testing/dsh/evalscope-launcher.js'
+import {execFileSync} from 'node:child_process'
+
+test('EvalScope probes and launch share the login venv even on a Python 3.9 bootstrap',{skip:!process.env.DSH_TEST_PYTHON},async t=>{
+  const home=await mkdtemp(join(tmpdir(),'evalscope home-'))
+  t.after(()=>rm(home,{recursive:true,force:true}))
+  const root=join(home,'.dsh','evalscope','venv')
+  const run=(code,arg)=>execFileSync(process.env.DSH_TEST_PYTHON,['-I','-B','-S','-c',code,arg],{
+    env:{...process.env,HOME:home,USERPROFILE:home},encoding:'utf8'}).trim()
+  const launcher=evalscopeLauncher('print("fallback")')
+  assert.equal(run(launcher,'data'),'fallback')
+  await mkdir(join(root,'bin'),{recursive:true})
+  await writeFile(join(root,'bin','python'),'never run during inspection')
+  await writeFile(join(root,'pyvenv.cfg'),'version = 3.11.18\n')
+  const dist=join(root,'lib','python3.11','site-packages','evalscope-1.16.0.dist-info')
+  await mkdir(dist,{recursive:true})
+  await writeFile(join(dist,'METADATA'),'Name: evalscope\nVersion: 1.16.0\n')
+  const probe='import sys\nsys.version_info=(3,9,9)\n'+await readFile(workerFiles.inspect_evalscope,'utf8')
+  const inspect=extra=>JSON.parse(run(probe,Buffer.from(JSON.stringify({engine:'evalscope',...extra})).toString('base64'))).result
+  for(const extra of [{},{directModel:'demo'},{cwd:home,modelConfig:'demo'}]){
+    const result=inspect(extra)
+    assert.equal(result.python,'3.11.18')
+    assert.equal(result.version,'1.16.0')
+    assert.equal(result.homeVenv,true)
+  }
+  assert.equal(inspect({explicitPython:true}).python,'3.9.9')
+  const capture="import os,sys,json\nif hasattr(sys,'orig_argv'): del sys.orig_argv\ndef capture(path,args):\n print(json.dumps(args))\n sys.exit()\nos.execv=capture\n"
+  assert.deepEqual(JSON.parse(run(capture+launcher,'data')),[join(root,'bin','python'),'-I','-c','print("fallback")','data'])
+})
 
 const target='probe', sessionId='s', modelConfig='demo',location='ssh'
 const input={location,target,modelConfig}

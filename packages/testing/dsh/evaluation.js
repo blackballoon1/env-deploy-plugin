@@ -1,3 +1,4 @@
+import {evalscopeLauncher} from './evalscope-launcher.js'
 import {commandInputs,datasetConfigs} from './domain/evaluation-command.js'
 import {suiteLoad,validServiceModel,schedule,verifyPoint,suiteNote,suiteSummary,suiteLimits} from './domain/evalscope-suite.js'
 import {stabilityLoad,stabilityResult,stabilityProgress,maxRequests} from './domain/stability.js'
@@ -96,7 +97,7 @@ const quote = value => `'${value.replaceAll("'", "'\\''")}'`
 // stdout is a small worker protocol, never the AISBench terminal. Drain and discard stderr.
 export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3600000 + 90000) {
   return new Promise((resolve, reject) => {
-    let settled = false, pending = '', size = 0, result
+    let settled = false, pending = '', size = 0, result, snapshots = 0
     const decoder = new StringDecoder('utf8')
     const finish = (error, stop = false) => {
       if (settled) return
@@ -112,6 +113,10 @@ export function readEvaluationWorker(child, progress, signal, timeoutMs = 24 * 3
     function read(line) {
       if (!line.trim()) return
       const message = JSON.parse(line)
+      // A 24-hour run can send one small snapshot every three seconds.
+      // Keep the original size limit for results and unterminated lines.
+      if(message?.phase==='evaluating'&&message.progress?.live&&line.length<=256&&++snapshots<=29000)
+        size-=Buffer.byteLength(line)+1
       if (Object.hasOwn(phases, message?.phase)) progress(message.phase,message.progress)
       else if (message?.result && result === undefined) result = message.result
       else throw new Error('无效的评测进度消息。')
@@ -160,7 +165,8 @@ function evaluationRunner(sshStream) {
     const data = Buffer.from(JSON.stringify(payload)).toString('base64')
     const interpreter = interpreterFor(kind)
     if(interpreter!=='python3' && (!interpreter.startsWith('/') || /[\x00-\x1f\x7f]/.test(interpreter))) throw new Error('需要受信 Python 的绝对路径。')
-    const argv = ['-I', '-c', script, data]
+    const localScript = run.location==='local'&&kind==='evalscope'&&interpreter==='python3' ? evalscopeLauncher(script) : script
+    const argv = ['-I', '-c', localScript, data]
     signal.throwIfAborted()
     if(run.batchId && !run.verifyExisting && run.location==='ssh'){
       const machine=sshTargets.find(t=>t.target===run.target)
@@ -246,12 +252,33 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
     while(!next.done){
       signal.throwIfAborted()
       const point=next.value
-      run.phase='evaluating'
+      run.phase='preflight'
       run.suiteProgress=point
+      run.suiteLive={updatedAt:iso()}
+      const label=`并发 ${point.c} · 第 ${point.round} 轮 · ${point.group}`
+      run.logs.push(label+' · 检查环境和负载')
       await store(sessionId,run)
       if(run.stopRequestedAt&&!attach)break
       const child={...run,performance:{suite:load.suite,point,total:load.total,identity:rows[0]?.identity??null}}
       const result=await executeRun(child,(phase,progress)=>{
+        if(progress?.live){
+          const {completed,failed,warm,elapsedMs,rate,ttft}=progress.live
+          const prev=run.suiteLive
+          if(phase!=='evaluating'||![completed,failed,warm,elapsedMs].every(n=>Number.isSafeInteger(n)&&n>=0)
+            ||completed>point.count||warm>(point.warmupNum??0)||failed>completed||elapsedMs>86490000
+            ||completed<(prev.completed??0)||warm<(prev.warm??0)||failed<(prev.failed??0)
+            ||completed-failed<(prev.completed??0)-(prev.failed??0)||elapsedMs<(prev.elapsedMs??0)
+            ||completed+warm<=(prev.completed??0)+(prev.warm??0))return
+          const valid=n=>Number.isFinite(n)&&n>=0&&n<=1e10
+          run.suiteLive={completed,failed,warm,elapsedMs,updatedAt:iso(),
+            ...(valid(rate)&&valid(ttft)&&completed>failed&&{rate,ttft})}
+          return
+        }
+        if(phase!==run.phase&&['evaluating','collecting'].includes(phase)){
+          run.phase=phase
+          run.logs.push(label+(phase==='collecting'?' · 核验结果':' · 执行请求'))
+          run.logs=run.logs.slice(-60)
+        }
         if(phase==='evaluating'&&progress){
           run.commandInputs??={}
           run.commandInputs[point.index]=commandInputs(progress,!!load.suite.serviceUrl)
@@ -301,6 +328,7 @@ export function createEvaluationService({rootDir, onUpdate, sshStream, sshStopSt
       if(run.stopRequestedAt)break
     }
     delete run.suiteProgress
+    delete run.suiteLive
     if(run.stopRequestedAt){
       run.status='cancelled';run.error='已停止后续阶段，保留已完成的实测记录。';return
     }

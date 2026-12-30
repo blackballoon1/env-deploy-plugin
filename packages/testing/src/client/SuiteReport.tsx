@@ -1,3 +1,4 @@
+import {SuiteProgress} from './SuiteProgress'
 import {ExecutionCommand} from './ExecutionCommand'
 import {makeXlsx} from './delivery-xlsx'
 import type {Run} from './TestingPanel'
@@ -55,7 +56,8 @@ export function SuiteReport({run}:{run:Run}){
   return <section>
     <ExecutionCommand key={run.runId} run={run} rows={rows}/>
     <details><summary>测试配置</summary>{config.slice(2).map(line=><p key={line}>{line}</p>)}</details>
-    {stage&&<p role="status">{run.status==='incomplete'?'中断于 ':''}并发 {stage.c} · {groups[stage.group]} · 第 {stage.round} 轮 · {stage.warm?'预热':'正式'} {stage.count} 条</p>}
+    <SuiteProgress run={run}/>
+    {stage&&run.status!=='running'&&run.status!=='stopping'&&<p role="status">{run.status==='incomplete'?'中断于 ':''}并发 {stage.c} · {groups[stage.group]} · 第 {stage.round} 轮 · {stage.warm?'预热':'正式'} {stage.count} 条</p>}
     {formal.length>0&&<button className="text-button" aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'收起详细指标':'显示详细指标'}</button>}
     <strong>{summary??`已核验 ${rows.length} 批`}</strong>
     {expanded&&variation.tables[0].rows.length>0&&<><p>{variation.notes[0]}</p><div className="suite-table"><table><thead><tr>{variation.tables[0].headers.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{variation.tables[0].rows.map(row=><tr key={row[0]}>{row.map((v,i)=><td key={i}>{v}</td>)}</tr>)}</tbody></table></div></>}

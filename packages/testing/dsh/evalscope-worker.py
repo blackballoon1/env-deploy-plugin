@@ -531,12 +531,84 @@ def command_inputs(args):
     return info
 
 
+def observe_results(pipeline, point, emit):
+    """Observe EvalScope 1.16's single consumer after token accounting, before DB flush."""
+    import asyncio
+    from time import perf_counter as monotonic
+    original = pipeline.statistic_benchmark_metric
+    start = monotonic()
+    warm = done = failed = tokens = 0
+    last = None
+    timer = None
+    first = []
+
+    def record(item):
+        nonlocal warm, done, failed, tokens, timer
+        if item.is_warmup:
+            warm += 1
+        elif not item.is_transition:
+            done += 1
+            if not item.success:
+                failed += 1
+            else:
+                tokens += item.completion_tokens or 0
+                first.append(item.first_chunk_latency * 1000)
+        else:
+            return
+        now = monotonic()
+        if last is not None and now-last < 3 and done+warm < point['count']+point.get('warmupNum', 0):
+            if timer is None:
+                timer = asyncio.get_running_loop().call_later(3-(now-last), publish)
+            return
+        publish()
+
+    def publish():
+        nonlocal last, timer
+        if timer is not None:
+            timer.cancel()
+            timer = None
+        now = monotonic()
+        last = now
+        live = dict(completed=done, failed=failed, warm=warm, elapsedMs=int((now-start)*1000))
+        if first and now > start:
+            live.update(rate=round(tokens/(now-start), 2), ttft=round(sorted(first)[math.ceil(.95*len(first))-1], 2))
+        emit(phase='evaluating', progress={'live': live})
+
+    class ObservedQueue:
+        def __init__(self, queue):
+            self.queue = queue
+
+        def __getattr__(self, name):
+            return getattr(self.queue, name)
+
+        async def get(self):
+            self.item = await self.queue.get()
+            return self.item
+
+        def task_done(self):
+            self.queue.task_done()
+            try:
+                record(self.item)
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                pass  # Optional telemetry must not change benchmark results.
+            self.item = None
+
+    pipeline.statistic_benchmark_metric = lambda queue, *args, **kw: original(ObservedQueue(queue), *args, **kw)
+    return original
+
+
 def benchmark_stage(benchmark, root, args, load, prompts, lengths, identity, emit):
     warmup = load['point'].get('warmupNum', 0)
     require(len(prompts) == warmup + load['point']['count'])
     args.update(outputs_dir=str(root), warmup_num=warmup)
     emit(phase='evaluating', progress=command_inputs(args))
-    results = benchmark(args)
+    pipeline = sys.modules.get('evalscope.perf.core.pipeline')
+    original = observe_results(pipeline, load['point'], emit) if hasattr(pipeline, 'statistic_benchmark_metric') else None
+    try:
+        results = benchmark(args)
+    finally:
+        if original:
+            pipeline.statistic_benchmark_metric = original
     emit(phase='collecting')
     # EvalScope excludes the leading warmup rows from its metrics and DB.
     return suite_collect(root, results, load, prompts[warmup:], lengths[warmup:] if lengths else None, identity)
@@ -616,12 +688,6 @@ def main():
             failure = 'direct-environment'
             if not payload['cwd']:
                 payload['cwd'] = str(Path.home() / '.dsh' / 'evalscope')
-                python = Path(payload['cwd']) / 'venv/bin/python'
-                if python.is_file() and sys.executable != str(python):
-                    # Re-enter only the same packaged worker, with the original isolated flags.
-                    require('-c' in sys.orig_argv and '-I' in sys.orig_argv)
-                    os.dup2(protocol.fileno(), 1)
-                    os.execv(str(python), [str(python), *sys.orig_argv[1:]])
                 if not Path(payload['cwd']).is_dir():
                     Path(payload['cwd']).mkdir(mode=0o700, parents=True, exist_ok=True)
             if not Path(payload['cwd']).is_dir():

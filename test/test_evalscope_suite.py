@@ -28,6 +28,35 @@ class Metrics:
 
 
 class SuiteTests(unittest.TestCase):
+    def test_live_progress_counts_interleaved_results_without_prompt_data(self):
+        import asyncio
+        from types import SimpleNamespace
+        events = []
+
+        async def consume(queue):
+            while not queue.empty():
+                item = await queue.get()
+                self.assertEqual(item.private, 'secret')
+                queue.task_done()
+            return 'original result'
+
+        async def run():
+            pipeline = SimpleNamespace(statistic_benchmark_metric=consume)
+            queue = asyncio.Queue()
+            for warm, ok in [(True, True), (False, True), (True, True), (False, False)]:
+                queue.put_nowait(SimpleNamespace(is_warmup=warm, is_transition=False, success=ok,
+                                                first_chunk_latency=.125, completion_tokens=8, private='secret'))
+            original = worker['observe_results'](pipeline, dict(count=2, warmupNum=2),
+                                                 lambda **event: events.append(event))
+            self.assertIs(original, consume)
+            self.assertEqual(await pipeline.statistic_benchmark_metric(queue), 'original result')
+            await queue.join()
+        asyncio.run(run())
+        self.assertEqual(len(events), 2)
+        live = events[-1]['progress']['live']
+        self.assertEqual((live['warm'], live['completed'], live['failed'], live['ttft']), (2, 2, 1, 125))
+        self.assertNotIn('secret', json.dumps(events))
+
     def test_large_stage_limits_and_file_descriptors(self):
         from types import SimpleNamespace
         args = dict(model='demo', url='http://localhost/v1/chat/completions')

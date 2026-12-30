@@ -84,6 +84,35 @@ async function setup(t,executeRun,suite=base){
   await assert.rejects(call({...start,suite:{...suite,output:4096}}))
   return {call,start,finished}
 }
+test('live counts ignore replayed and invalid frames, reset per stage and stay out of verified rows',async t=>{
+  const {promise:ready,resolve:enter}=Promise.withResolvers()
+  const {promise:hold,resolve:resume}=Promise.withResolvers()
+  const {call,start,finished}=await setup(t,async (run,progress)=>{
+    const p=run.performance.point
+    assert.equal(run.suiteLive.completed,undefined)
+    if(!p.index){
+      const live={completed:3,warm:2,failed:0,elapsedMs:9000,rate:123,ttft:45,private:'secret'}
+      for(const patch of [{},{completed:2},{completed:9999},{failed:5},{completed:4,warm:0}])
+        progress('evaluating',{live:{...live,...patch}})
+      enter()
+      await hold
+    }
+    return {point:data(p)}
+  })
+  const {runId}=await call(start)
+  await ready
+  try{
+    const status=await call({action:'status',runId})
+    assert.equal(status.suiteLive.completed,3)
+    assert.equal(status.suiteLive.rate,123)
+    assert.equal(status.suiteLive.private,undefined)
+    assert.equal(status.suiteResult.rows.length,0)
+  }finally{resume()}
+  const final=await finished
+  assert.equal(final.status,'completed',final.error)
+  assert.equal(final.suiteLive,undefined)
+  assert.ok(final.suiteResult.rows.every(row=>!row.live))
+})
 test('768 concurrency survives HTTP plan, start, worker dispatch and report replay',async t=>{
   const sent=[]
   const {call,start,finished}=await setup(t,async run=>{

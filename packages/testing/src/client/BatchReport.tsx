@@ -1,4 +1,5 @@
 import {useState} from 'react'
+import {SuiteProgress} from './SuiteProgress'
 import {batchProgress,batchKind,batchBudget,type BatchRecord} from './accuracy-queue'
 import type {Run} from './TestingPanel'
 import {batchRows,acceptanceText,suiteItem} from './report-model'
@@ -25,6 +26,7 @@ export function BatchReport({batch,runs,sessionId,onOpenRun}:{
       {position&&<div role="status">{position}{current&&suite&&` · 当前并发 ${suite.plan.concurrency}`}</div>}
       {evalscope?<div>{batchBudget(batch)}</div>:<div>验收计次 · 通过 {count('passed')} · 未通过 {count('failed')} · 仅测量 {count('measured')} · 待核验 {count('unverified')}</div>}
       <progress value={done} max={rows.length||1} aria-label="已核验子任务"/>
+      {current?.runId&&<SuiteProgress run={runs.find(r=>r.runId===current.runId)}/>}
       {done<rows.length&&<p role="status">本次汇总包含未完成或缺少证据的子任务，仅列出其状态，不计入通过项。</p>}
       {table&&<button className="text-button" aria-pressed={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?'收起详细指标':'显示详细指标'}</button>}
       {table&&<div className="suite-table"><table><caption>正式测量 · E2E 吞吐含输入和输出</caption>

@@ -1,3 +1,4 @@
+import {SuiteProgress} from './SuiteProgress'
 import {Fragment,useEffect,useRef,useState,type ReactNode} from 'react'
 import {Activity, CircleCheck, ListChecks, Plus, RefreshCw, Search, TriangleAlert, X} from 'lucide-react'
 import type {Run} from './TestingPanel'
@@ -111,7 +112,7 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
           const concurrency=current&&suiteItem(current)?.plan.concurrency
           const shown=expanded===r.runId
           return <Fragment key={r.runId}><div className="tc-grid tc-row">
-            <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong title={r.runId}>{shown?'▾':'▸'} {taskCode(r.runId)} · {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small></button>
+            <button className="tc-name" aria-expanded={shown} onClick={()=>setExpanded(shown?'':r.runId)}><strong title={r.runId}>{shown?'▾':'▸'} {taskCode(r.runId)} · {model(r)}</strong>{title&&<small title={title}>{title}</small>}<small>{shown?'收起':'展开'}子任务 · 已完成 {done}/{batch.items.length}{cases>0&&` · 计划 ${cases} 条用例`}</small>{current?.runId&&<SuiteProgress compact run={local.get(current.runId)}/>}</button>
             <span>{label}</span><div><Badge status={r.status}/>{position&&<small>{position}</small>}{concurrency&&<small>当前并发 {concurrency}</small>}</div>
             <time dateTime={r.createdAt}>{shortDate(r.createdAt)}</time>
             <div className="tc-actions"><button onClick={show}>汇总报告</button></div>
@@ -122,7 +123,7 @@ export function TaskList({rows,open,session,at}:{rows:Summary[];open:Props['open
         const p=run?.performance
         const info=r.soak?r.soak.load+' · '+r.soak.dataset:[r.testType==='stability'?'低频巡检':dataset(r,run),run?.stability&&run.stability.durationSeconds+' 秒',p&&`${run?.suiteProgress?.c??p.concurrency} 并发 · ${p.numPrompts} 请求`,p?.inputTokens&&`输入 ${p.inputTokens} / 输出 ${p.outputTokens??'—'}`,r.engine,!session&&(r.currentSession?'本会话':'其他会话')].filter(Boolean).join(' · ')
         return <div key={r.runId} className="tc-grid tc-row">
-          <button className="tc-name" onClick={show}><strong title={model(r)+' · '+r.runId}>{taskCode(r.runId)} · {model(r)}</strong><small title={info}>{info}</small>{r.soak&&<small className={r.soak.attention?"tc-warning":""} title={r.soak.summary}>{r.soak.summary}</small>}</button>
+          <button className="tc-name" onClick={show}><strong title={model(r)+' · '+r.runId}>{taskCode(r.runId)} · {model(r)}</strong><small title={info}>{info}</small><SuiteProgress compact run={run}/>{r.soak&&<small className={r.soak.attention?"tc-warning":""} title={r.soak.summary}>{r.soak.summary}</small>}</button>
           <span>{session&&r.testType==="stability"?"低频巡检":types[r.testType]??r.testType}</span>
           <div><Badge status={r.status}/>{r.soak&&<small title={r.soak.detail}>{r.soak.detail}</small>}{r.status==='running'&&r.phase&&<small>{phases[r.phase]}</small>}</div>
           <time dateTime={r.createdAt} title={new Date(r.createdAt).toLocaleString()}>{shortDate(r.createdAt)}</time>
@@ -162,7 +163,7 @@ function TaskDrawer({row,model,run,session,at,close,open}:{row:Summary;model:str
     {active&&row.phase&&<p>{phases[row.phase]}</p>}
     {run?.suiteResult?.summary&&<p>{run.suiteResult.summary}</p>}
     {suite?.rows.map(point=><p key={point.index}>并发 {point.c} · {groups[point.group]} · 第 {point.round} 轮 · E2E 吞吐 {Number(point.totalRate.toFixed(3))} token/s · 输出吞吐 {Number(point.throughput.toFixed(3))} token/s</p>)}
-    {run&&active&&(run.suiteProgress?<p>并发 {run.suiteProgress.c} · {run.suiteProgress.group} · 第 {run.suiteProgress.round} 轮 · {run.suiteProgress.warm?'预热':'正式'} {run.suiteProgress.count} 条，已核验 {run.suiteResult?.rows.length??0} 批</p>:run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
+    {run&&active&&(run.suiteProgress?<SuiteProgress run={run}/>:run.testType==='stability'?<StabilityProgress run={run}/>:<p>暂无样本进度，剩余时间未知。</p>)}
     {run&&!active&&run.progress&&<p>已尝试 {run.progress.completed} 次，失败 {run.progress.failed} 次</p>}
     {run?.evidence?.valid!=null&&<p>有效样本 {run.evidence.valid} 题{run.evidence.expected!=null&&` · 预期 ${run.evidence.expected} 题`}</p>}
     {run?.performanceEvidence?.successful!=null&&<p>成功请求 {run.performanceEvidence.successful} 次{run.performanceEvidence.failed!=null&&` · 失败 ${run.performanceEvidence.failed} 次`}</p>}

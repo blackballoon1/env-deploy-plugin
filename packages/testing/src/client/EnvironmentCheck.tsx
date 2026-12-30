@@ -7,7 +7,7 @@ const dataLabels={verified:'摘要匹配',mismatch:'摘要或大小不符',prese
 const modeLabels={suite:'固定并发 / 摸高 / 曲线',accuracy:'精度',dataset:'自然长度性能',prompt:'提示词性能',fixed_prefix:'定长前缀',ramp:'SLA 摸高'}
 type State=keyof typeof dataLabels
 type Dataset={id:string;accuracy:boolean;performance:boolean;template:boolean|null;data:State;revision?:State;train?:State;accuracyData?:State;expectedSamples?:number;parts?:{name:string;state:State}[]}
-type Row={suiteFiles?:{gsm8k:boolean|null;custom:boolean|null;tokenizer:boolean|null;transformers:string|null;tokenizers:string|null};engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
+type Row={homeVenv?:boolean;suiteFiles?:{gsm8k:boolean|null;custom:boolean|null;tokenizer:boolean|null;transformers:string|null;tokenizers:string|null};engine:string;label:string;modes:(keyof typeof modeLabels)[];recommendation:string;dependencies?:{name:string;version:string|null}[];unverified?:boolean;python:string;version:string|null;cwd:boolean|null;model:boolean|null;cli?:boolean|null;tokenizer?:boolean|null;datasets?:Dataset[];next:string[]}
 export type EnvironmentSnapshot={checkedAt:string;engines:Row[];note:string}
 export function inspectionWarnings(snapshot:EnvironmentSnapshot){
   return snapshot.engines.filter(row=>row.next.length||row.unverified||
@@ -26,7 +26,7 @@ const flag=(value?:boolean|null)=>value==null?'未核验':value?'已发现':'未
 
 function Report({row}:{row:Row}) {
   return <div className="environment-row">
-    <strong>{row.label}</strong> · {row.unverified?'未核验':`${row.engine==='fixed'?(row.version?'tokenizers '+row.version:'支持内置词表解析'):(row.version??'版本未确认')} · Python ${row.python}`}
+    <strong>{row.label}</strong> · {row.unverified?'未核验':`${row.engine==='fixed'?(row.version?'tokenizers '+row.version:'支持内置词表解析'):(row.version??'版本未确认')} · Python ${row.python}`}{row.homeVenv&&" · ~/.dsh/evalscope/venv"}
     <div className="environment-modes">{row.modes.map(mode=><span key={mode}>{modeLabels[mode]}</span>)}</div>
     <p>{row.recommendation}</p>
     {!row.unverified&&<p>{row.engine==='aisbench'&&`CLI ${flag(row.cli)} · `}工作目录 {flag(row.cwd)} · {row.engine==='evalscope'?'模型映射':'模型文件'} {flag(row.model)}{row.engine==='fixed'&&` · tokenizer 文件 ${flag(row.tokenizer)}`}</p>}
